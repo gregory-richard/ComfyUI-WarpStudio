@@ -90,6 +90,13 @@ function cardTitle(entry) {
   return name || stemOf(entry.id);
 }
 
+/** What a version list calls a file: its version, else the title its own card
+ *  would have. Two files of one model without a version part share Civitai's
+ *  title, so their own names are what tells them apart. */
+export function versionLabel(entry) {
+  return entry.version || cardTitle(entry);
+}
+
 /** Entries of one Civitai model and base as a stack, newest version first.
  *
  * An entry without a model id stands alone. Stacks keep the order in which
@@ -146,7 +153,10 @@ export function statOf(stack, sort, stats) {
 /** The stack's Civitai category key, or "" when none is known. */
 export function categoryOf(stack, stats) {
   const key = recordOf(stack, stats)?.category;
-  return typeof key === "string" && Object.hasOwn(CATEGORY_LABELS, key) ? key : "";
+  if (typeof key !== "string" || !Object.hasOwn(CATEGORY_LABELS, key)) return "";
+  // Turbo and realism LoRAs come filed as a base model; among LoRAs that says nothing.
+  if (key === "base model" && (stack.members[0].kind || KIND) === KIND) return "";
+  return key;
 }
 
 /** A count for a card badge: 950, 11.6k, 1.2M. Not a count gives "". */

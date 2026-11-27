@@ -158,7 +158,10 @@ const ui = (fields) => ({ canTrash: true, confirming: false, deleting: false, ..
 test("galleryActionHtml offers Download on a missing card and Delete on one on disk", () => {
   const download = galleryActionHtml(gone, undefined, ui(), escapeHtml);
   assert.ok(download.includes('data-g-action="download"'));
-  assert.ok(download.includes(">Download<"));
+  assert.match(
+    download,
+    /class="cu-icon-btn cu-g-btn"[^>]*aria-label="Download"[^>]*><i class="pi pi-download"/
+  );
   assert.ok(!download.includes("delete"));
   assert.equal(
     galleryActionHtml(gone, dlrec({ state: "error", error: "x" }), ui(), escapeHtml),
@@ -166,14 +169,16 @@ test("galleryActionHtml offers Download on a missing card and Delete on one on d
   );
   const cancel = galleryActionHtml(gone, dlrec({ state: "waiting" }), ui(), escapeHtml);
   assert.ok(cancel.includes('data-g-action="stop"') && cancel.includes('data-request-id="r1"'));
-  assert.ok(cancel.includes(">Cancel<"));
+  assert.match(cancel, /aria-label="Cancel"[^>]*><i class="pi pi-times"/);
   const stop = galleryActionHtml(gone, dlrec({ state: "downloading" }), ui(), escapeHtml);
-  assert.ok(stop.includes(">Stop<"));
+  assert.match(stop, /aria-label="Stop"[^>]*><i class="pi pi-stop-circle"/);
   assert.equal(galleryActionHtml(gone, dlrec({ state: "done" }), ui(), escapeHtml), "");
   const del = galleryActionHtml(onDisk, undefined, ui(), escapeHtml);
   assert.ok(del.includes('data-g-action="delete"'));
-  assert.ok(del.includes(">Delete<"));
+  assert.match(del, /class="cu-icon-btn cu-g-btn cu-g-del"/);
+  assert.match(del, /aria-label="Delete"[^>]*><i class="pi pi-trash"/);
   assert.ok(del.includes('title="Send this LoRA and its sidecars to the Recycle Bin"'));
+  assert.doesNotMatch(del, />Delete</);
   assert.ok(!del.includes("data-confirm"));
   assert.ok(!del.includes("download"));
 });
@@ -185,11 +190,12 @@ test("galleryActionHtml escapes the request id", () => {
 
 test("galleryActionHtml asks before deleting", () => {
   const ask = galleryActionHtml(onDisk, undefined, ui({ confirming: true }), escapeHtml);
-  assert.ok(ask.includes(">Delete?<"));
+  assert.match(ask, /aria-label="Delete\?"/);
+  assert.ok(ask.includes('title="Click again to send it to the Recycle Bin"'));
   assert.ok(ask.includes("data-confirm"));
   assert.ok(!ask.includes("disabled"));
   const busy = galleryActionHtml(onDisk, undefined, ui({ deleting: true }), escapeHtml);
-  assert.ok(busy.includes(">Deleting…<"));
+  assert.match(busy, /aria-label="Deleting…"[^>]*><i class="pi pi-spin pi-spinner"/);
   assert.ok(busy.includes("disabled"));
 });
 

@@ -283,6 +283,25 @@ class ModelStatsTests(unittest.TestCase):
             client.model_stats(5),
         )
 
+    def test_a_lora_is_never_filed_as_a_base_model(self) -> None:
+        # Civitai lets a LoRA carry the "base model" category (turbo and realism LoRAs
+        # do). Among LoRAs it says nothing, so a LoRA takes its next category instead.
+        client = CivitaiClient(api_key="", timeout_seconds=5, max_retries=0)
+        for model_id, kind, tags, want in [
+            ("5", "LORA", ["base model", "tool"], "tool"),
+            ("6", "LoCon", [{"name": "Base Model"}], ""),
+            ("7", "DoRA", ["base model", "style"], "style"),
+            ("8", "Checkpoint", ["base model", "style"], "base model"),
+        ]:
+            client._model_cache[model_id] = {
+                "id": int(model_id),
+                "type": kind,
+                "tags": tags,
+                "stats": {},
+                "modelVersions": [],
+            }
+            self.assertEqual(want, client.model_stats(model_id)["category"], kind)
+
     def test_model_stats_without_a_category_or_a_safe_image(self) -> None:
         client = CivitaiClient(api_key="", timeout_seconds=5, max_retries=0)
         client._model_cache["5"] = {

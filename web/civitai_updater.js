@@ -5492,7 +5492,7 @@ function injectStyles() {
     .cu-g-type { padding: 0 0 3px; background: none; border: none; border-bottom: 1px solid transparent; color: var(--cu-dust); font-family: var(--cu-mono); font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; cursor: pointer; }
     .cu-g-type:hover { color: var(--cu-bone); }
     .cu-g-type[aria-pressed="true"] { color: var(--cu-bone); border-bottom-color: var(--cu-seam-strong); }
-    .cu-g-note { margin-bottom: 9px; }
+    .cu-g-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 9px; }
     .cu-g-note:empty { display: none; }
     .cu-g .cu-g-band-head { cursor: pointer; }
     .cu-g .cu-g-band-head:hover .cu-group-name { color: #ffffff; }
@@ -5515,7 +5515,15 @@ function injectStyles() {
     .cu-g-vname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .cu-g-vdate { flex: 0 0 auto; font-family: var(--cu-mono); font-size: 9.5px; color: var(--cu-dust); }
     /* The picker: which Prompt + LoRAs node a click goes to, in the version chip's look. */
-    .cu-g-dest-wrap { position: relative; display: inline-block; max-width: 100%; vertical-align: top; }
+    .cu-g-dest-wrap { position: relative; display: inline-block; flex: 0 1 auto; min-width: 0; max-width: 100%; vertical-align: top; }
+    /* The base filter, beside the picker: pressed, it lists only the workflow's base. */
+    .cu-g-only { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; box-sizing: border-box; height: 22px; padding: 0 9px; border: 1px solid var(--cu-seam); border-radius: 11px; background: transparent; color: var(--cu-dust); font-family: var(--cu-mono); font-size: 10px; line-height: 1; white-space: nowrap; cursor: pointer; }
+    .cu-g-only .pi { font-size: 8px; }
+    .cu-g-only:hover, .cu-g-only:focus-visible { border-color: var(--cu-seam-strong); color: var(--cu-bone); }
+    .cu-g-only[aria-pressed="true"] { border-color: rgba(147, 181, 120, 0.55); background: var(--cu-raise); color: var(--cu-bone); }
+    .cu-g-only[aria-pressed="true"] .pi { color: var(--cu-moss); }
+    /* A card's version list may reach past the card, so a long name shows whole. */
+    .cu-g-card > .cu-g-vmenu { left: auto; width: max-content; min-width: calc(100% - 12px); }
     .cu-g-dest { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: 100%; height: 22px; padding: 0 9px; border: 1px solid var(--cu-seam); border-radius: 11px; background: var(--cu-raise); color: var(--cu-bone); font-family: var(--cu-mono); font-size: 10px; line-height: 1; cursor: pointer; }
     .cu-g-dest:hover, .cu-g-dest:focus-visible, .cu-g-dest[aria-expanded="true"] { border-color: var(--cu-seam-strong); }
     .cu-g-dest-lead { flex: 0 0 auto; color: var(--cu-dust); font-size: 9px; letter-spacing: 0.12em; text-transform: uppercase; }
@@ -5583,7 +5591,7 @@ function injectStyles() {
       min-width: 0;
     }
 
-    /* The whole face is the button that puts the model in the workflow. */
+    /* The face only shows; Add is the button that puts the model in the workflow. */
     .cu-g-pick {
       position: relative;
       display: block;
@@ -5598,21 +5606,8 @@ function injectStyles() {
       color: inherit;
       font: inherit;
       text-align: left;
-      cursor: pointer;
       overflow: hidden;
       transition: border-color 0.15s ease;
-    }
-
-    .cu-g-pick:hover {
-      border-color: var(--cu-seam-strong);
-    }
-
-    .cu-g-pick[aria-disabled="true"] {
-      cursor: default;
-    }
-
-    .cu-g-pick[aria-disabled="true"]:hover {
-      border-color: var(--cu-seam);
     }
 
     /* Not on this drive: dimmed, and it can't be added to a prompt. */
@@ -5839,20 +5834,27 @@ function injectStyles() {
       background: rgba(255, 255, 255, 0.28);
     }
 
-    /* Download, Cancel, Stop and Delete: top-left, under the pill.
+    /* Add, then Download, Cancel, Stop or Delete: top-left, under the pill.
        Delete shows on hover or focus; visibility keeps the box where it is. */
-    .cu-g-act {
+    .cu-g-acts {
       position: absolute;
       top: 32px;
       left: 6px;
       display: flex;
       align-items: center;
+      gap: 4px;
       height: 22px;
+    }
+
+    .cu-g-add,
+    .cu-g-act {
+      display: flex;
+      align-items: center;
     }
 
     .cu-g .cu-g-btn {
       height: 22px;
-      padding: 0 7px;
+      padding: 0;
       border-color: var(--cu-seam-strong);
       background: rgba(19, 19, 22, 0.72);
       color: var(--cu-bone);
@@ -5867,6 +5869,26 @@ function injectStyles() {
     .cu-g .cu-g-btn:disabled {
       cursor: default;
       color: var(--cu-dust);
+    }
+
+    .cu-g .cu-g-btn[data-confirm] {
+      border-color: var(--cu-red);
+      color: var(--cu-red);
+      background: rgba(40, 14, 14, 0.88);
+    }
+
+    /* Add shows where the model is: in (moss), parked (dust), or not yet (+). */
+    .cu-g .cu-g-addbtn[data-on] {
+      border-color: rgba(147, 181, 120, 0.55);
+      color: var(--cu-moss);
+    }
+
+    .cu-g .cu-g-addbtn[data-parked] {
+      color: var(--cu-dust);
+    }
+
+    .cu-g .cu-g-addbtn:disabled:not([data-on]) {
+      opacity: 0.55;
     }
 
     .cu-g-card:not(:hover):not(:focus-within) .cu-g-del:not([data-confirm]):not([data-deleting]) {

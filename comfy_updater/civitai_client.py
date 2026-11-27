@@ -54,12 +54,21 @@ CATEGORY_KEYS = (
 )
 
 
-def _category_of(tags) -> str:
-    """The first of the model's tags, in Civitai's order, that is a category; "" for none."""
+# Civitai lets a LoRA carry the "base model" category (turbo and realism LoRAs do).
+# Among LoRAs it says nothing, so a LoRA takes its next category instead.
+_LORA_TYPES = frozenset({"lora", "locon", "dora"})
+
+
+def _category_of(tags, skip=()) -> str:
+    """The first of the model's tags, in Civitai's order, that is a category and not
+    in skip; "" for none."""
     for tag in tags if isinstance(tags, list) else []:
         name = tag.get("name") if isinstance(tag, dict) else tag
-        if isinstance(name, str) and name.strip().lower() in CATEGORY_KEYS:
-            return name.strip().lower()
+        if not isinstance(name, str):
+            continue
+        key = name.strip().lower()
+        if key in CATEGORY_KEYS and key not in skip:
+            return key
     return ""
 
 
@@ -169,6 +178,7 @@ class CivitaiClient:
                 bases.append(base)
         creator = model.get("creator")
         image = creator.get("image") if isinstance(creator, dict) else None
+        is_lora = str(model.get("type") or "").strip().lower() in _LORA_TYPES
         return {
             "downloads": count("downloadCount"),
             "likes": count("thumbsUpCount"),
@@ -176,7 +186,7 @@ class CivitaiClient:
             "tipped": count("tippedAmountCount"),
             "versions": len(versions),
             "creatorImage": image if isinstance(image, str) and image.startswith("https://") else "",
-            "category": _category_of(model.get("tags")),
+            "category": _category_of(model.get("tags"), ("base model",) if is_lora else ()),
             "bases": bases,
         }
 
