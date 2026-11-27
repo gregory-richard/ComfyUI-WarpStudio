@@ -140,28 +140,28 @@ const NOUNS = {
 
 /* The Gallery card's action slot. card = { missing, kind }, ui = { canTrash, confirming, deleting }. */
 export function galleryActionHtml(card, record, ui, escapeHtml) {
-  const button = (action, label, extra = "") =>
-    `<button type="button" class="cu-inline-btn cu-g-btn" data-g-action="${action}"${extra}>${label}</button>`;
+  // Icons over the picture: the name is short, the tooltip says the rest.
+  const button = (action, icon, label, title, extra = "", extraClass = "") =>
+    `<button type="button" class="cu-icon-btn cu-g-btn${extraClass}" data-g-action="${action}"${extra} title="${title}" aria-label="${label}"><i class="pi ${icon}" aria-hidden="true"></i></button>`;
   if (card?.missing) {
     const state = slotState(record);
     if (state === "waiting" || state === "downloading") {
       const label = state === "waiting" ? COPY.cancel : COPY.stop;
-      return button("stop", label, ` data-request-id="${escapeHtml(record.id)}"`);
+      const icon = state === "waiting" ? "pi-times" : "pi-stop-circle";
+      return button("stop", icon, label, label, ` data-request-id="${escapeHtml(record.id)}"`);
     }
     if (state === "done") return "";
-    return button("download", COPY.download, ` title="${COPY.downloadTitle}"`);
+    return button("download", "pi-download", COPY.download, COPY.downloadTitle);
   }
   if (!ui?.canTrash) return "";
   const noun = NOUNS[card?.kind];
-  const title = ` title="${noun ? COPY.deleteTitleFor(noun) : COPY.deleteTitle}"`;
-  const mark = `class="cu-inline-btn cu-g-btn cu-g-del"`;
-  if (ui.deleting) {
-    return `<button type="button" ${mark} data-g-action="delete" data-deleting disabled${title}>${COPY.deleting}</button>`;
-  }
-  if (ui.confirming) {
-    return `<button type="button" ${mark} data-g-action="delete" data-confirm${title}>${COPY.deleteAsk}</button>`;
-  }
-  return `<button type="button" ${mark} data-g-action="delete"${title}>${COPY.delete}</button>`;
+  const title = noun ? COPY.deleteTitleFor(noun) : COPY.deleteTitle;
+  const del = (icon, label, tip, extra) => button("delete", icon, label, tip, extra, " cu-g-del");
+  if (ui.deleting)
+    return del("pi-spin pi-spinner", COPY.deleting, COPY.deleting, " data-deleting disabled");
+  if (ui.confirming)
+    return del("pi-trash", COPY.deleteAsk, COPY.deleteConfirmTitle, " data-confirm");
+  return del("pi-trash", COPY.delete, title, "");
 }
 
 /* The Gallery card's state overlay: Waiting, the percentage, the error; Downloaded only just after. */

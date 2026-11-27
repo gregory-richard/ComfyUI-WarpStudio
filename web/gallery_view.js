@@ -17,6 +17,7 @@ import {
   galleryFacets,
   stackEntries,
   toggleFolded,
+  versionLabel,
 } from "./gallery_core.js";
 import { embeddings, forget, loras, missingLoras, models } from "./library.js";
 import {
@@ -50,6 +51,7 @@ import { listTargets } from "./prompt_writer_core.js";
 import { stemOf } from "./text.js";
 
 const TYPE_KEY = "warpstudio.gallery.type";
+const ONLY_KEY = "warpstudio.gallery.onlyBase";
 const foldedKey = (type) => `warpstudio.gallery.folded.${type}`;
 const TYPES = ["loras", "models", "embeddings"];
 const TYPE_LABEL = { loras: "LoRAs", models: "Models", embeddings: "Embeddings" };
@@ -68,14 +70,21 @@ export const COPY = {
   missingFailed: "Could not load the LoRAs that are not on this drive:",
   noPrompt: "No Prompt + LoRAs node in this workflow",
   addsTo: "Adds to",
+  addTo: (node) => `Add to ${node}`,
+  parkIn: (node) => `Park in ${node}`,
+  turnOnIn: (node) => `Turn on in ${node}`,
+  inNode: (node) => `In ${node}`,
+  loadIn: (node) => `Load in ${node}`,
+  loadedIn: (node) => `Loaded in ${node}`,
+  only: (base) => `Only ${base}`,
   noLoader: "No model loader in this workflow",
   pickLoader: "Select a Load Diffusion Model or Load Checkpoint node",
 };
 
-/* What a mark looks like: a glyph for the eye and a label for the reader. */
+/* How a model sits in its node: on, or parked (switched off with //). */
 export const MARKS = {
-  on: { glyph: "✓", label: "In the prompt" },
-  parked: { glyph: "○", label: "Parked in the prompt" },
+  on: { label: "In the prompt" },
+  parked: { label: "Parked in the prompt" },
 };
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -86,20 +95,12 @@ export function safeUrl(url) {
   return typeof url === "string" && /^https?:\/\//i.test(url) ? url : null;
 }
 
-/** The mark's slot: always drawn, so a mark arriving or going moves nothing. */
-function markHtml(mark, esc) {
-  const known = MARKS[mark];
-  if (!known) return `<span class="cu-g-mark" data-g-mark></span>`;
-  return `<span class="cu-g-mark" data-g-mark data-mark="${esc(mark)}" role="img" aria-label="${esc(known.label)}">${known.glyph}</span>`;
-}
-
 /** One card, from cardModel's raw text and ui = { mark, versions, versionLabel, sort }.
  *
  * The whole card is the picture; the pill, the creator, the title and the numbers
  * lie over it, so every card is as tall as the next whatever it has to say. A
- * card without numbers keeps their row, empty. The face is one button; the ↗
- * link and the version chip are its siblings, because a link or a button inside
- * a button is neither valid nor reachable by keyboard.
+ * card without numbers keeps their row, empty. The picture only shows: Add, the
+ * actions, the ↗ link and the version chip are buttons beside it.
  */
 export function cardHtml(model, ui, escapeHtml) {
   const esc = escaper(escapeHtml);
@@ -143,7 +144,7 @@ export function cardHtml(model, ui, escapeHtml) {
   const marked = MARKS[mark] ? ` data-mark="${esc(mark)}"` : "";
   return (
     `<div class="cu-g-card" data-g-key="${esc(model.key)}"${marked}${model.missing ? " data-missing" : ""}>` +
-    `<button type="button" class="cu-g-pick" title="${esc(model.stem)}"${model.missing ? ' aria-disabled="true"' : ""}>` +
+    `<div class="cu-g-pick" title="${esc(model.stem)}">` +
     `<span class="cu-g-thumb">${thumb}</span>` +
     `<span class="cu-g-pills">${pill}</span>` +
     `<span class="cu-g-info">` +
@@ -151,11 +152,43 @@ export function cardHtml(model, ui, escapeHtml) {
     `<span class="cu-g-title">${esc(model.title)}${suffix}</span>` +
     `<span class="cu-g-foot"><span class="cu-g-stats">${stats}</span>${likes}</span>` +
     `</span>` +
-    `</button>${link}<span class="cu-g-layer">${markHtml(mark, esc)}${chip}</span>` +
-    // Empty slots, siblings of the face: never dimmed, never a button in a button.
-    `<span class="cu-g-act" data-g-act></span>` +
+    `</div>${link}<span class="cu-g-layer">${chip}</span>` +
+    // Empty slots, siblings of the face, painted in place: Add, then the actions.
+    `<span class="cu-g-acts"><span class="cu-g-add" data-g-add></span><span class="cu-g-act" data-g-act></span></span>` +
     `<span class="cu-g-over"><span class="cu-g-state" role="status"></span></span>` +
     `</div>`
+  );
+}
+
+/** A card's Add button: { type, mark, node, why }. node names where a click goes
+ *  ("" when nowhere, and why says so). A LoRA cycles on, parked, on; an embedding
+ *  or a model that is in already can't go in twice. */
+export function addButtonHtml({ type, mark = null, node = "", why = "" }, escapeHtml) {
+  const esc = escaper(escapeHtml);
+  const make = (icon, title, attrs = "") =>
+    `<button type="button" class="cu-icon-btn cu-g-btn cu-g-addbtn" data-g-add-btn${attrs} title="${esc(title)}" aria-label="${esc(title)}"><i class="pi ${icon}" aria-hidden="true"></i></button>`;
+  if (!node) return make("pi-plus", why, " disabled");
+  if (type === "loras") {
+    if (mark === "on") return make("pi-check", COPY.parkIn(node), " data-on");
+    if (mark === "parked") return make("pi-pause", COPY.turnOnIn(node), " data-parked");
+    return make("pi-plus", COPY.addTo(node));
+  }
+  if (type === "embeddings") {
+    return mark === "on"
+      ? make("pi-check", COPY.inNode(node), " data-on disabled")
+      : make("pi-plus", COPY.addTo(node));
+  }
+  return mark === "on"
+    ? make("pi-check", COPY.loadedIn(node), " data-on disabled")
+    : make("pi-plus", COPY.loadIn(node));
+}
+
+/** The base filter: only the bands made for the workflow's model, or all of them. */
+export function onlyBaseHtml(base, pressed, escapeHtml) {
+  const esc = escaper(escapeHtml);
+  return (
+    `<button type="button" class="cu-g-only" data-g-only aria-pressed="${pressed ? "true" : "false"}">` +
+    `<i class="pi pi-filter" aria-hidden="true"></i>${esc(COPY.only(base))}</button>`
   );
 }
 
@@ -347,6 +380,9 @@ export function renderGalleryView(el, options) {
   let fitting = new Set();
   let targetSeq = 0;
   let dests = []; // the picker's nodes, as drawn: { node, label }
+  let onlyBase = readStored(ONLY_KEY) !== "0"; // on unless turned off
+  // Only the workflow's base is listed: when it is on and a model is known.
+  const filtering = () => onlyBase && type !== "models" && fitting.size > 0;
   let noteShown = "";
   let typesShown = "";
 
@@ -384,8 +420,6 @@ export function renderGalleryView(el, options) {
     return stack.members.find((member) => member.id === id) || stack.members[0];
   }
 
-  const versionName = (entry) => entry.version || entry.title || stemOf(entry.id);
-
   /* ---- target and marks ---- */
 
   // The Prompt + LoRAs nodes on screen, in the picker's order and by their group's name.
@@ -411,34 +445,40 @@ export function renderGalleryView(el, options) {
     return best;
   }
 
+  /* What the Add button calls the node a click goes to, or why there is none. */
+  function nodeName(node, kind) {
+    if (type !== "models") {
+      if (!node) return { node: "", why: COPY.noPrompt };
+      return { node: dests.find((d) => d.node === node)?.label || node.title || "Prompt + LoRAs" };
+    }
+    if (node) {
+      const fallback = kind === "checkpoints" ? "Load Checkpoint" : "Load Diffusion Model";
+      return { node: node.title || fallback };
+    }
+    const any =
+      loaderNodesOf(app, "checkpoints").length + loaderNodesOf(app, "diffusion_models").length;
+    return { node: "", why: any ? COPY.pickLoader : COPY.noLoader };
+  }
+
   function paintOne(hit, nodeOf) {
     const mark = markOf(hit, nodeOf);
     if (mark !== hit.mark) {
       hit.mark = mark;
-      const slot = hit.el.querySelector("[data-g-mark]");
-      const known = MARKS[mark];
       if (mark) hit.el.dataset.mark = mark;
       else delete hit.el.dataset.mark;
-      if (slot) {
-        if (known) {
-          slot.dataset.mark = mark;
-          slot.setAttribute("role", "img");
-          slot.setAttribute("aria-label", known.label);
-          slot.textContent = known.glyph;
-        } else {
-          delete slot.dataset.mark;
-          slot.removeAttribute("role");
-          slot.removeAttribute("aria-label");
-          slot.textContent = "";
-        }
-      }
     }
-    // A card that is not on this drive can never be clicked, target or not.
-    const pick = hit.el.querySelector(".cu-g-pick");
-    if (pick) {
-      if (nodeOf(hit.model.kind) && !hit.el.hasAttribute("data-missing")) {
-        pick.removeAttribute("aria-disabled");
-      } else pick.setAttribute("aria-disabled", "true");
+    // A card that is not on this drive has nothing to add; Download is its button.
+    const slot = hit.el.querySelector("[data-g-add]");
+    if (!slot) return;
+    const html = hit.el.hasAttribute("data-missing")
+      ? ""
+      : addButtonHtml(
+          { type, mark, ...nodeName(nodeOf(hit.model.kind), hit.model.kind) },
+          options.escapeHtml
+        );
+    if (html !== hit.add) {
+      hit.add = html;
+      slot.innerHTML = html;
     }
   }
 
@@ -471,14 +511,16 @@ export function renderGalleryView(el, options) {
         count = promptNodesOf(app).length;
         dests = destinations();
       }
-      html =
-        type !== "models" && dests.length > 1
-          ? destinationHtml(
-              dests,
-              dests.findIndex((d) => d.node === target),
-              options.escapeHtml
-            )
-          : targetHtml(type, has, count, options.escapeHtml);
+      // The picker and the base filter share the line; with neither, the note says why.
+      let parts = "";
+      if (type !== "models" && dests.length) {
+        const at = dests.findIndex((d) => d.node === target);
+        parts += destinationHtml(dests, at, options.escapeHtml);
+      }
+      if (type !== "models" && connected && fitting.size > 0) {
+        parts += onlyBaseHtml(connected.name, onlyBase, options.escapeHtml);
+      }
+      html = parts || targetHtml(type, has, count, options.escapeHtml);
     }
     if (html !== noteShown) {
       noteEl.innerHTML = html;
@@ -514,6 +556,7 @@ export function renderGalleryView(el, options) {
     const same = next.size === fitting.size && [...next].every((name) => fitting.has(name));
     connected = base;
     fitting = next;
+    drawNote(); // the base filter names the base just found
     return { redraw: !same || fitTitle() !== before, baseChanged };
   }
 
@@ -532,8 +575,12 @@ export function renderGalleryView(el, options) {
 
   /* Resolves to { baseChanged }: the caller decides whether to reorder the bands. */
   async function updateTarget() {
+    const listing = () => (filtering() ? [...fitting].sort().join("\n") : null);
+    const before = listing();
     const { redraw, baseChanged } = await retarget();
-    if (redraw) drawFits();
+    // With the base filter on, another base lists other cards; otherwise only the marks move.
+    if (listing() !== before) render();
+    else if (redraw) drawFits();
     return { baseChanged };
   }
 
@@ -736,7 +783,7 @@ export function renderGalleryView(el, options) {
       const ui = {
         mark: null,
         versions: stack.members.length,
-        versionLabel: versionName(member),
+        versionLabel: versionLabel(member),
         sort,
       };
       return { stack, model, html: cardHtml(model, ui, options.escapeHtml) };
@@ -754,7 +801,16 @@ export function renderGalleryView(el, options) {
       // One parse for every new card, not one per card.
       const built = [...fragment(fresh.map((item) => item.html).join("")).children];
       fresh.forEach(({ stack, model, html }, i) => {
-        const hit = { html, el: built[i], model, stack, mark: null, act: null, text: null };
+        const hit = {
+          html,
+          el: built[i],
+          model,
+          stack,
+          mark: null,
+          add: null,
+          act: null,
+          text: null,
+        };
         cards.set(model.key, hit);
         paintCard(hit);
         paintOne(hit, nodeOf);
@@ -805,15 +861,18 @@ export function renderGalleryView(el, options) {
           .filter((entry) => entry.missing)
           .map((entry) => ({ key: `file:${entry.id}`, members: [entry] })),
       ];
-      shown = stacks.length;
-      if (!stacks.length) {
+      const kept = filtering()
+        ? stacks.filter((stack) => fitting.has(groupOf(stack.members[0])))
+        : stacks;
+      shown = kept.length;
+      if (!kept.length) {
         content = fragment(
           `<div class="cu-empty">${esc(all.length ? COPY.empty : COPY.none[type])}</div>`
         );
       } else {
         const { groupBy = "base", sort = "name" } = options.arrange?.() || {};
         const folded = groupBy === "none" ? new Set() : foldedNow(all, groupBy);
-        const bands = arrange(stacks, { groupBy, sort, fitting, stats: options.stats?.() });
+        const bands = arrange(kept, { groupBy, sort, fitting, stats: options.stats?.() });
         const title = fitTitle();
         content = fragment(
           bands
@@ -887,7 +946,7 @@ export function renderGalleryView(el, options) {
     if (same) return;
     const items = hit.stack.members.map((member) => ({
       id: member.id,
-      label: versionName(member),
+      label: versionLabel(member),
       date: typeof member.published === "string" ? member.published.slice(0, 10) : "",
       current: member.id === hit.model.key,
     }));
@@ -896,6 +955,18 @@ export function renderGalleryView(el, options) {
     menu.setAttribute("role", "group");
     menu.innerHTML = versionMenuHtml(items, options.escapeHtml);
     card.append(menu);
+    // The list may reach over the cards beside it, toward the side with more room,
+    // so a long name shows whole; never past the gallery's edge.
+    const box = el.getBoundingClientRect();
+    const at = card.getBoundingClientRect();
+    const toRight = box.right - at.left - 12;
+    const toLeft = at.right - box.left - 12;
+    if (toRight >= toLeft) {
+      menu.style.left = "6px";
+      menu.style.right = "auto";
+    }
+    const room = Math.max(toRight, toLeft);
+    if (room > 0) menu.style.maxWidth = `${Math.floor(room)}px`;
     chip.setAttribute("aria-expanded", "true");
     openMenu = { card, menu, chip };
     document.addEventListener("click", onOutside, true);
@@ -927,8 +998,8 @@ export function renderGalleryView(el, options) {
       .catch((err) => console.warn("[Warp Studio] Gallery target:", err));
   }
 
-  /* A click on a card's face: put that model in the workflow. */
-  function pickCard(hit, ev, pick) {
+  /* A click on a card's Add: put that model in the workflow. */
+  function pickCard(hit, ev) {
     if (hit.model.missing) return; // not on this drive: nothing to use
     if (type === "models") {
       const loader = currentLoader(app, hit.model.kind);
@@ -957,9 +1028,9 @@ export function renderGalleryView(el, options) {
       target = node;
       paintOne(hit, nodeResolver());
     }
-    // Adding moved focus into the node's box. A press from the keyboard (no
-    // pointer, so detail 0) gets it back, so the reader keeps their place.
-    if (ev.detail === 0) pick.focus({ preventScroll: true });
+    // Adding moved focus into the node's box, and Add was drawn again. A press from
+    // the keyboard (no pointer, so detail 0) gets it back, so the reader keeps their place.
+    if (ev.detail === 0) hit.el.querySelector("[data-g-add-btn]")?.focus({ preventScroll: true });
   }
 
   bandsEl.addEventListener("click", (ev) => {
@@ -969,7 +1040,7 @@ export function renderGalleryView(el, options) {
     const hit = card ? cards.get(card.dataset.gKey) : null;
     const chip = at.closest("[data-g-vers]");
     const item = at.closest("[data-g-ver]");
-    const pick = at.closest(".cu-g-pick");
+    const add = at.closest("[data-g-add-btn]");
     const action = at.closest("[data-g-action]");
     const fold = at.closest("[data-g-fold]");
     if (fold) return toggleBand(fold.closest("[data-g-band]"));
@@ -982,7 +1053,7 @@ export function renderGalleryView(el, options) {
       onAction(action, card).catch((err) => console.warn("[Warp Studio] Gallery action:", err));
       return;
     }
-    if (pick) pickCard(hit, ev, pick);
+    if (add && !add.disabled) pickCard(hit, ev);
   });
 
   /* Folding in place: only this band's cards come or go, so nothing else moves. */
@@ -1035,6 +1106,13 @@ export function renderGalleryView(el, options) {
 
   noteEl.addEventListener("click", (ev) => {
     const at = ev.target instanceof Element ? ev.target : null;
+    if (at?.closest("[data-g-only]")) {
+      onlyBase = !onlyBase;
+      writeStored(ONLY_KEY, onlyBase ? "1" : "0");
+      render();
+      noteEl.querySelector("[data-g-only]")?.focus({ preventScroll: true });
+      return;
+    }
     const item = at?.closest("[data-g-dest]");
     if (item) {
       const picked = dests[Number(item.dataset.gDest)];

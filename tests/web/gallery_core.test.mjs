@@ -7,6 +7,7 @@ import {
   arrange,
   cardModel,
   categoryOf,
+  versionLabel,
   filterEntries,
   formatCount,
   galleryFacets,
@@ -386,7 +387,10 @@ const catStats = new Map([
   ["3", { downloads: 3, category: "" }],
   ["4", { downloads: 4, category: "not a category" }],
 ]);
-const catStack = (model_id) => ({ key: `s${model_id}`, members: [{ id: `x${model_id}`, model_id }] });
+const catStack = (model_id) => ({
+  key: `s${model_id}`,
+  members: [{ id: `x${model_id}`, model_id }],
+});
 
 test("CATEGORY_LABELS names every category", () => {
   assert.equal(CATEGORY_LABELS.character, "Character");
@@ -405,6 +409,34 @@ test("categoryOf reads the stack's model, and says nothing without one", () => {
   assert.equal(categoryOf(catStack(undefined), catStats), "");
   assert.equal(categoryOf(catStack("1"), undefined), "");
   assert.equal(categoryOf(catStack("1"), new Map()), "");
+});
+
+test("categoryOf never files a LoRA as a base model; a checkpoint keeps it", () => {
+  const stats = new Map([
+    ["1", { category: "base model" }],
+    ["2", { category: "base model" }],
+  ]);
+  const of = (entry) => categoryOf({ key: "s", members: [entry] }, stats);
+  assert.equal(of({ id: "a.safetensors", model_id: 1, kind: "loras" }), "");
+  assert.equal(of({ id: "a.safetensors", model_id: 1 }), "");
+  assert.equal(of({ id: "c.safetensors", model_id: 2, kind: "checkpoints" }), "base model");
+});
+
+test("versionLabel: the version, else the card's own title", () => {
+  const glow = { id: "x/moss - glow - v1 (ill).safetensors", structured: true, name: "glow" };
+  assert.equal(versionLabel({ ...glow, version: "v1", title: "Glow" }), "v1");
+  // Two files of one model without a version part: their own names tell them apart,
+  // where Civitai's title is the same for both.
+  const turbo = {
+    id: "moss/tsolful - image turbo - 8 step dmd2 v2 (moss).safetensors",
+    structured: true,
+    name: "image turbo - 8 step dmd2 v2",
+    version: "",
+    title: "Moss Image Turbo LoRas",
+  };
+  assert.equal(versionLabel(turbo), "image turbo - 8 step dmd2 v2");
+  assert.equal(versionLabel({ id: "x/odd.safetensors", name: "odd", title: "Odd one" }), "Odd one");
+  assert.equal(versionLabel({ id: "x/bare.safetensors" }), "bare");
 });
 
 test("arrange by category: bands in alphabetical order, No category last", () => {
@@ -428,7 +460,11 @@ test("arrange by category with no numbers is one No category band", () => {
 });
 
 test("filterEntries by category: null is all, and an empty string is No category", () => {
-  const entries = ["1", "2", "3", "9"].map((id) => ({ id: `x${id}`, model_id: id, base_model: "A" }));
+  const entries = ["1", "2", "3", "9"].map((id) => ({
+    id: `x${id}`,
+    model_id: id,
+    base_model: "A",
+  }));
   const ids = (categories) =>
     filterEntries(entries, { categories, stats: catStats }).map((entry) => entry.model_id);
   assert.deepEqual(ids(null), ["1", "2", "3", "9"]);

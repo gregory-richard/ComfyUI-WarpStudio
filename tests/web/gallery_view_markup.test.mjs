@@ -4,10 +4,12 @@ import { test } from "node:test";
 import { cardModel } from "../../web/gallery_core.js";
 import {
   COPY,
+  addButtonHtml,
   bandHtml,
   cardHtml,
   destinationHtml,
   destinationMenuHtml,
+  onlyBaseHtml,
   safeUrl,
   targetHtml,
   typeSwitchHtml,
@@ -88,10 +90,11 @@ test("cardHtml shows a lazy thumbnail, or the stem without one", () => {
   assert.ok(without.includes('<span class="cu-g-noimg">maker - glow - v1 (pony)</span>'));
 });
 
-test("cardHtml has one button for the face, and the link beside it", () => {
+test("cardHtml: the face holds no button, and the link sits beside it", () => {
   const html = cardHtml(model({ url: "https://example.test/models/1" }), ui(), escapeHtml);
-  assert.equal(html.match(/<button/g).length, 1);
-  assert.ok(html.indexOf("</button>") < html.indexOf("<a "));
+  // Add and the actions are painted into their slots later; the card itself has none.
+  assert.equal((html.match(/<button/g) || []).length, 0);
+  assert.ok(html.indexOf('<div class="cu-g-pick"') < html.indexOf("<a "));
   assert.ok(html.includes('href="https://example.test/models/1"'));
   assert.ok(html.includes('target="_blank" rel="noopener noreferrer"'));
 });
@@ -150,18 +153,63 @@ test("bandHtml with no base is one flat grid with no head", () => {
   assert.ok(html.includes('class="cu-g-grid"'));
 });
 
-test("cardHtml draws the mark with its label", () => {
+test("cardHtml marks the card, and its Add slot is there either way", () => {
   const on = cardHtml(model(), ui({ mark: "on" }), escapeHtml);
-  assert.ok(on.includes('data-mark="on"'));
-  assert.ok(on.includes('aria-label="In the prompt"'));
-  const parked = cardHtml(model(), ui({ mark: "parked" }), escapeHtml);
-  assert.ok(parked.includes('data-mark="parked"'));
-  assert.ok(parked.includes('aria-label="Parked in the prompt"'));
+  assert.ok(
+    on.includes(
+      'class="cu-g-card" data-g-key="pony/maker - glow - v1 (pony).safetensors" data-mark="on"'
+    )
+  );
   const none = cardHtml(model(), ui(), escapeHtml);
   assert.ok(!none.includes("data-mark"));
-  assert.ok(!none.includes('aria-label="In the prompt"'));
-  // The slot is there either way, so a mark arriving moves nothing.
-  assert.ok(none.includes("data-g-mark"));
+  // The state shows on the Add button now; no second mark over the picture.
+  assert.ok(!none.includes("data-g-mark"));
+  assert.ok(none.includes('<span class="cu-g-add" data-g-add></span>'));
+});
+
+test("cardHtml: the picture is not a button, so pressing it changes nothing", () => {
+  const html = cardHtml(model(), ui(), escapeHtml);
+  assert.match(html, /<div class="cu-g-pick" title="maker - glow - v1 \(pony\)">/);
+  assert.doesNotMatch(html, /<button[^>]*class="cu-g-pick"/);
+});
+
+test("addButtonHtml: Add, then the LoRA's state, named after the node", () => {
+  const add = addButtonHtml({ type: "loras", mark: null, node: "Girl" }, escapeHtml);
+  assert.match(
+    add,
+    /data-g-add-btn[^>]*title="Add to Girl" aria-label="Add to Girl"><i class="pi pi-plus"/
+  );
+  const on = addButtonHtml({ type: "loras", mark: "on", node: "Girl" }, escapeHtml);
+  assert.match(on, /data-on[^>]*title="Park in Girl"[^>]*><i class="pi pi-check"/);
+  const parked = addButtonHtml({ type: "loras", mark: "parked", node: "Girl" }, escapeHtml);
+  assert.match(parked, /data-parked[^>]*title="Turn on in Girl"[^>]*><i class="pi pi-pause"/);
+  assert.doesNotMatch(add + on + parked, /disabled/);
+});
+
+test("addButtonHtml: an embedding or a model in already can't be added twice", () => {
+  const emb = addButtonHtml({ type: "embeddings", mark: "on", node: "Girl" }, escapeHtml);
+  assert.match(emb, /data-on disabled[^>]*title="In Girl"/);
+  const model = addButtonHtml({ type: "models", mark: null, node: "Load Checkpoint" }, escapeHtml);
+  assert.match(model, /title="Load in Load Checkpoint"/);
+  const loaded = addButtonHtml({ type: "models", mark: "on", node: "Load Checkpoint" }, escapeHtml);
+  assert.match(loaded, /disabled[^>]*title="Loaded in Load Checkpoint"/);
+});
+
+test("addButtonHtml: without a node it says why, disabled; escapes the name", () => {
+  const none = addButtonHtml(
+    { type: "loras", mark: null, node: "", why: COPY.noPrompt },
+    escapeHtml
+  );
+  assert.match(none, /disabled[^>]*title="No Prompt \+ LoRAs node in this workflow"/);
+  const odd = addButtonHtml({ type: "loras", mark: null, node: '<b>"x"</b>' }, escapeHtml);
+  assert.doesNotMatch(odd, /<b>/);
+});
+
+test("onlyBaseHtml: a toggle that names the workflow's base", () => {
+  const on = onlyBaseHtml("Krea 2", true, escapeHtml);
+  assert.match(on, /<button type="button" class="cu-g-only" data-g-only aria-pressed="true"/);
+  assert.match(on, />Only Krea 2</);
+  assert.match(onlyBaseHtml("<i>", false, escapeHtml), /aria-pressed="false"[^]*&lt;i&gt;/);
 });
 
 test("cardHtml draws a version chip only for a stack, beside the face", () => {
@@ -174,7 +222,7 @@ test("cardHtml draws a version chip only for a stack, beside the face", () => {
   assert.ok(stacked.includes("data-g-vers"));
   assert.ok(stacked.includes("v&lt;2&gt;"));
   assert.ok(!stacked.includes("v<2>"));
-  const face = stacked.slice(stacked.indexOf("<button"), stacked.indexOf("</button>"));
+  const face = stacked.slice(stacked.indexOf('<div class="cu-g-pick"'), stacked.indexOf("</div>"));
   assert.ok(!face.includes("data-g-vers"));
   assert.ok(!cardHtml(model(), ui({ versions: 1 }), escapeHtml).includes("data-g-vers"));
 });
@@ -245,15 +293,13 @@ test("destinationMenuHtml lists every Prompt + LoRAs node, the target checked", 
   assert.equal((html.match(/aria-current/g) || []).length, 1);
 });
 
-test("cardHtml dims a card that is not on this drive and disables its face", () => {
+test("cardHtml dims a card that is not on this drive", () => {
   const html = cardHtml(model({ missing: true }), ui(), escapeHtml);
   assert.ok(html.includes('class="cu-g-card" data-g-key'));
   assert.ok(html.includes(" data-missing"));
   assert.ok(html.includes('class="cu-g-pick"'));
-  assert.ok(/<button[^>]*class="cu-g-pick"[^>]*aria-disabled="true"/.test(html));
   const onDisk = cardHtml(model(), ui(), escapeHtml);
   assert.ok(!onDisk.includes("data-missing"));
-  assert.ok(!onDisk.includes("aria-disabled"));
 });
 
 test("cardHtml always has the action slot and the state overlay, so heights match", () => {
@@ -392,7 +438,7 @@ test("cardHtml keeps the trigger badge on the creator line, clear of the pill", 
 
 test("cardHtml draws the whole card as the image with the info overlaid", () => {
   const html = cardHtml(model(), ui(), escapeHtml);
-  const face = html.slice(html.indexOf("<button"), html.indexOf("</button>"));
+  const face = html.slice(html.indexOf('<div class="cu-g-pick"'), html.indexOf("</div>"));
   assert.ok(face.indexOf("cu-g-thumb") < face.indexOf("cu-g-info"));
   // Only the picture is the thumb: what a blur would hit holds no text.
   const thumb = face.slice(
@@ -413,9 +459,8 @@ test("cardHtml escapes the pill, the suffix and the stats", () => {
   assert.ok(!html.includes("<b>"));
 });
 
-test("role=img is only on a mark span that shows a mark", () => {
-  assert.ok(!cardHtml(model(), ui(), escapeHtml).includes('role="img"'));
-  const on = cardHtml(model(), ui({ mark: "on" }), escapeHtml);
-  assert.equal(on.split('role="img"').length - 1, 1);
-  assert.match(on, /data-mark="on" role="img" aria-label=/);
+test("cardHtml has no role=img mark any more: Add carries the state", () => {
+  for (const mark of [null, "on", "parked"]) {
+    assert.ok(!cardHtml(model(), ui({ mark }), escapeHtml).includes('role="img"'), mark);
+  }
 });
