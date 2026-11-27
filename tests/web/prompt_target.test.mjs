@@ -3,7 +3,10 @@ import test from "node:test";
 
 import {
   OPEN_GALLERY,
+  chooseTarget,
   currentTarget,
+  galleryTarget,
+  reachableTargets,
   addEmbeddingToNode,
   currentLoader,
   loadedModel,
@@ -259,4 +262,52 @@ test("setLoaderModel finds a name the loader lists with backslashes", () => {
   assert.equal(node.widgets[0].value, "sub\\Maker - Net.safetensors");
   assert.equal(sameModelName(loadedModel(node), "sub/Maker - Net.safetensors"), true);
   assert.equal(sameModelName("a/b", "a/c"), false);
+});
+
+test("reachableTargets keeps the picker's order and names, for the nodes on screen only", () => {
+  const [a, b, c] = nodes(21, 22, 23);
+  const listed = [
+    { node: c, label: "Girl" },
+    { node: a, label: "Style" },
+    { node: b, label: "Other graph" },
+  ];
+  const d = { id: 24, type: "Warp Lora Prompt", title: "Upscale prompt" };
+  assert.deepEqual(
+    reachableTargets(listed, [a, c, d]).map((t) => [t.node, t.label]),
+    [
+      [c, "Girl"],
+      [a, "Style"],
+      [d, "Upscale prompt"],
+    ]
+  );
+  assert.deepEqual(reachableTargets(null, []), []);
+});
+
+test("galleryTarget: with no node chosen, the first in the picker's order", () => {
+  const graph = { _nodes: nodes(31, 32) };
+  const [a, b] = graph._nodes;
+  const app = { graph, canvas: canvasOn(graph) };
+  const ordered = [
+    { node: b, label: "Girl" },
+    { node: a, label: "Style" },
+  ];
+  assert.equal(galleryTarget(app, ordered), b);
+  app.canvas.selectedItems = new Set([a]);
+  assert.equal(galleryTarget(app, ordered), a);
+  assert.equal(galleryTarget({ graph: { _nodes: [] } }, []), null);
+});
+
+test("chooseTarget makes a node the target without taking another node's selection", () => {
+  const graph = { _nodes: [...nodes(41, 42), { id: 43, type: "KSampler" }] };
+  const [a, b, sampler] = graph._nodes;
+  const app = { graph, canvas: canvasOn(graph, [sampler]) };
+  // A sampler stays selected, and b is the target from now on.
+  chooseTarget(app, b);
+  assert.deepEqual([...app.canvas.selectedItems], [sampler]);
+  assert.equal(currentTarget(app), b);
+  // A selected prompt node would win over the choice, so the choice is selected instead.
+  app.canvas.selectedItems = new Set([a]);
+  chooseTarget(app, b);
+  assert.deepEqual([...app.canvas.selectedItems], [b]);
+  assert.equal(currentTarget(app), b);
 });

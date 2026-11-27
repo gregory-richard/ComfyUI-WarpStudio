@@ -6,6 +6,8 @@ import {
   COPY,
   bandHtml,
   cardHtml,
+  destinationHtml,
+  destinationMenuHtml,
   safeUrl,
   targetHtml,
   typeSwitchHtml,
@@ -206,9 +208,11 @@ test("typeSwitchHtml offers the types that have files, with the current one sele
 });
 
 test("targetHtml is only a note, and only when no node can take a click", () => {
+  // Several Prompt + LoRAs nodes get the picker instead, which always names one.
   assert.equal(targetHtml("loras", true, 1, escapeHtml), "");
   assert.equal(targetHtml("embeddings", true, 2, escapeHtml), "");
-  assert.equal(targetHtml("loras", false, 2, escapeHtml), "Select a Prompt + LoRAs node");
+  assert.equal(targetHtml("loras", false, 2, escapeHtml), "");
+  assert.equal(COPY.pickPrompt, undefined);
   assert.equal(
     targetHtml("loras", false, 0, escapeHtml),
     "No Prompt + LoRAs node in this workflow"
@@ -220,6 +224,25 @@ test("targetHtml is only a note, and only when no node can take a click", () => 
   assert.equal(targetHtml("models", false, 0, escapeHtml), "No model loader in this workflow");
   assert.equal(targetHtml("models", true, 1, escapeHtml), "");
   assert.equal(COPY.noPrompt, "No Prompt + LoRAs node in this workflow");
+});
+
+test("destinationHtml names the node a click goes to, as a button that opens the list", () => {
+  const targets = [{ label: "Girl" }, { label: 'Style <b>"x"</b>' }];
+  const html = destinationHtml(targets, 1, escapeHtml);
+  assert.match(html, /<button type="button" class="cu-g-dest" data-g-dest-open/);
+  assert.match(html, /aria-haspopup="true" aria-expanded="false"/);
+  assert.match(html, /class="cu-g-dest-lead">Adds to</);
+  assert.match(html, /class="cu-g-dest-name">Style &lt;b&gt;&quot;x&quot;&lt;\/b&gt;</);
+  assert.match(html, /title="Adds to Style &lt;b&gt;/);
+  assert.doesNotMatch(html, /Girl/);
+});
+
+test("destinationMenuHtml lists every Prompt + LoRAs node, the target checked", () => {
+  const html = destinationMenuHtml([{ label: "Girl" }, { label: "<i>Style" }], 1, escapeHtml);
+  assert.equal((html.match(/data-g-dest="/g) || []).length, 2);
+  assert.match(html, /class="cu-g-vitem" data-g-dest="0">[^]*?Girl</);
+  assert.match(html, /data-g-dest="1" aria-current="true">[^]*?&lt;i&gt;Style</);
+  assert.equal((html.match(/aria-current/g) || []).length, 1);
 });
 
 test("cardHtml dims a card that is not on this drive and disables its face", () => {

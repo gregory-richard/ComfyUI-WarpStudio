@@ -5514,6 +5514,14 @@ function injectStyles() {
     .cu-g-vitem[aria-current="true"] .cu-g-vcheck { visibility: visible; }
     .cu-g-vname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .cu-g-vdate { flex: 0 0 auto; font-family: var(--cu-mono); font-size: 9.5px; color: var(--cu-dust); }
+    /* The picker: which Prompt + LoRAs node a click goes to, in the version chip's look. */
+    .cu-g-dest-wrap { position: relative; display: inline-block; max-width: 100%; vertical-align: top; }
+    .cu-g-dest { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: 100%; height: 22px; padding: 0 9px; border: 1px solid var(--cu-seam); border-radius: 11px; background: var(--cu-raise); color: var(--cu-bone); font-family: var(--cu-mono); font-size: 10px; line-height: 1; cursor: pointer; }
+    .cu-g-dest:hover, .cu-g-dest:focus-visible, .cu-g-dest[aria-expanded="true"] { border-color: var(--cu-seam-strong); }
+    .cu-g-dest-lead { flex: 0 0 auto; color: var(--cu-dust); font-size: 9px; letter-spacing: 0.12em; text-transform: uppercase; }
+    .cu-g-dest-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cu-g-dest .pi { flex: 0 0 auto; font-size: 8px; color: var(--cu-ash); }
+    .cu-g-dmenu { top: calc(100% + 4px); right: auto; left: 0; z-index: 20; width: max-content; min-width: 100%; max-width: min(320px, 90vw); max-height: 280px; }
 
     .cu-g-error {
       padding: 6px 9px;
