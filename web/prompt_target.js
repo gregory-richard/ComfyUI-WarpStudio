@@ -58,6 +58,38 @@ export function currentTarget(app) {
   return pickTarget(promptNodesOf(app), selectionOf(app), lastUsed());
 }
 
+/** The Prompt + LoRAs nodes a Gallery click can reach, in the picker's order.
+ *
+ * listed is listTargets of the root graph ({node, label}, named after their
+ * groups); onScreen is promptNodesOf(app). A listed node in another graph is
+ * out of reach; a node on screen that the list missed comes last, by title.
+ */
+export function reachableTargets(listed, onScreen) {
+  const here = new Set(onScreen || []);
+  const out = (listed || []).filter((target) => here.has(target.node));
+  const have = new Set(out.map((target) => target.node));
+  for (const node of here) {
+    if (!have.has(node)) out.push({ node, label: targetLabel(node, onScreen) });
+  }
+  return out;
+}
+
+/** Where a Gallery click goes: the node currentTarget picks, else the first the
+ *  picker lists, so a click always lands in the node the picker names. */
+export function galleryTarget(app, ordered) {
+  return currentTarget(app) ?? ordered?.[0]?.node ?? null;
+}
+
+/** The picker's choice. It is noted as used, which is all it takes unless
+ *  another Prompt + LoRAs node is selected: a selection wins, so then the
+ *  chosen node is selected in its place. Any other selection is left alone. */
+export function chooseTarget(app, node) {
+  if (!node) return;
+  noteUsed(node);
+  const rival = selectionOf(app).some((n) => isPrompt(n) && n !== node);
+  if (rival) app?.canvas?.selectNode?.(node);
+}
+
 export const OPEN_GALLERY = "warpstudio:open-gallery";
 
 /** The Browse LoRAs button: select its node, then ask the panel for the Gallery.

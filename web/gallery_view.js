@@ -31,19 +31,22 @@ import { connectedBase, describeBase, fittingFamilies, groupOf } from "./model_b
 import {
   PROMPT_CHANGED,
   addEmbeddingToNode,
+  chooseTarget,
   currentLoader,
-  currentTarget,
   cycleInNode,
   embeddingIn,
+  galleryTarget,
   loadedModel,
   loaderNodesOf,
   markIn,
   noteLoaderUsed,
   noteUsed,
   promptNodesOf,
+  reachableTargets,
   sameModelName,
   setLoaderModel,
 } from "./prompt_target.js";
+import { listTargets } from "./prompt_writer_core.js";
 import { stemOf } from "./text.js";
 
 const TYPE_KEY = "warpstudio.gallery.type";
@@ -64,7 +67,7 @@ export const COPY = {
   },
   missingFailed: "Could not load the LoRAs that are not on this drive:",
   noPrompt: "No Prompt + LoRAs node in this workflow",
-  pickPrompt: "Select a Prompt + LoRAs node",
+  addsTo: "Adds to",
   noLoader: "No model loader in this workflow",
   pickLoader: "Select a Load Diffusion Model or Load Checkpoint node",
 };
@@ -214,14 +217,42 @@ export function typeSwitchHtml(types, current, escapeHtml) {
   );
 }
 
-/** The note above the bands: only when no node can take a click, and why. */
+/** The note above the bands: only when no node can take a click, and why.
+ *  Several Prompt + LoRAs nodes get the picker instead, which always names one. */
 export function targetHtml(type, hasTarget, nodeCount, escapeHtml) {
   if (hasTarget) return "";
   const loader = type === "models";
   let text;
-  if (nodeCount > 0) text = loader ? COPY.pickLoader : COPY.pickPrompt;
+  if (nodeCount > 0) text = loader ? COPY.pickLoader : "";
   else text = loader ? COPY.noLoader : COPY.noPrompt;
   return escaper(escapeHtml)(text);
+}
+
+/** The picker: the Prompt + LoRAs node a click goes to, as a button that lists
+ *  the others. targets are { label } in the picker's order; current is an index. */
+export function destinationHtml(targets, current, escapeHtml) {
+  const esc = escaper(escapeHtml);
+  const label = targets[current]?.label ?? "";
+  return (
+    `<span class="cu-g-dest-wrap">` +
+    `<button type="button" class="cu-g-dest" data-g-dest-open aria-haspopup="true" aria-expanded="false" title="${esc(`${COPY.addsTo} ${label}`)}">` +
+    `<span class="cu-g-dest-lead">${esc(COPY.addsTo)}</span>` +
+    `<span class="cu-g-dest-name">${esc(label)}</span>` +
+    `<i class="pi pi-chevron-down" aria-hidden="true"></i></button></span>`
+  );
+}
+
+/** The picker's list, in the version list's look: every node, the target checked. */
+export function destinationMenuHtml(targets, current, escapeHtml) {
+  const esc = escaper(escapeHtml);
+  return targets
+    .map(
+      (target, i) =>
+        `<button type="button" class="cu-g-vitem" data-g-dest="${i}"${i === current ? ' aria-current="true"' : ""}>` +
+        `<i class="pi pi-check cu-g-vcheck" aria-hidden="true"></i>` +
+        `<span class="cu-g-vname" title="${esc(target.label)}">${esc(target.label)}</span></button>`
+    )
+    .join("");
 }
 
 /* ---------------------------------------------------------------- storage */
@@ -315,6 +346,7 @@ export function renderGalleryView(el, options) {
   let connected = null;
   let fitting = new Set();
   let targetSeq = 0;
+  let dests = []; // the picker's nodes, as drawn: { node, label }
   let noteShown = "";
   let typesShown = "";
 
@@ -355,6 +387,10 @@ export function renderGalleryView(el, options) {
   const versionName = (entry) => entry.version || entry.title || stemOf(entry.id);
 
   /* ---- target and marks ---- */
+
+  // The Prompt + LoRAs nodes on screen, in the picker's order and by their group's name.
+  const destinations = () =>
+    reachableTargets(listTargets(app?.rootGraph ?? app?.graph), promptNodesOf(app));
 
   function stateIn(node, member) {
     if (type === "loras") return markIn(node, stemOf(member.id));
@@ -433,8 +469,16 @@ export function renderGalleryView(el, options) {
       } else {
         has = Boolean(target);
         count = promptNodesOf(app).length;
+        dests = destinations();
       }
-      html = targetHtml(type, has, count, options.escapeHtml);
+      html =
+        type !== "models" && dests.length > 1
+          ? destinationHtml(
+              dests,
+              dests.findIndex((d) => d.node === target),
+              options.escapeHtml
+            )
+          : targetHtml(type, has, count, options.escapeHtml);
     }
     if (html !== noteShown) {
       noteEl.innerHTML = html;
@@ -449,7 +493,7 @@ export function renderGalleryView(el, options) {
   async function retarget() {
     hookSelection(app);
     const seq = ++targetSeq;
-    target = type === "models" ? null : currentTarget(app);
+    target = type === "models" ? null : galleryTarget(app, destinations());
     drawNote();
     paintTargets();
     let base = null;
@@ -901,7 +945,7 @@ export function renderGalleryView(el, options) {
         paintTargets();
       }
     } else {
-      const node = currentTarget(app);
+      const node = galleryTarget(app, destinations());
       if (node !== target) follow(false); // the selection moved without telling us
       if (!node) return;
       if (type === "embeddings") {
@@ -966,6 +1010,43 @@ export function renderGalleryView(el, options) {
     facets();
     render();
     settle();
+  });
+
+  /* The picker: its button opens the list of nodes, an item makes that node the
+     target. The list closes the way a card's version list does. */
+  function openDestinations(wrap, chip) {
+    const same = openMenu?.card === wrap;
+    closeMenu();
+    if (same || !dests.length) return;
+    const current = dests.findIndex((d) => d.node === target);
+    const menu = document.createElement("div");
+    menu.className = "cu-g-vmenu cu-g-dmenu";
+    menu.setAttribute("role", "group");
+    menu.innerHTML = destinationMenuHtml(dests, current, options.escapeHtml);
+    wrap.append(menu);
+    chip.setAttribute("aria-expanded", "true");
+    openMenu = { card: wrap, menu, chip };
+    document.addEventListener("click", onOutside, true);
+    document.addEventListener("keydown", onEscape, true);
+    (menu.querySelector("[aria-current]") || menu.firstElementChild)?.focus({
+      preventScroll: true,
+    });
+  }
+
+  noteEl.addEventListener("click", (ev) => {
+    const at = ev.target instanceof Element ? ev.target : null;
+    const item = at?.closest("[data-g-dest]");
+    if (item) {
+      const picked = dests[Number(item.dataset.gDest)];
+      closeMenu();
+      if (!picked) return;
+      chooseTarget(app, picked.node);
+      follow();
+      noteEl.querySelector("[data-g-dest-open]")?.focus({ preventScroll: true });
+      return;
+    }
+    const chip = at?.closest("[data-g-dest-open]");
+    if (chip) openDestinations(chip.closest(".cu-g-dest-wrap"), chip);
   });
 
   // A thumbnail that fails to load becomes the quiet stem box, in the same space.
