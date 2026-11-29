@@ -632,6 +632,73 @@ class ModelActionsTests(unittest.TestCase):
         self.assertEqual(self.generator.calls, [])
         self.assertEqual(self.session.calls, [])
 
+    # --- a file picked from the release's list -------------------------------------
+
+    def two_file_release(self) -> None:
+        """Release 202 with its bf16 main file and an int8 one, each with its own link."""
+        int8_body = b"int8 weights"
+        self.int8_body = int8_body
+        int8 = dict(
+            v2_file(hashlib.sha256(int8_body).hexdigest()),
+            id=2021,
+            name="glowV2_int8.safetensors",
+            primary=None,
+            sizeKB=len(int8_body) / 1024,
+            downloadUrl="https://civitai.red/api/download/models/2021",
+            metadata={"format": "SafeTensor", "fp": "int8"},
+        )
+        main = dict(v2_file(), metadata={"format": "SafeTensor", "fp": "bf16"})
+        self.client.versions["202"] = version_202(files=[main, int8])
+        self.session.routes["https://civitai.red/api/download/models/2021"] = _redirect(
+            "https://files.example-storage.net/glowV2_int8.safetensors?sig=1"
+        )
+        self.session.routes["https://files.example-storage.net/glowV2_int8.safetensors?sig=1"] = _ok(int8_body)
+
+    def test_a_picked_file_is_the_one_downloaded(self) -> None:
+        self.two_file_release()
+        request = self.updates_request()
+        request.file_id = "2021"
+        self.run_one(request)
+        weights = self.ill / "glowV2_int8.safetensors"
+        self.assertEqual(self.int8_body, weights.read_bytes())
+        self.assertFalse((self.ill / "glowV2.safetensors").exists())
+        info = json.loads((self.ill / "glowV2_int8.civitai.info").read_text(encoding="utf-8"))
+        self.assertEqual("glowV2_int8.safetensors", info["files"][0]["name"])
+
+    def test_without_a_pick_the_main_file_is_downloaded_as_before(self) -> None:
+        self.two_file_release()
+        self.run_one(self.updates_request())
+        self.assertEqual(BODY, (self.ill / "glowV2.safetensors").read_bytes())
+
+    def test_a_picked_file_the_release_no_longer_has_is_refused(self) -> None:
+        self.two_file_release()
+        request = self.updates_request()
+        request.file_id = "999"
+        with self.assertRaises(DownloadError) as caught:
+            self.run_one(request)
+        self.assertEqual("That file is no longer in this release. Press Download again.", str(caught.exception))
+        self.assertEqual([], self.session.calls)
+
+    def test_a_picked_file_gives_a_stored_name_its_precision(self) -> None:
+        # A release with several weights files is named without a precision: the pick adds it.
+        self.two_file_release()
+        names = ReleaseNameStore(self.data, self.base_codes)
+        names.put("101", {"202": NamedRelease(NameParts("moss", "glow lite", "v2", "", "ill"), "Illustrious", "")})
+        request = self.updates_request()
+        request.model_type = "unet"
+        request.file_id = "2021"
+        self.run_one(request, release_names=names)
+        self.assertTrue((self.ill / "moss - glow lite - v2 int8 (ill).safetensors").is_file())
+
+    def test_a_picked_file_leaves_a_loras_name_without_a_precision(self) -> None:
+        self.two_file_release()
+        names = ReleaseNameStore(self.data, self.base_codes)
+        names.put("101", {"202": NamedRelease(NameParts("moss", "glow lite", "v2", "", "ill"), "Illustrious", "")})
+        request = self.updates_request()
+        request.file_id = "2021"
+        self.run_one(request, release_names=names)
+        self.assertTrue((self.ill / "moss - glow lite - v2 (ill).safetensors").is_file())
+
     def test_a_replace_never_trashes_the_new_files(self) -> None:
         new_stem = f"{V1_STEM}.v2"
         with mock.patch.object(model_actions, "ai_stem", return_value=AiName(new_stem, "pony", "")):

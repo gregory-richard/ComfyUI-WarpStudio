@@ -20,6 +20,7 @@ import {
   archiveDriveLabel,
   cardRows,
   civitaiVersionUrl,
+  fileMenuHtml,
   openMenuHtml,
   pickRowKey,
   rowActionsHtml,
@@ -874,10 +875,7 @@ function bindEvents(root) {
       if (dlAction === "stop") {
         await stopDownload(rowButton.dataset.requestId || "");
       } else if (dlAction === "download") {
-        await startDownload(
-          { source: "updates", jobId: state.checkJobId, modelId: slot.modelId, versionId: slot.versionId, modelPath: slot.path },
-          slot.dlKey,
-        );
+        await onReleaseDownload(acts, slot);
       } else if (hideAction) {
         if (!slot.modelId || !slot.versionId) return;
         await toggleArchivedUpdate(slot.modelId, slot.versionId, hideAction === "show");
@@ -2584,6 +2582,117 @@ async function queueRequest(endpoint, payload, key, statusText) {
 
 async function startDownload(payload, key) {
   await queueRequest("/warp-studio/updater/downloads", payload, key, "Downloading\u2026");
+}
+
+/* Download on a release row. A release with one file downloads it; one with several
+   opens the list of its files, the one most like the user's own first. A server
+   without the list (or Civitai not answering) downloads the main file, as before. */
+async function onReleaseDownload(acts, slot) {
+  const payload = {
+    source: "updates",
+    jobId: state.checkJobId,
+    modelId: slot.modelId,
+    versionId: slot.versionId,
+    modelPath: slot.path,
+  };
+  closeFileMenu();
+  const button = acts.querySelector('[data-dl-action="download"]');
+  if (button?.getAttribute("aria-busy") === "true") return;
+  if (button) {
+    // The list is on its way: the button spins until it is in.
+    button.setAttribute("aria-busy", "true");
+    button.querySelector("i")?.setAttribute("class", "pi pi-spin pi-spinner");
+  }
+  let listing = null;
+  try {
+    const query = new URLSearchParams({
+      jobId: state.checkJobId || "",
+      modelId: slot.modelId || "",
+      versionId: slot.versionId || "",
+    });
+    listing = await getJson(`/warp-studio/updater/release-files?${query}`);
+  } catch {
+    listing = null;
+  }
+  // The row may have been redrawn meanwhile: its slot is found again by its key.
+  const now = acts.isConnected
+    ? acts
+    : state.resultsEl?.querySelector(`.cu-u-acts[data-dl-key="${CSS.escape(slot.dlKey)}"]`);
+  if (now) paintRowSlot(now);
+  const files = Array.isArray(listing?.files) ? listing.files : [];
+  if (files.length <= 1 || !now) {
+    await startDownload(payload, slot.dlKey);
+    return;
+  }
+  openFileMenu(now.querySelector('[data-dl-action="download"]') || now, listing, (fileId) =>
+    startDownload({ ...payload, fileId }, slot.dlKey),
+  );
+}
+
+/* The file list hangs from Download on the page itself, so the card's edge never cuts
+   it: below the button, or above it when there is no room. It closes on a pick, a click
+   elsewhere, Escape, or any scroll but its own. */
+let fileMenu = null; // { pop, anchor, onPick }
+
+function openFileMenu(anchor, listing, onPick) {
+  closeFileMenu();
+  const pop = document.createElement("div");
+  pop.className = "cu-u-fpop";
+  pop.setAttribute("role", "group");
+  pop.setAttribute("aria-label", "Files of this release");
+  pop.innerHTML = fileMenuHtml(listing, escapeHtml);
+  document.body.append(pop);
+  const at = anchor.getBoundingClientRect();
+  const margin = 8;
+  const left = Math.min(Math.max(margin, at.right - pop.offsetWidth), window.innerWidth - pop.offsetWidth - margin);
+  const below = at.bottom + 4;
+  const top = below + pop.offsetHeight <= window.innerHeight - margin ? below : Math.max(margin, at.top - pop.offsetHeight - 4);
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+  pop.addEventListener("click", (ev) => {
+    const item = ev.target instanceof Element ? ev.target.closest("[data-u-file]") : null;
+    if (!item || item.getAttribute("aria-disabled") === "true") return;
+    const pick = fileMenu?.onPick;
+    closeFileMenu();
+    pick?.(item.dataset.uFile || "");
+  });
+  fileMenu = { pop, anchor, onPick };
+  document.addEventListener("click", onFileMenuOutside, true);
+  document.addEventListener("keydown", onFileMenuKey, true);
+  window.addEventListener("scroll", onFileMenuScroll, true);
+  window.addEventListener("resize", closeFileMenu);
+  pop.querySelector('[data-u-file]:not([aria-disabled="true"])')?.focus({ preventScroll: true });
+}
+
+function closeFileMenu() {
+  if (!fileMenu) return;
+  const { pop } = fileMenu;
+  fileMenu = null;
+  pop.remove();
+  document.removeEventListener("click", onFileMenuOutside, true);
+  document.removeEventListener("keydown", onFileMenuKey, true);
+  window.removeEventListener("scroll", onFileMenuScroll, true);
+  window.removeEventListener("resize", closeFileMenu);
+}
+
+function onFileMenuOutside(ev) {
+  const at = ev.target;
+  if (!fileMenu || !(at instanceof Node) || fileMenu.pop.contains(at)) return;
+  // Download again closes the list it opened, rather than asking for it once more.
+  if (fileMenu.anchor.contains(at)) ev.stopPropagation();
+  closeFileMenu();
+}
+
+function onFileMenuKey(ev) {
+  if (ev.key !== "Escape" || !fileMenu) return;
+  const { anchor } = fileMenu;
+  closeFileMenu();
+  if (anchor.isConnected) anchor.focus({ preventScroll: true });
+}
+
+function onFileMenuScroll(ev) {
+  if (fileMenu && ev.target instanceof Node && fileMenu.pop.contains(ev.target)) return;
+  closeFileMenu();
 }
 
 // Archive and Unarchive: payload = { jobId, path, to: "archive" | "drive" }.

@@ -11,6 +11,8 @@ import {
   cardRows,
   civitaiVersionUrl,
   defaultRowKey,
+  fileMenuHtml,
+  fileSize,
   infoLine,
   openMenuHtml,
   paidChip,
@@ -822,6 +824,81 @@ test("updatesCardHtml: the picture's open button is an icon that opens a menu", 
   // Each row says which version it is, for the menu's Civitai link.
   assert.match(out, /data-u-row="v:202"[^>]*data-version-id="202"/);
   assert.match(out, /data-u-row="f:d:[^"]*"[^>]*data-version-id="101"/);
+});
+
+const LISTING = {
+  like: "beta7",
+  files: [
+    {
+      id: "4",
+      name: "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors",
+      short: "hybrid-int8_HQ",
+      fp: "int8",
+      sizeKB: 22356639,
+      primary: false,
+      checked: true,
+      reason: "",
+      guess: true,
+    },
+    {
+      id: "3",
+      name: "10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix.safetensors",
+      short: "ref2va_orthfix",
+      fp: "bf16",
+      sizeKB: 39280209,
+      primary: true,
+      checked: false,
+      reason: "Civitai hasn't checked this file yet.",
+      guess: false,
+    },
+    {
+      id: "2",
+      name: "<b>x</b>.safetensors",
+      short: "<b>x</b>",
+      fp: "",
+      sizeKB: 900000,
+      primary: false,
+      checked: true,
+      reason: "",
+      guess: false,
+    },
+  ],
+};
+
+test("fileSize says a file's size the way Explorer does", () => {
+  assert.equal(fileSize(22356639), "21.3 GB");
+  assert.equal(fileSize(39280209), "37.5 GB");
+  assert.equal(fileSize(900000), "879 MB");
+  assert.equal(fileSize(0), "");
+  assert.equal(fileSize(undefined), "");
+});
+
+test("fileMenuHtml lists each file with its precision and size, your variant marked", () => {
+  const out = fileMenuHtml(LISTING, escapeHtml);
+  const items = out.match(/<button [^>]*data-u-file[^>]*>.*?<\/button>/g);
+  assert.equal(items.length, 3);
+  const [guess, unchecked, plain] = items;
+  assert.match(guess, /data-u-file="4"/);
+  assert.match(guess, /title="10Eros_Max_8stepTurbo_v1\.0_hybrid-int8_HQ\.safetensors"/);
+  assert.match(guess, /<span class="cu-u-ffp">int8<\/span>/);
+  assert.match(guess, /<span class="cu-u-fsize">21\.3 GB<\/span>/);
+  assert.match(guess, /<span class="cu-g-vname">hybrid-int8_HQ<\/span>/);
+  assert.match(guess, /<span class="cu-u-flike">like beta7<\/span>/);
+  assert.doesNotMatch(guess, /aria-disabled/);
+  // A file Civitai hasn't checked can't be picked, and says why.
+  assert.match(unchecked, /aria-disabled="true"/);
+  assert.match(unchecked, /title="Civitai hasn&#039;t checked this file yet\."/);
+  assert.doesNotMatch(unchecked, /cu-u-flike/);
+  // Names are escaped; a file without a precision says so with a dash.
+  assert.match(plain, /&lt;b&gt;x&lt;\/b&gt;/);
+  assert.doesNotMatch(plain, /<b>/);
+  assert.match(plain, /<span class="cu-u-ffp">–<\/span>/);
+});
+
+test("the file list hangs over the card, in the panel's colours", () => {
+  assert.match(UPDATES_CARD_CSS, /\.cu-u-fpop \{[^}]*position: fixed;/);
+  assert.match(UPDATES_CARD_CSS, /\.cu-u-fpop \{[^}]*--cu-bone: #eceae4;/);
+  assert.match(UPDATES_CARD_CSS, /\.cu-u-fpop \.cu-g-vitem\[aria-disabled="true"\] \{[^}]*cursor: not-allowed/);
 });
 
 test("civitaiVersionUrl opens the model on the version the card shows", () => {

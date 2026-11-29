@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
+from comfy_updater.civitai_client import CivitaiRequestError
 from comfy_updater import model_files
 from comfy_updater.archive import load_archive_results, save_archive_results
 from comfy_updater.config_store import ConfigStore
@@ -182,6 +183,17 @@ class DownloadHelperTests(_Dirs):
             self.assertIsNone(download_problem(manager.get_active(), journal_pending=False))
         finally:
             release.set()
+
+    def test_an_updates_request_carries_the_file_picked(self) -> None:
+        job = self.check_job([self.item()])
+        queue = DownloadQueue()
+        made = updates_request(self.payload(fileId="2021"), job, can_trash=True, queue=queue)
+        self.assertEqual("2021", made.file_id)
+        self.assertEqual("", updates_request(self.payload(), job, can_trash=True, queue=queue).file_id)
+        self.assertEqual(
+            (400, "That file is not one of this release's."),
+            updates_request(self.payload(fileId="20x1"), job, can_trash=True, queue=queue),
+        )
 
     def test_an_updates_request_is_checked_against_the_check_results(self) -> None:
         queue = DownloadQueue()
@@ -851,6 +863,7 @@ class DownloadHelperTests(_Dirs):
                 "versionId": "202",
                 "modelPath": "C:/loras/glow.safetensors",
                 "name": "glow.safetensors",
+                "fileId": "2021",
                 "replace": False,
             },
             _normalize_download_payload(
@@ -861,6 +874,7 @@ class DownloadHelperTests(_Dirs):
                     "versionId": "202 ",
                     "modelPath": "  C:/loras/glow.safetensors ",
                     "name": "\tglow.safetensors\n",
+                    "fileId": " 2021 ",
                     "replace": "yes",
                     "extra": "dropped",
                 }
@@ -967,8 +981,9 @@ class _Routes:
 
 
 class _Request:
-    def __init__(self, method: str, payload=None, match_info=None, guarded: bool = True) -> None:
+    def __init__(self, method: str, payload=None, match_info=None, guarded: bool = True, query=None) -> None:
         self.method = method
+        self.query = query or {}
         self.headers = {"Content-Type": "application/json"}
         if guarded:
             self.headers["X-Civitai-Updater"] = "1"
@@ -1061,6 +1076,7 @@ class DownloadRouteTests(_Dirs):
                 ("POST", "/warp-studio/updater/delete-model"),
                 ("POST", "/warp-studio/updater/delete-file"),
                 ("POST", "/warp-studio/updater/moves"),
+                ("GET", "/warp-studio/updater/release-files"),
             },
             set(self.routes.handlers),
         )
@@ -1069,6 +1085,85 @@ class DownloadRouteTests(_Dirs):
                 status, body = self.call(method, path, {}, {"request_id": "x"}, guarded=False)
                 self.assertEqual(403, status)
                 self.assertIn("X-Civitai-Updater", body["error"])
+
+    def release_files(self, **query):
+        handler = self.routes.handlers[("GET", "/warp-studio/updater/release-files")]
+        wanted = {"jobId": "check-1", "modelId": "101", "versionId": "202"}
+        wanted.update(query)
+        response = asyncio.run(handler(_Request("GET", query=wanted)))
+        return response.status, json.loads(response.text)
+
+    def test_release_files_lists_the_release_your_variant_first(self) -> None:
+        self.jobs.restore_job(
+            "check-updates",
+            "check-1",
+            startedAt="",
+            finishedAt="",
+            summary={},
+            items=[
+                self.item(localHash="aa"),
+                self.item(modelPath=self.v1 + "x", localVersionId="200", localHash="zz", deleted=True),
+            ],
+        )
+        model = {
+            "id": 101,
+            "modelVersions": [
+                {
+                    "id": 202,
+                    "name": "v2",
+                    "files": [
+                        {"id": 1, "name": "g_v2.safetensors", "type": "Model", "primary": True, "sizeKB": 20,
+                         "hashes": {"SHA256": "B1"}, "metadata": {"fp": "bf16"}},
+                        {"id": 2, "name": "g_v2_int8.safetensors", "type": "Model", "sizeKB": 10,
+                         "hashes": {"SHA256": "B2"}, "metadata": {"fp": "int8"}},
+                    ],
+                },
+                {
+                    "id": 201,
+                    "name": "v1",
+                    "files": [
+                        {"id": 3, "name": "g_v1_int8.safetensors", "type": "Model", "sizeKB": 10,
+                         "hashes": {"SHA256": "AA"}, "metadata": {"fp": "int8"}},
+                    ],
+                },
+            ],
+        }
+        asked: list = []
+
+        class _Client:
+            def __init__(self, **kwargs):
+                asked.append(kwargs.get("api_key"))
+
+            def get_model(self, model_id, *, raise_on_error=False):
+                asked.append((str(model_id), raise_on_error))
+                return model
+
+        self.config_store.update({"apiKey": "k"})
+        with mock.patch("comfy_updater.routes.CivitaiClient", _Client):
+            status, body = self.release_files()
+        self.assertEqual(200, status, body)
+        self.assertEqual(["2", "1"], [f["id"] for f in body["files"]])
+        self.assertEqual("v1", body["like"])
+        self.assertEqual(["k", ("101", True)], asked)
+
+    def test_release_files_only_for_a_release_the_results_offer(self) -> None:
+        with mock.patch("comfy_updater.routes.CivitaiClient") as client:
+            self.assertEqual(404, self.release_files(jobId="nope")[0])
+            self.assertEqual(400, self.release_files(versionId="999")[0])
+            self.assertEqual(400, self.release_files(modelId="")[0])
+            self.assertEqual(400, self.release_files(versionId="2x2")[0])
+        client.assert_not_called()
+
+    def test_release_files_reports_civitai_failing(self) -> None:
+        class _Client:
+            def __init__(self, **kwargs):
+                pass
+
+            def get_model(self, model_id, *, raise_on_error=False):
+                raise CivitaiRequestError("Civitai is down.", status=503)
+
+        with mock.patch("comfy_updater.routes.CivitaiClient", _Client):
+            self.assertEqual((502, {"error": "Civitai is down."}), self.release_files())
 
     def test_the_routes_queue_follow_and_stop_downloads(self) -> None:
         self.assertEqual(

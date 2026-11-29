@@ -89,6 +89,37 @@ export function openMenuHtml({ filePath = "", civitaiUrl = "" } = {}, escapeHtml
   return `${reveal}${item("pi-folder-open", CARD_COPY.openInExplorer)}</button>${link}`;
 }
 
+/* A file's size from Civitai's KB, as Explorer says it (1024-based). */
+export function fileSize(sizeKB) {
+  const kb = Number(sizeKB) || 0;
+  if (kb <= 0) return "";
+  const mb = kb / 1024;
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
+}
+
+/* Download's list of a release's files, from /release-files: precision, size and the
+   name's own part; the one most like the user's file is first and says so. A file
+   Civitai hasn't checked is listed but can't be picked, its tooltip saying why. */
+export function fileMenuHtml(listing, escapeHtml) {
+  const esc = escapeHtml;
+  const like = listing?.like || "";
+  return (listing?.files || [])
+    .map((file) => {
+      const attrs = file.checked
+        ? ` title="${esc(file.name)}"`
+        : ` aria-disabled="true" title="${esc(file.reason)}"`;
+      return (
+        `<button type="button" class="cu-g-vitem cu-u-fitem" data-u-file="${esc(file.id)}"${attrs}>` +
+        `<span class="cu-u-ffp">${esc(file.fp || "–")}</span>` +
+        `<span class="cu-u-fsize">${esc(fileSize(file.sizeKB))}</span>` +
+        `<span class="cu-g-vname">${esc(file.short || file.name)}</span>` +
+        (file.guess && like ? `<span class="cu-u-flike">${esc(`like ${like}`)}</span>` : "") +
+        `</button>`
+      );
+    })
+    .join("");
+}
+
 /* The archive drive as a short name: "Z:", the share's host, or the last folder. */
 export function archiveDriveLabel(folder) {
   const text = String(folder || "").trim();
@@ -729,6 +760,70 @@ export const UPDATES_CARD_CSS = `
     }
 
     .cu-u-face .cu-g-vitem[aria-disabled="true"]:hover {
+      background: none;
+    }
+
+    /* Download's file list. It hangs from the button on the page itself, over the card
+       (whose rows are clipped), so it carries the panel's colours with it. */
+    .cu-u-fpop {
+      --cu-raise: #232329;
+      --cu-seam: #2e2e36;
+      --cu-seam-strong: #40404b;
+      --cu-bone: #eceae4;
+      --cu-ash: #96939c;
+      --cu-dust: #6a6772;
+      --cu-moss: #93b578;
+      --cu-mono: "IBM Plex Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+      --cu-body: "Segoe UI", system-ui, -apple-system, sans-serif;
+      position: fixed;
+      z-index: 10000;
+      display: flex;
+      flex-direction: column;
+      box-sizing: border-box;
+      max-width: min(460px, calc(100vw - 16px));
+      max-height: min(320px, calc(100vh - 16px));
+      padding: 4px;
+      overflow: auto;
+      border: 1px solid var(--cu-seam-strong);
+      border-radius: 6px;
+      background: #202026;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    }
+
+    .cu-u-fitem {
+      gap: 8px;
+    }
+
+    .cu-u-ffp,
+    .cu-u-fsize,
+    .cu-u-flike {
+      flex: 0 0 auto;
+      font-family: var(--cu-mono);
+      font-size: 10px;
+      white-space: nowrap;
+    }
+
+    .cu-u-ffp {
+      width: 32px;
+      color: var(--cu-bone);
+    }
+
+    .cu-u-fsize {
+      width: 52px;
+      text-align: right;
+      color: var(--cu-dust);
+    }
+
+    .cu-u-flike {
+      color: var(--cu-moss);
+    }
+
+    .cu-u-fpop .cu-g-vitem[aria-disabled="true"] {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .cu-u-fpop .cu-g-vitem[aria-disabled="true"]:hover {
       background: none;
     }
 

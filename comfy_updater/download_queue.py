@@ -33,6 +33,8 @@ class DownloadRequest:
     name: str = ""
     reference_path: str = ""
     replace_path: str = ""
+    # The file of the release the user picked (Civitai's file id); "" for its main file.
+    file_id: str = ""
     # A move (Archive or Unarchive): the weights it copies, and where they go.
     move_from: str = ""
     move_to: str = ""
