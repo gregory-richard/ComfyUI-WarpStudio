@@ -194,6 +194,10 @@ class DownloadHelperTests(_Dirs):
             (400, "That file is not one of this release's."),
             updates_request(self.payload(fileId="20x1"), job, can_trash=True, queue=queue),
         )
+        self.assertEqual(
+            (400, "That file is not one of this release's."),
+            updates_request(self.payload(fileId="2\u00b2"), job, can_trash=True, queue=queue),
+        )
 
     def test_an_updates_request_is_checked_against_the_check_results(self) -> None:
         queue = DownloadQueue()
@@ -1133,6 +1137,8 @@ class DownloadRouteTests(_Dirs):
         class _Client:
             def __init__(self, **kwargs):
                 asked.append(kwargs.get("api_key"))
+                # The list is asked for while a button spins: a short wait, one try.
+                asked.append((kwargs.get("timeout_seconds"), kwargs.get("max_retries")))
 
             def get_model(self, model_id, *, raise_on_error=False):
                 asked.append((str(model_id), raise_on_error))
@@ -1144,7 +1150,7 @@ class DownloadRouteTests(_Dirs):
         self.assertEqual(200, status, body)
         self.assertEqual(["2", "1"], [f["id"] for f in body["files"]])
         self.assertEqual("v1", body["like"])
-        self.assertEqual(["k", ("101", True)], asked)
+        self.assertEqual(["k", (10, 0), ("101", True)], asked)
 
     def test_release_files_only_for_a_release_the_results_offer(self) -> None:
         with mock.patch("comfy_updater.routes.CivitaiClient") as client:
@@ -1152,6 +1158,7 @@ class DownloadRouteTests(_Dirs):
             self.assertEqual(400, self.release_files(versionId="999")[0])
             self.assertEqual(400, self.release_files(modelId="")[0])
             self.assertEqual(400, self.release_files(versionId="2x2")[0])
+            self.assertEqual(400, self.release_files(versionId="20\u00b2")[0])
         client.assert_not_called()
 
     def test_release_files_reports_civitai_failing(self) -> None:

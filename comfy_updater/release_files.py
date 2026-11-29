@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 from typing import Callable
 
-from .constants import SUPPORTED_MODEL_EXTENSIONS
+from .constants import INFO_SIDECAR_SUFFIX, SUPPORTED_MODEL_EXTENSIONS
 from .naming_scheme import parse_stem
 from .renamer import MAIN_FILE_TYPES
 
@@ -27,8 +27,8 @@ FLAGGED_REASON = "Civitai's scan flagged this file."
 _SEPARATORS = "_-. "
 _TOKEN = re.compile(r"[a-z]+|\d+")
 # The precisions a file name can end its version with, as the renamer and Civitai write them.
-_NAME_PRECISIONS = frozenset(
-    {"fp32", "fp16", "bf16", "fp8", "int8", "int4", "nf4", "q8_0", "q6_k", "q5_k", "q4_k"}
+NAME_PRECISIONS = frozenset(
+    {"fp32", "fp16", "bf16", "fp8", "int8", "int4", "nf4", "nvfp4", "q8_0", "q6_k", "q5_k", "q4_k"}
 )
 # Civitai's sizeKB and a file's bytes / 1024 agree to well within this.
 _SIZE_SLACK_KB = 1.0
@@ -52,7 +52,7 @@ def release_files(model: dict, version_id: str, owned: list[dict]) -> dict:
     guess = _guess(candidates, had[0]) if had else None
     files = [
         {
-            "id": str(f.get("id")),
+            "id": _file_id(f),
             "name": _text(f.get("name")),
             "short": short,
             "fp": _fp(f),
@@ -82,18 +82,30 @@ def owned_file(item: dict, *, stat: Callable = os.stat) -> dict:
             size_kb = stat(path).st_size / 1024
         except OSError:
             size_kb = 0.0
+    # Rows cached before filePath existed name an info-only file by its info file.
+    name = Path(path).name
+    stem = (
+        name[: -len(INFO_SIDECAR_SUFFIX)]
+        if name.lower().endswith(INFO_SIDECAR_SUFFIX)
+        else Path(path).stem
+    )
     return {
         "versionId": str(item.get("localVersionId") or ""),
         "sha256": str(item.get("localHash") or "").lower(),
         "sizeKB": size_kb,
-        "precision": precision_in_name(Path(path).stem) if path else "",
+        "precision": precision_in_name(stem) if path else "",
     }
 
 
 def precision_in_name(stem: str) -> str:
     """The precision a name ends its version with ("beta7 int8" says int8), else ""."""
     words = parse_stem(stem).version.lower().split()
-    return words[-1] if words and words[-1] in _NAME_PRECISIONS else ""
+    return words[-1] if words and words[-1] in NAME_PRECISIONS else ""
+
+
+def file_problem(file: dict) -> str:
+    """Why a file of a release can't be downloaded (flagged, unchecked, no hash), or ""."""
+    return _reason(file)
 
 
 def file_by_id(version: dict, file_id: str) -> dict | None:
@@ -117,17 +129,29 @@ def _weights(version: dict) -> list[dict]:
         f
         for f in files
         if isinstance(f, dict)
+        and _file_id(f)
         and _text(f.get("name")).lower().endswith(tuple(SUPPORTED_MODEL_EXTENSIONS))
     ]
-    mains = [f for f in weights if f.get("type") in MAIN_FILE_TYPES]
+    mains = [f for f in weights if _text(f.get("type")) in MAIN_FILE_TYPES]
     return mains or weights
+
+
+def _file_id(f: dict) -> str:
+    """Civitai's id of a file as digits, or "" for a file without a usable one."""
+    value = f.get("id")
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    return value if isinstance(value, str) and value.isascii() and value.isdigit() else ""
 
 
 def _variant(versions: list[dict], owned: list[dict]) -> tuple | None:
     """The newest file the user had that Civitai still lists, and its version's name."""
     entries = [o for o in owned if isinstance(o, dict)]
     for version in versions:  # Civitai lists the newest version first
-        files = [f for f in version.get("files") or [] if isinstance(f, dict)]
+        listed = version.get("files")
+        files = [f for f in listed if isinstance(f, dict)] if isinstance(listed, list) else []
         for entry in entries:
             if str(entry.get("versionId") or "") != str(version.get("id")):
                 continue
@@ -158,9 +182,16 @@ def _owned_match(files: list[dict], entry: dict) -> dict | None:
 
 
 def _guess(candidates: list[dict], had: dict) -> dict | None:
-    """The file of the same precision as ``had`` that is most like it, among those that can be picked."""
+    """The file most like ``had`` among those that can be picked: of its precision when it has one.
+
+    Without a precision (most LoRAs) only a real file of the user's guides: its name and size.
+    """
     fp = _fp(had)
-    same = [f for f in candidates if not _reason(f) and fp and _fp(f) == fp]
+    pickable = [f for f in candidates if not _reason(f)]
+    if fp:
+        same = [f for f in pickable if _fp(f) == fp]
+    else:
+        same = pickable if (_stem(had) or _size(had)) else []
     if not same:
         return None
     had_tokens = _tokens(_stem(had))

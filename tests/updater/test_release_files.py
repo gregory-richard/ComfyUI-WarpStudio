@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from comfy_updater.release_files import owned_file, precision_in_name, release_files
+from comfy_updater.release_files import file_problem, owned_file, precision_in_name, release_files
 
 
 def _file(file_id, name, fp, size_kb, sha="", primary=None, kind="Diffusion Model", scan="Success"):
@@ -244,6 +244,7 @@ class ReleaseFilesTests(unittest.TestCase):
         self.assertEqual("bf16", precision_in_name("maker - glow - v2 BF16 (flux1)"))
         self.assertEqual("", precision_in_name("moss - glow - v1 (ill)"))
         self.assertEqual("", precision_in_name("int8"))
+        self.assertEqual("nvfp4", precision_in_name("maker - glow - v2 nvfp4 (flux2)"))
 
     def test_owned_file_reads_what_a_check_row_says_and_the_size_on_disk(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -264,6 +265,67 @@ class ReleaseFilesTests(unittest.TestCase):
                 self.assertEqual(0, owned_file(dict(row, **{flag: True}))["sizeKB"], flag)
             gone = dict(row, filePath=str(Path(tmp) / "gone int8.safetensors"))
             self.assertEqual(0, owned_file(gone)["sizeKB"])
+            # Rows cached before filePath existed name an info-only file by its info file.
+            info = {
+                "localVersionId": "1",
+                "modelPath": str(Path(tmp) / "a - b - beta7 int8 (mmh3).civitai.info"),
+                "metadataOnly": True,
+            }
+            self.assertEqual("int8", owned_file(info)["precision"])
+
+    def test_without_a_precision_label_the_guess_is_the_most_alike_file(self) -> None:
+        # LoRA files rarely carry Civitai's fp label: the name and size of your file still guide.
+        model = {
+            "modelVersions": [
+                {
+                    "id": 9,
+                    "name": "v2",
+                    "files": [
+                        _file(1, "glow_v2_rank32.safetensors", None, 50, "g1"),
+                        _file(2, "glow_v2_rank16.safetensors", None, 25, "g2"),
+                    ],
+                },
+                {
+                    "id": 8,
+                    "name": "v1",
+                    "files": [_file(3, "glow_v1_rank16.safetensors", None, 25, "h1")],
+                },
+            ]
+        }
+        listed = release_files(model, "9", [{"versionId": "8", "sha256": "h1"}])
+        self.assertEqual(("2", "v1"), (listed["files"][0]["id"], listed["like"]))
+
+    def test_odd_answers_from_civitai_are_skipped_not_fatal(self) -> None:
+        model = {
+            "modelVersions": [
+                {
+                    "id": 9,
+                    "name": "v2",
+                    "files": [
+                        _file(1, "a_int8.safetensors", "int8", 10, "a1", kind=["Model"]),
+                        dict(_file(2, "b_int8.safetensors", "int8", 10, "a2"), id=None),
+                        _file(3, "c_int8.safetensors", "int8", 10, "a3"),
+                        "not a file",
+                    ],
+                },
+                {"id": 8, "name": "v1", "files": 5},
+                "not a version",
+            ]
+        }
+        listed = release_files(model, "9", [{"versionId": "8", "sha256": "x", "precision": "int8"}])
+        # File 1's type isn't a model type Civitai names, file 2 has no id: only file 3 is listed.
+        self.assertEqual(["3"], [f["id"] for f in listed["files"]])
+
+    def test_file_problem_says_why_a_file_cannot_be_downloaded(self) -> None:
+        self.assertEqual("", file_problem(_file(1, "a.safetensors", "int8", 1, "a1")))
+        self.assertEqual(
+            "Civitai's scan flagged this file.",
+            file_problem(_file(1, "a.safetensors", "int8", 1, "a1", scan="Danger")),
+        )
+        self.assertEqual(
+            "Civitai hasn't checked this file yet.",
+            file_problem(_file(1, "a.safetensors", "int8", 1, "", scan="Pending")),
+        )
 
     def test_an_unknown_release_or_a_malformed_answer_lists_nothing(self) -> None:
         self.assertEqual({"files": [], "like": ""}, release_files(MODEL, "1", OWNED))

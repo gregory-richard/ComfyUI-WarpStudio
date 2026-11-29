@@ -37,7 +37,7 @@ from .model_download import (
 )
 from .model_files import missing_info, stem_files
 from .naming_scheme import NameParts, assemble, format_part, parse_stem
-from .release_files import file_by_id
+from .release_files import FLAGGED_REASON, NAME_PRECISIONS, file_by_id, file_problem
 from .renamer import MAIN_FILE_TYPES, PRECISION_TYPES
 from .rename_apply import send_to_trash
 from .sidecar import preview_path_for, stored_sha256, write_json
@@ -130,6 +130,8 @@ def _updates(request: DownloadRequest, report, should_stop, ctx: DownloadContext
         file = pick_file(version)
         if file is None:
             raise DownloadError(NO_FILE_ERROR)
+    if file_problem(file) == FLAGGED_REASON:
+        raise DownloadError(FLAGGED_REASON)
     sha = file_sha256(file)
     if not sha:
         raise DownloadError(NO_SHA_MESSAGE)
@@ -265,8 +267,9 @@ def _release(client, version_id: str, report, should_stop) -> dict:
 def _with_precision(named, version: dict, file: dict, model_type: str):
     """A release with several weights files is named without a precision: the file taken gives it.
 
-    The precision follows the version, as the renamer writes it ("beta7 int8"). A
-    name that already says it, or that doesn't split back into its parts, stays.
+    The precision follows the version, as the renamer writes it ("beta7 int8"); a
+    name given when the release had one file says that file's precision, which the
+    file taken replaces. A name that doesn't split back into its parts stays.
     """
     if named is None or model_type not in PRECISION_TYPES:
         return named
@@ -277,9 +280,14 @@ def _with_precision(named, version: dict, file: dict, model_type: str):
     metadata = file.get("metadata") if isinstance(file.get("metadata"), dict) else {}
     fp = format_part(metadata.get("fp")) if isinstance(metadata.get("fp"), str) else ""
     parts = parse_stem(named.stem)
-    if not fp or fp in parts.version.split() or assemble(parts) != named.stem:
+    if not fp or assemble(parts) != named.stem:
         return named
-    stem = assemble(NameParts(parts.creator, parts.title, parts.version, fp, parts.base))
+    words = parts.version.split()
+    if words and words[-1] in NAME_PRECISIONS:
+        if words[-1] == fp:
+            return named
+        words = words[:-1]
+    stem = assemble(NameParts(parts.creator, parts.title, " ".join(words), fp, parts.base))
     return named._replace(stem=stem)
 
 

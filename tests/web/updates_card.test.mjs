@@ -624,6 +624,25 @@ test("rowActionsHtml: with the archive drive offline, nothing that needs it can 
   assert.match(nameless, /title="The archive drive isn&#039;t connected"/);
 });
 
+test("rowActionsHtml: while a release's file list is asked for, Download spins and waits", () => {
+  const listing = new Set(["version:202"]);
+  const [first, second] = cells(html(release(), undefined, { listing }));
+  assert.match(first, /pi-spin pi-spinner/);
+  assert.match(first, /aria-busy="true"/);
+  assert.match(first, / disabled/);
+  assert.match(first, /title="Asking Civitai for the files…"/);
+  assert.match(second, /data-hide-action="hide"/);
+  // Another release, or the same one once the list is in, offers Download.
+  assert.match(html(release({ dlKey: "version:203" }), undefined, { listing }), /data-dl-action="download"/);
+  assert.match(html(release(), undefined, { listing: new Set() }), /data-dl-action="download"/);
+  // A paid release never asks.
+  assert.doesNotMatch(html(release({ paid: true, paidKind: "early" }), undefined, { listing }), /pi-spinner/);
+  // Retry after a failed download asks too, and spins the same way.
+  const [retry] = cells(html(release(), rec({ state: "error", error: "e" }), { listing }));
+  assert.match(retry, /pi-spin pi-spinner/);
+  assert.doesNotMatch(retry, /data-dl-action/);
+});
+
 test("rowActionsHtml: a deleted file has two empty cells", () => {
   const out = html({ kind: "none" }, undefined);
   assert.equal((out.match(/class="cu-u-cell/g) || []).length, 2);
@@ -655,6 +674,7 @@ test("every slot state is exactly two cells", () => {
         { canTrash: false },
         { asking: "deleting" },
         { archiveOffline: true, drive: "Z:" },
+        { listing: new Set(["version:202"]) },
       ]) {
         const out = html(slot, record, fields);
         assert.equal(
@@ -814,7 +834,9 @@ test("updatesCardHtml: the picture's open button is an icon that opens a menu", 
   assert.match(open, /class="cu-g-open"/);
   assert.match(open, /aria-haspopup="true"/);
   assert.match(open, /aria-expanded="false"/);
-  assert.match(open, /aria-label="Open in Explorer or on Civitai"/);
+  assert.match(open, /title="Open in Explorer or on Civitai"/);
+  // Each card's button says which model it opens.
+  assert.match(open, /aria-label="Open glow lite in Explorer or on Civitai"/);
   assert.match(open, />↗<\/button>$/);
   // The model's page, for the menu; a link that isn't https is never offered.
   assert.match(open, /data-model-url="https:\/\/civitai\.red\/models\/55"/);
@@ -1006,8 +1028,8 @@ test("updatesCardHtml escapes names, paths and the slot JSON", () => {
 
 test("the card CSS keeps the layout still", () => {
   assert.match(UPDATES_CARD_CSS, /\.cu-item\.cu-u-card \{[^}]*height: 224px/);
-  // The picture stands 3:4 at the card's full inner height: (224 - 2 * 6) * 3 / 4.
-  assert.match(UPDATES_CARD_CSS, /grid-template-columns: min\(159px, 42%\) minmax\(0, 1fr\)/);
+  // The picture stands 3:4 at the card's inner height: (224 - 2 * 1 border - 2 * 6 padding) * 3 / 4.
+  assert.match(UPDATES_CARD_CSS, /grid-template-columns: min\(158px, 42%\) minmax\(0, 1fr\)/);
   assert.match(UPDATES_CARD_CSS, /minmax\(min\(380px, 100%\), 1fr\)/);
   // Rows scroll inside the card, so a model with many versions is no taller than the next.
   assert.match(UPDATES_CARD_CSS, /\.cu-u-rows \{[^}]*overflow-y: auto/);

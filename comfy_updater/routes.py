@@ -1462,6 +1462,7 @@ ARCHIVED_NO_FOLDER_ERROR = "This archived model has no matching folder on this d
 
 
 PICKED_FILE_ERROR = "That file is not one of this release's."
+RELEASE_FILES_TIMEOUT = 10
 
 
 def updates_request(
@@ -1508,7 +1509,7 @@ def updates_request(
     if release_is_paid(version):
         return 409, EARLY_ACCESS_ERROR
     file_id = payload.get("fileId") or ""
-    if file_id and not file_id.isdigit():
+    if file_id and not (file_id.isascii() and file_id.isdigit()):
         return 400, PICKED_FILE_ERROR
     replace = payload.get("replace") is True
     if replace and (item.get("metadataOnly") or item.get("archived")):
@@ -1899,7 +1900,7 @@ def _register_model_action_routes(
         job_id = _clean_id(query.get("jobId"))
         model_id = _clean_id(query.get("modelId"))
         version_id = _clean_id(query.get("versionId"))
-        if not model_id.isdigit() or not version_id.isdigit():
+        if not all(value.isascii() and value.isdigit() for value in (model_id, version_id)):
             return web.json_response({"error": "modelId and versionId are required"}, status=400)
         job = job_manager.get(job_id) if job_id else None
         if job is None or job.type != CHECK_JOB:
@@ -1919,10 +1920,11 @@ def _register_model_action_routes(
         # Every file of the model the user has or had (a deleted row still says which).
         owned = await asyncio.to_thread(lambda: [owned_file(item) for item in items])
         config = config_store.get()
+        # Asked while Download spins: a short wait and one try, then the panel takes the main file.
         client = CivitaiClient(
             api_key=config.get("apiKey", ""),
-            timeout_seconds=int(config.get("requestTimeoutSeconds", 30)),
-            max_retries=int(config.get("maxRetries", 4)),
+            timeout_seconds=min(int(config.get("requestTimeoutSeconds", 30)), RELEASE_FILES_TIMEOUT),
+            max_retries=0,
         )
         try:
             model = await asyncio.to_thread(client.get_model, model_id, raise_on_error=True)

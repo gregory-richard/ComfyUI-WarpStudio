@@ -40,6 +40,8 @@ export const CARD_COPY = {
   newTag: (n) => `${n} new`,
   openPreview: (t) => `Open the preview of ${t}`,
   open: "Open in Explorer or on Civitai",
+  openFor: (t) => `Open ${t} in Explorer or on Civitai`,
+  listing: "Asking Civitai for the files…",
   openInExplorer: "Open in Explorer",
   openOn: (host) => `Open on ${host}`,
   notOnDrive: "This version isn't on your drives",
@@ -396,6 +398,10 @@ export function rowActionsHtml(slot, record, ui, escapeHtml) {
   if (!slot || slot.kind === "none") return two("", "");
   const state = slotState(record);
   const path = ` data-path="${esc(slot.path || "")}"`;
+  // The release's file list is on its way: Download (or Retry) spins until it is in.
+  const listing = () => slot.kind === "release" && Boolean(ui?.listing?.has?.(slot.dlKey));
+  const listingSpinner = () =>
+    iconButton("pi-spin pi-spinner", CARD_COPY.listing, ' aria-busy="true" disabled');
   // While the archive drive is offline, what needs it stays in place but can't be pressed:
   // it keeps its name, and its tooltip says why it waits.
   const offline = Boolean(ui?.archiveOffline);
@@ -418,6 +424,7 @@ export function rowActionsHtml(slot, record, ui, escapeHtml) {
       const title = esc(chip?.title || COPY.earlyAccess);
       return `<span class="cu-u-buzz" data-paid="${esc(slot.paidKind)}" role="img" title="${title}" aria-label="${title}"><i class="pi pi-bolt" aria-hidden="true"></i></span>`;
     }
+    if (listing()) return listingSpinner();
     return button("pi-download", COPY.downloadTitle, COPY.download, ' data-dl-action="download"');
   };
   const deleteCell = () => {
@@ -506,7 +513,7 @@ export function rowActionsHtml(slot, record, ui, escapeHtml) {
   if (state === "error") {
     const retry = (attrs) => button("pi-refresh", COPY.retry, COPY.retry, attrs);
     if (slot.kind === "release") {
-      return two(retry(' data-dl-action="download"'), hideCell());
+      return two(listing() ? listingSpinner() : retry(' data-dl-action="download"'), hideCell());
     }
     const action =
       record?.to === "drive" || (record?.to !== "archive" && slot.place === "archive")
@@ -642,7 +649,7 @@ export function updatesCardHtml(item, rows, ui, escapeHtml) {
       : "";
   // One icon on the picture; pressed, it offers Explorer and Civitai for the version shown.
   const modelUrl = isHttps(item.modelUrl) ? item.modelUrl : "";
-  const link = `<button type="button" class="cu-g-open" data-u-open data-model-url="${esc(modelUrl)}" aria-haspopup="true" aria-expanded="false" title="${CARD_COPY.open}" aria-label="${CARD_COPY.open}">↗</button>`;
+  const link = `<button type="button" class="cu-g-open" data-u-open data-model-url="${esc(modelUrl)}" aria-haspopup="true" aria-expanded="false" title="${CARD_COPY.open}" aria-label="${esc(CARD_COPY.openFor(title))}">↗</button>`;
   // The picture stands upright on the left and says what the Gallery's card says;
   // the rows sit beside it, each saying its own status.
   return (
@@ -685,8 +692,8 @@ export const UPDATES_CARD_CSS = `
        on the left, and a model with many versions scrolls its rows inside the card. */
     .cu-item.cu-u-card {
       display: grid;
-      /* The picture stands 3:4 at the card's inner height: (224 - 2 * 6) * 3 / 4. */
-      grid-template-columns: min(159px, 42%) minmax(0, 1fr);
+      /* The picture stands 3:4 at the card's inner height: (224 - 2 * 1 - 2 * 6) * 3 / 4. */
+      grid-template-columns: min(158px, 42%) minmax(0, 1fr);
       grid-template-rows: minmax(0, 1fr);
       column-gap: 10px;
       box-sizing: border-box;

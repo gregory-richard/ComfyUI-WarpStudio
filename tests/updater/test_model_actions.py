@@ -690,6 +690,31 @@ class ModelActionsTests(unittest.TestCase):
         self.run_one(request, release_names=names)
         self.assertTrue((self.ill / "moss - glow lite - v2 int8 (ill).safetensors").is_file())
 
+    def test_a_picked_file_replaces_the_precision_a_stored_name_has(self) -> None:
+        # Named when the release had one bf16 file; the int8 file came later.
+        self.two_file_release()
+        names = ReleaseNameStore(self.data, self.base_codes)
+        names.put("101", {"202": NamedRelease(NameParts("moss", "glow lite", "v2", "bf16", "ill"), "Illustrious", "")})
+        request = self.updates_request()
+        request.model_type = "unet"
+        request.file_id = "2021"
+        self.run_one(request, release_names=names)
+        self.assertTrue((self.ill / "moss - glow lite - v2 int8 (ill).safetensors").is_file())
+
+    def test_a_file_civitais_scan_flagged_is_refused(self) -> None:
+        self.two_file_release()
+        version = self.client.versions["202"]
+        version["files"][1]["virusScanResult"] = "Danger"
+        for file_id in ("2021", ""):
+            if not file_id:
+                version["files"][0]["virusScanResult"] = "Danger"
+            request = self.updates_request()
+            request.file_id = file_id
+            with self.assertRaises(DownloadError) as caught:
+                self.run_one(request)
+            self.assertEqual("Civitai's scan flagged this file.", str(caught.exception))
+        self.assertEqual([], self.session.calls)
+
     def test_a_picked_file_leaves_a_loras_name_without_a_precision(self) -> None:
         self.two_file_release()
         names = ReleaseNameStore(self.data, self.base_codes)
