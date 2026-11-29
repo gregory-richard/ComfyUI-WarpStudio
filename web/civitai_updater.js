@@ -19,6 +19,8 @@ import {
   UPDATES_CARD_CSS,
   archiveDriveLabel,
   cardRows,
+  civitaiVersionUrl,
+  openMenuHtml,
   pickRowKey,
   rowActionsHtml,
   shownAsking,
@@ -813,6 +815,23 @@ function bindEvents(root) {
   root.addEventListener("click", async (ev) => {
     const target = ev.target;
     if (!(target instanceof HTMLElement)) return;
+    // The picture's open menu on an Updates or Issues card.
+    const opener = target.closest("[data-u-open]");
+    if (opener) {
+      toggleCardMenu(opener);
+      return;
+    }
+    const reveal = target.closest("[data-u-reveal]");
+    if (reveal) {
+      closeCardMenu();
+      if (reveal.getAttribute("aria-disabled") !== "true") await revealCardFile(reveal.dataset.path || "");
+      return;
+    }
+    if (target.closest("[data-u-civitai]")) {
+      // The link opens the page itself; the menu has done its job.
+      closeCardMenu();
+      return;
+    }
     if (target.closest("#cu-gear")) {
       toggleSettings();
       return;
@@ -1758,6 +1777,66 @@ function buildResultCard(item, cardIndex) {
     if (slot?.kind === "file" && rowAsking.has(slot.path)) paintRowSlot(acts);
   }
   return card;
+}
+
+/* The picture's open menu: Explorer for the file of the version the card shows, and
+   that version on Civitai. It closes on a pick, a click elsewhere, or Escape. */
+let cardMenu = null; // { button, menu }
+
+function closeCardMenu() {
+  if (!cardMenu) return;
+  cardMenu.menu.remove();
+  cardMenu.button.setAttribute("aria-expanded", "false");
+  cardMenu = null;
+  document.removeEventListener("click", onCardMenuOutside, true);
+  document.removeEventListener("keydown", onCardMenuKey, true);
+}
+
+function onCardMenuOutside(ev) {
+  const at = ev.target;
+  if (!cardMenu || (at instanceof Node && (cardMenu.menu.contains(at) || cardMenu.button.contains(at)))) return;
+  closeCardMenu();
+}
+
+function onCardMenuKey(ev) {
+  if (ev.key !== "Escape" || !cardMenu) return;
+  const { button } = cardMenu;
+  closeCardMenu();
+  button.focus({ preventScroll: true });
+}
+
+function toggleCardMenu(button) {
+  const same = cardMenu?.button === button;
+  closeCardMenu();
+  if (same) return;
+  const face = button.closest(".cu-u-face");
+  const row = button.closest(".cu-u-card")?.querySelector('.cu-u-row[aria-current="true"]');
+  if (!face) return;
+  const menu = document.createElement("div");
+  menu.className = "cu-g-vmenu";
+  menu.setAttribute("role", "group");
+  menu.innerHTML = openMenuHtml(
+    {
+      filePath: row?.querySelector(".cu-copy-path")?.dataset.path || "",
+      civitaiUrl: civitaiVersionUrl(button.dataset.modelUrl || "", row?.dataset.versionId || ""),
+    },
+    escapeHtml
+  );
+  face.append(menu);
+  button.setAttribute("aria-expanded", "true");
+  cardMenu = { button, menu };
+  document.addEventListener("click", onCardMenuOutside, true);
+  document.addEventListener("keydown", onCardMenuKey, true);
+  menu.querySelector('.cu-g-vitem:not([aria-disabled="true"])')?.focus({ preventScroll: true });
+}
+
+async function revealCardFile(path) {
+  if (!path || !state.checkJobId) return;
+  try {
+    await postJson("/warp-studio/updater/reveal", { jobId: state.checkJobId, path });
+  } catch (error) {
+    setStatus(error?.message || String(error), "error");
+  }
 }
 
 /* Show a row's version on its card: the row is marked, and the picture and the pill

@@ -9,8 +9,10 @@ import {
   UPDATES_CARD_CSS,
   archiveDriveLabel,
   cardRows,
+  civitaiVersionUrl,
   defaultRowKey,
   infoLine,
+  openMenuHtml,
   paidChip,
   pickRowKey,
   rowActionsHtml,
@@ -802,8 +804,66 @@ test("updatesCardHtml: no N new tag for one release, no ↗ without an https lin
   ];
   const out = card(item);
   assert.doesNotMatch(out, /cu-u-new/);
-  assert.doesNotMatch(out, /cu-g-open/);
-  assert.match(card(), /<a class="cu-g-open" href="https:\/\/civitai\.red\/models\/55"/);
+});
+
+test("updatesCardHtml: the picture's open button is an icon that opens a menu", () => {
+  const out = card();
+  const open = out.match(/<button [^>]*data-u-open[^>]*>.*?<\/button>/)[0];
+  assert.match(open, /class="cu-g-open"/);
+  assert.match(open, /aria-haspopup="true"/);
+  assert.match(open, /aria-expanded="false"/);
+  assert.match(open, /aria-label="Open in Explorer or on Civitai"/);
+  assert.match(open, />↗<\/button>$/);
+  // The model's page, for the menu; a link that isn't https is never offered.
+  assert.match(open, /data-model-url="https:\/\/civitai\.red\/models\/55"/);
+  assert.match(card(makeItem({ modelUrl: "javascript:alert(1)" })), /data-u-open[^>]*data-model-url=""/);
+  // It opens a menu now, never Civitai straight away.
+  assert.doesNotMatch(out, /<a class="cu-g-open"/);
+  // Each row says which version it is, for the menu's Civitai link.
+  assert.match(out, /data-u-row="v:202"[^>]*data-version-id="202"/);
+  assert.match(out, /data-u-row="f:d:[^"]*"[^>]*data-version-id="101"/);
+});
+
+test("civitaiVersionUrl opens the model on the version the card shows", () => {
+  assert.equal(
+    civitaiVersionUrl("https://civitai.red/models/55", "202"),
+    "https://civitai.red/models/55?modelVersionId=202"
+  );
+  assert.equal(
+    civitaiVersionUrl("https://civitai.red/models/55?modelVersionId=1", "202"),
+    "https://civitai.red/models/55?modelVersionId=202"
+  );
+  assert.equal(civitaiVersionUrl("https://civitai.red/models/55", ""), "https://civitai.red/models/55");
+  assert.equal(civitaiVersionUrl("javascript:alert(1)", "202"), "");
+  assert.equal(civitaiVersionUrl("", "202"), "");
+});
+
+test("openMenuHtml offers Explorer for a file and Civitai for a known model", () => {
+  const path = 'D:\\L\\"q".safetensors';
+  const both = openMenuHtml(
+    { filePath: path, civitaiUrl: "https://civitai.red/models/55?modelVersionId=101" },
+    escapeHtml
+  );
+  const reveal = both.match(/<button [^>]*data-u-reveal[^>]*>.*?<\/button>/)[0];
+  assert.match(reveal, /pi-folder-open/);
+  assert.match(reveal, />Open in Explorer</);
+  assert.match(reveal, new RegExp(`data-path="${reEsc(escapeHtml(path))}"`));
+  assert.doesNotMatch(reveal, /aria-disabled/);
+  const link = both.match(/<a [^>]*data-u-civitai[^>]*>.*?<\/a>/)[0];
+  assert.match(link, /href="https:\/\/civitai\.red\/models\/55\?modelVersionId=101"/);
+  assert.match(link, /target="_blank"/);
+  assert.match(link, /rel="noopener noreferrer"/);
+  assert.match(link, /pi-external-link/);
+  // The link names the site it goes to.
+  assert.match(link, />Open on civitai\.red</);
+  // A release not downloaded has no file: Explorer stays, greyed, and says why.
+  const noFile = openMenuHtml({ filePath: "", civitaiUrl: "https://civitai.red/models/55" }, escapeHtml);
+  assert.match(noFile, /data-u-reveal[^>]*aria-disabled="true"/);
+  assert.match(noFile, /title="This version isn&#039;t on your drives"/);
+  assert.doesNotMatch(noFile, /data-path=/);
+  // A model Civitai doesn't know has no link.
+  const noLink = openMenuHtml({ filePath: path, civitaiUrl: "" }, escapeHtml);
+  assert.doesNotMatch(noLink, /data-u-civitai|<a /);
 });
 
 test("updatesCardHtml: a row without a picture says No preview", () => {
@@ -869,6 +929,8 @@ test("updatesCardHtml escapes names, paths and the slot JSON", () => {
 
 test("the card CSS keeps the layout still", () => {
   assert.match(UPDATES_CARD_CSS, /\.cu-item\.cu-u-card \{[^}]*height: 224px/);
+  // The picture stands 3:4 at the card's full inner height: (224 - 2 * 6) * 3 / 4.
+  assert.match(UPDATES_CARD_CSS, /grid-template-columns: min\(159px, 42%\) minmax\(0, 1fr\)/);
   assert.match(UPDATES_CARD_CSS, /minmax\(min\(380px, 100%\), 1fr\)/);
   // Rows scroll inside the card, so a model with many versions is no taller than the next.
   assert.match(UPDATES_CARD_CSS, /\.cu-u-rows \{[^}]*overflow-y: auto/);

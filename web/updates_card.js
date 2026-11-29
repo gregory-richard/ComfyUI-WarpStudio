@@ -39,7 +39,10 @@ export const CARD_COPY = {
   notConnected: (drive) => `${drive || "archive"} offline`,
   newTag: (n) => `${n} new`,
   openPreview: (t) => `Open the preview of ${t}`,
-  openOnCivitai: (t) => `Open ${t} on Civitai`,
+  open: "Open in Explorer or on Civitai",
+  openInExplorer: "Open in Explorer",
+  openOn: (host) => `Open on ${host}`,
+  notOnDrive: "This version isn't on your drives",
 };
 
 const SEP = " · ";
@@ -50,6 +53,40 @@ export function sizedImage(url, width) {
   if (!isHttps(url)) return "";
   if (!/^https:\/\/image\.civitai\.com\//i.test(url)) return url;
   return url.replace(/\/(?:original=true|width=\d+)\//, `/width=${width}/`);
+}
+
+/* The model's Civitai page, opened on one version; "" for a link that isn't https. */
+export function civitaiVersionUrl(modelUrl, versionId) {
+  if (!isHttps(modelUrl)) return "";
+  if (!versionId) return modelUrl;
+  try {
+    const url = new URL(modelUrl);
+    url.searchParams.set("modelVersionId", String(versionId));
+    return url.href;
+  } catch {
+    return modelUrl;
+  }
+}
+
+/* The picture's open menu for the version the card shows: Explorer for its file (greyed
+   for a release not downloaded), Civitai for a model Civitai knows. */
+export function openMenuHtml({ filePath = "", civitaiUrl = "" } = {}, escapeHtml) {
+  const esc = escapeHtml;
+  const item = (icon, text) =>
+    `<i class="pi ${icon} cu-u-oicon" aria-hidden="true"></i><span class="cu-g-vname">${esc(text)}</span>`;
+  const reveal = filePath
+    ? `<button type="button" class="cu-g-vitem" data-u-reveal data-path="${esc(filePath)}">`
+    : `<button type="button" class="cu-g-vitem" data-u-reveal aria-disabled="true" title="${esc(CARD_COPY.notOnDrive)}">`;
+  let host = "";
+  try {
+    host = isHttps(civitaiUrl) ? new URL(civitaiUrl).host : "";
+  } catch {
+    host = "";
+  }
+  const link = host
+    ? `<a class="cu-g-vitem" data-u-civitai href="${esc(civitaiUrl)}" target="_blank" rel="noopener noreferrer">${item("pi-external-link", CARD_COPY.openOn(host))}</a>`
+    : "";
+  return `${reveal}${item("pi-folder-open", CARD_COPY.openInExplorer)}</button>${link}`;
 }
 
 /* The archive drive as a short name: "Z:", the share's host, or the last folder. */
@@ -531,6 +568,7 @@ function rowHtml(item, row, ui, esc) {
     `<div class="cu-u-row" role="listitem" tabindex="0" data-u-row="${esc(row.key)}"` +
     ` data-pic="${esc(row.picture.url)}" data-pic-type="${esc(row.picture.type)}"` +
     ` data-local-path="${esc(row.localPath)}" data-pill="${esc(pillText(item, row))}"` +
+    ` data-version-id="${esc(row.version.versionId ?? "")}"` +
     `${selected} data-dl-state="${view.state}" data-dl-warn="${view.warning ? 1 : 0}"` +
     ` data-asking="${esc(asking)}">` +
     `<span class="cu-u-tw">${thumbHtml(row, esc)}` +
@@ -571,9 +609,9 @@ export function updatesCardHtml(item, rows, ui, escapeHtml) {
     fresh > 1
       ? `<span class="cu-u-new" title="${esc(CARD_COPY.newTag(fresh))}">${esc(CARD_COPY.newTag(fresh))}</span>`
       : "";
-  const link = isHttps(item.modelUrl)
-    ? `<a class="cu-g-open" href="${esc(item.modelUrl)}" target="_blank" rel="noopener noreferrer" title="${esc(CARD_COPY.openOnCivitai(title))}" aria-label="${esc(CARD_COPY.openOnCivitai(title))}">↗</a>`
-    : "";
+  // One icon on the picture; pressed, it offers Explorer and Civitai for the version shown.
+  const modelUrl = isHttps(item.modelUrl) ? item.modelUrl : "";
+  const link = `<button type="button" class="cu-g-open" data-u-open data-model-url="${esc(modelUrl)}" aria-haspopup="true" aria-expanded="false" title="${CARD_COPY.open}" aria-label="${CARD_COPY.open}">↗</button>`;
   // The picture stands upright on the left and says what the Gallery's card says;
   // the rows sit beside it, each saying its own status.
   return (
@@ -616,7 +654,8 @@ export const UPDATES_CARD_CSS = `
        on the left, and a model with many versions scrolls its rows inside the card. */
     .cu-item.cu-u-card {
       display: grid;
-      grid-template-columns: clamp(132px, 42%, 210px) minmax(0, 1fr);
+      /* The picture stands 3:4 at the card's inner height: (224 - 2 * 6) * 3 / 4. */
+      grid-template-columns: min(159px, 42%) minmax(0, 1fr);
       grid-template-rows: minmax(0, 1fr);
       column-gap: 10px;
       box-sizing: border-box;
@@ -653,7 +692,44 @@ export const UPDATES_CARD_CSS = `
     }
 
     .cu-u-face .cu-g-open {
+      padding: 0;
+      font-family: inherit;
+      cursor: pointer;
       opacity: 0.8;
+    }
+
+    .cu-u-face .cu-g-open[aria-expanded="true"] {
+      opacity: 1;
+      border-color: var(--cu-dust);
+    }
+
+    /* The open menu hangs from its button, inside the picture. */
+    .cu-u-face > .cu-g-vmenu {
+      top: 32px;
+      left: auto;
+      right: 6px;
+      width: max-content;
+      max-width: calc(100% - 12px);
+      max-height: calc(100% - 38px);
+    }
+
+    .cu-u-face .cu-g-vitem {
+      text-decoration: none;
+    }
+
+    .cu-u-oicon {
+      flex: 0 0 auto;
+      font-size: 10px;
+      color: var(--cu-ash);
+    }
+
+    .cu-u-face .cu-g-vitem[aria-disabled="true"] {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .cu-u-face .cu-g-vitem[aria-disabled="true"]:hover {
+      background: none;
     }
 
     .cu-u-side {
