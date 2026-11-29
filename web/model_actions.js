@@ -16,6 +16,7 @@ export const COPY = {
   downloadTitle: "Download this release",
   delete: "Delete",
   deleteAsk: "Delete?",
+  deleteAgain: "Click again to delete",
   deleteConfirmTitle: "Click again to send it to the Recycle Bin",
   retry: "Retry",
   starting: "Starting…",
@@ -164,8 +165,10 @@ export function galleryActionHtml(card, record, ui, escapeHtml) {
   return del("pi-trash", COPY.delete, title, "");
 }
 
-/* The Gallery card's state overlay: Waiting, the percentage, the error; Downloaded only just after. */
-export function galleryStateText(record, { justDone = false } = {}) {
+/* The Gallery card's state overlay: Delete's question while it is asked; Waiting, the
+   percentage, the error; Downloaded only just after. */
+export function galleryStateText(record, { justDone = false, confirming = false } = {}) {
+  if (confirming) return COPY.deleteAgain;
   const state = slotState(record);
   if (state === "waiting") return waitingText(record) || COPY.waiting;
   if (state === "downloading") {

@@ -17,8 +17,9 @@ const ISSUE_LABELS = {
 
 /**
  * The issue a saved file's row shows, or null. An archived file is never one:
- * its row says Archived. A copy on this drive of an archived release is: a
- * Duplicate, or Info only when the drive holds only its info file.
+ * Issues lists what to fix on the drive (archivedProblem labels its row). A copy
+ * on this drive of an archived release is: a Duplicate, or Info only when the
+ * drive holds only its info file.
  */
 export function rowIssue(v) {
   // A deleted file is gone: its row says Deleted until the next check.
@@ -34,10 +35,20 @@ export function rowIssue(v) {
   return ISSUE_LABELS[v.status] || null;
 }
 
+/**
+ * What an archived file's lookup found wrong, as its row's label: Error when
+ * Civitai no longer has it, No match when it never had it. Null for any other row.
+ */
+export function archivedProblem(v) {
+  if (!v.archived || v.deleted) return null;
+  if (v.status === "not_found" && FALLBACK_SOURCES[v.fallbackSource]) return null;
+  return ISSUE_LABELS[v.status] || null;
+}
+
 /** The row's label and the role that colours its dot. A file another source identified says Found. */
 export function rowLabel(v) {
   if (v.deleted) return { role: "deleted", label: "Deleted" };
-  const issue = rowIssue(v);
+  const issue = rowIssue(v) || archivedProblem(v);
   if (issue) return { role: issue.role, label: issue.label };
   if (!v.archived && v.status === "not_found" && FALLBACK_SOURCES[v.fallbackSource]) {
     return { role: "found", label: FALLBACK_LABEL };

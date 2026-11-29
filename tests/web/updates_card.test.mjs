@@ -14,6 +14,7 @@ import {
   paidChip,
   pickRowKey,
   rowActionsHtml,
+  shownAsking,
   sizedImage,
   typeLabel,
   updatesCardHtml,
@@ -345,6 +346,74 @@ test("infoLine says where each version is", () => {
   assert.equal(infoLine(archivedRow, { ...ui, drive: "" }), "Archived · 2025-06-01");
 });
 
+const GONE = "404 Not Found. The model may have been removed from Civitai.";
+const rowLine = (out, key) =>
+  out.match(new RegExp(`<div class="cu-u-row"[^>]*data-u-row="${reEsc(escapeHtml(key))}"[\\s\\S]*?</div>`))[0];
+const rowCardUi = (fields) => ({
+  ...ui,
+  records: new Map(),
+  canTrash: true,
+  archiveSet: true,
+  ...fields,
+});
+
+test("an archived file Civitai no longer has says Error, and that it is archived", () => {
+  const item = makeItem();
+  Object.assign(item.localVersions[1], { status: "error", error: GONE });
+  const rows = rowsOf(item);
+  const archived = rows[3];
+  assert.deepEqual([archived.role, archived.label, archived.issue], ["error", "Error", false]);
+  assert.equal(infoLine(archived, ui), `Error · 2025-06-01 · archived on Z: · ${GONE}`);
+  for (const mode of ["updates", "issues"]) {
+    const line = rowLine(updatesCardHtml(item, rows, rowCardUi({ mode }), escapeHtml), archived.key);
+    assert.match(line, /<span class="cu-u-lb" data-role="error">Error<\/span>/, mode);
+    assert.match(line, /<span class="cu-u-more"> · archived<\/span>/, mode);
+  }
+  // An archived file Civitai still has says Archived, as before.
+  assert.doesNotMatch(rowLine(updatesCardHtml(makeItem(), rowsOf(), rowCardUi(), escapeHtml), archived.key), /cu-u-more/);
+});
+
+test("with the archive drive offline, an archived row says so", () => {
+  const archived = rowsOf()[3];
+  const offline = rowCardUi({ archiveOffline: true });
+  assert.equal(infoLine(archived, offline), "Archived · 2025-06-01 · on Z: · Z: isn't connected");
+  const line = rowLine(updatesCardHtml(makeItem(), rowsOf(), offline, escapeHtml), archived.key);
+  // Short enough to fit the row: the tooltip says the whole sentence.
+  assert.match(line, /<span class="cu-u-more"> · Z: offline<\/span>/);
+  // A drive row is not about the archive.
+  assert.equal(infoLine(rowsOf()[2], offline), "Saved · 2026-01-01 · moss - glow - v1 (ill).safetensors");
+});
+
+test("an archived row's Delete question goes when the drive does", () => {
+  const item = makeItem();
+  const rows = rowsOf(item);
+  const asking = new Map([
+    [archivedPath, "confirming"],
+    [saved, "confirming"],
+  ]);
+  const out = updatesCardHtml(item, rows, rowCardUi({ asking, archiveOffline: true }), escapeHtml);
+  // The bin can't be pressed, so nothing asks to press it again.
+  assert.match(rowLine(out, rows[3].key), /data-asking=""/);
+  // A file on the drive is still asked about.
+  assert.match(rowLine(out, rows[2].key), /data-asking="confirming"/);
+  assert.equal(shownAsking(rows[3].slot, "confirming", { archiveOffline: true }), "");
+  assert.equal(shownAsking(rows[3].slot, "deleting", { archiveOffline: true }), "deleting");
+  assert.equal(shownAsking(rows[3].slot, "confirming", { archiveOffline: false }), "confirming");
+});
+
+test("a row asking about Delete says so in words, in place of its status line", () => {
+  const item = makeItem();
+  const rows = rowsOf(item);
+  const out = updatesCardHtml(item, rows, rowCardUi({ asking: new Map([[saved, "confirming"]]) }), escapeHtml);
+  const asked = rowLine(out, rows[2].key);
+  assert.match(asked, /data-asking="confirming"/);
+  assert.match(asked, /<span class="cu-u-ask">Click again to delete<\/span>/);
+  assert.match(rowLine(out, rows[3].key), /data-asking=""/);
+  assert.equal(CARD_COPY.deleteAsk, "Click again to delete");
+  assert.match(UPDATES_CARD_CSS, /\.cu-u-row\[data-asking="confirming"\] \.cu-u-sub \{\s*display: none;/);
+  assert.match(UPDATES_CARD_CSS, /\.cu-u-row\[data-asking="confirming"\] \.cu-u-ask \{\s*display: block;/);
+});
+
 test("infoLine in Issues is the issue message; a paid release shows its chip", () => {
   const item = makeItem();
   item.localVersions[0].status = "not_found";
@@ -518,6 +587,39 @@ test("rowActionsHtml: Delete's question says where the file goes", () => {
   assert.match(there, /aria-label="Click again to send it to the archive drive&#039;s recycle bin"/);
 });
 
+test("rowActionsHtml: with the archive drive offline, nothing that needs it can be pressed", () => {
+  const offline = { archiveOffline: true, drive: "Z:" };
+  const [adel, aback] = cells(html(file({ place: "archive", path: archivedPath }), undefined, offline));
+  assert.match(adel, /pi-trash/);
+  assert.match(aback, /pi-undo/);
+  for (const cell of [adel, aback]) {
+    assert.match(cell, /aria-disabled="true"/);
+    assert.doesNotMatch(cell, /data-row-action/);
+    assert.match(cell, /title="Z: isn&#039;t connected"/);
+  }
+  // On the drive, Delete still works; Archive waits for the drive.
+  const [del, move] = cells(html(file(), undefined, offline));
+  assert.match(del, /data-row-action="delete"/);
+  assert.doesNotMatch(del, /disabled/);
+  assert.match(move, /pi-box/);
+  assert.match(move, /aria-disabled="true"/);
+  assert.doesNotMatch(move, /data-row-action/);
+  // A failed move offers its retry only once the drive is back.
+  const [, retry] = cells(html(file(), rec({ state: "error", error: "e", to: "archive" }), offline));
+  assert.match(retry, /aria-disabled="true"/);
+  assert.doesNotMatch(retry, /data-row-action/);
+  // Downloads go to this drive: a release is not held back.
+  assert.match(html(release(), undefined, offline), /data-dl-action="download"/);
+  // Each keeps its own name for a screen reader; only the tooltip says why it waits.
+  assert.match(adel, /aria-label="Delete"/);
+  assert.match(aback, /aria-label="Unarchive"/);
+  assert.match(move, /aria-label="Archive"/);
+  assert.match(retry, /aria-label="Retry"/);
+  // Without a drive name the message still reads.
+  const [nameless] = cells(html(file({ place: "archive" }), undefined, { archiveOffline: true, drive: "" }));
+  assert.match(nameless, /title="The archive drive isn&#039;t connected"/);
+});
+
 test("rowActionsHtml: a deleted file has two empty cells", () => {
   const out = html({ kind: "none" }, undefined);
   assert.equal((out.match(/class="cu-u-cell/g) || []).length, 2);
@@ -548,6 +650,7 @@ test("every slot state is exactly two cells", () => {
         { archiveSet: false },
         { canTrash: false },
         { asking: "deleting" },
+        { archiveOffline: true, drive: "Z:" },
       ]) {
         const out = html(slot, record, fields);
         assert.equal(

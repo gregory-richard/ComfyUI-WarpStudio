@@ -3,7 +3,7 @@
 // rules behind it, nothing here touches ComfyUI or the page. The panel draws the
 // <article> and wires the clicks.
 
-import { issueMessage, rowIssue, rowLabel } from "./check_results.js";
+import { archivedProblem, issueMessage, rowIssue, rowLabel } from "./check_results.js";
 import { formatCount } from "./gallery_core.js";
 import {
   COPY,
@@ -33,6 +33,10 @@ export const CARD_COPY = {
   moved: "Moved",
   deleteArchivedTitle: "Send this version and its sidecars to the archive drive's recycle bin",
   deleteArchivedConfirmTitle: "Click again to send it to the archive drive's recycle bin",
+  deleteAsk: COPY.deleteAgain,
+  archived: "archived",
+  offline: (drive) => `${drive || "The archive drive"} isn't connected`,
+  notConnected: (drive) => `${drive || "archive"} offline`,
   newTag: (n) => `${n} new`,
   openPreview: (t) => `Open the preview of ${t}`,
   openOnCivitai: (t) => `Open ${t} on Civitai`,
@@ -248,7 +252,7 @@ export function pickRowKey(rows, remembered, mode) {
    tooltip; the line itself shows the status, the date and rowMore. */
 export function infoLine(
   row,
-  { mode = "updates", drive = "", formatDate = (iso) => iso, now } = {}
+  { mode = "updates", drive = "", formatDate = (iso) => iso, now, archiveOffline = false } = {}
 ) {
   if (mode === "issues" && row.issue) return issueMessage(row.version);
   const date = row.date ? formatDate(row.date) : "";
@@ -262,8 +266,17 @@ export function infoLine(
   } else if (row.kind === "hidden") {
     tail = CARD_COPY.notDownloaded;
   } else if (row.kind === "archive") {
-    head = "Archived";
-    tail = drive ? `on ${drive}` : "";
+    // Civitai no longer having it is said first; where it is, after.
+    const problem = archivedProblem(row.version);
+    head = problem ? row.label : "Archived";
+    const where = drive ? `on ${drive}` : "";
+    tail = [
+      problem ? [CARD_COPY.archived, where].filter(Boolean).join(" ") : where,
+      archiveOffline ? CARD_COPY.offline(drive) : "",
+      problem ? issueMessage(row.version) : "",
+    ]
+      .filter(Boolean)
+      .join(SEP);
   } else {
     tail = row.version.fileName || fileName(row.version.filePath || row.version.modelPath);
   }
@@ -271,15 +284,30 @@ export function infoLine(
 }
 
 /* What a row's status line adds after the date: the price of a paid release, or in
-   Issues the issue itself. The status word already says the rest. */
-function rowMore(row, { mode = "updates", formatDate = (iso) => iso, now } = {}) {
+   Issues the issue itself; on an archived row, that its drive is offline, or that it
+   is archived when its status word is a problem. The status word already says the rest. */
+function rowMore(
+  row,
+  { mode = "updates", formatDate = (iso) => iso, now, drive = "", archiveOffline = false } = {}
+) {
   if (mode === "issues" && row.issue) return issueMessage(row.version);
+  if (row.kind === "archive") {
+    if (archiveOffline) return CARD_COPY.notConnected(drive);
+    return archivedProblem(row.version) ? CARD_COPY.archived : "";
+  }
   if (row.kind !== "new" || !row.slot.paid) return "";
   const chip = paidChip({ ...row.version, paid: row.slot.paidKind }, { now, formatDate });
   return chip ? chip.short : "";
 }
 
 // --- the slot ------------------------------------------------------------------------
+
+/* The Delete question a row shows. An archived row's goes while its drive is offline:
+   its bin can't be pressed, so nothing asks to press it again. */
+export function shownAsking(slot, asking, ui) {
+  if (asking === "confirming" && ui?.archiveOffline && slot?.place === "archive") return "";
+  return asking || "";
+}
 
 const cell = (inner = "") => `<span class="cu-u-cell">${inner}</span>`;
 
@@ -300,6 +328,11 @@ export function rowActionsHtml(slot, record, ui, escapeHtml) {
   if (!slot || slot.kind === "none") return two("", "");
   const state = slotState(record);
   const path = ` data-path="${esc(slot.path || "")}"`;
+  // While the archive drive is offline, what needs it stays in place but can't be pressed:
+  // it keeps its name, and its tooltip says why it waits.
+  const offline = Boolean(ui?.archiveOffline);
+  const waiting = (icon, label) =>
+    button(icon, esc(CARD_COPY.offline(ui?.drive)), label, ' aria-disabled="true" data-offline');
 
   const hideCell = () => {
     const attrs = (action) =>
@@ -325,6 +358,7 @@ export function rowActionsHtml(slot, record, ui, escapeHtml) {
     if (ui.asking === "deleting") {
       return iconButton("pi-spin pi-spinner", COPY.deleting, `${own} data-deleting disabled`);
     }
+    if (offline && slot.place === "archive") return waiting("pi-trash", COPY.delete);
     if (ui.asking === "confirming") {
       const ask = esc(
         slot.place === "archive" ? CARD_COPY.deleteArchivedConfirmTitle : COPY.deleteConfirmTitle
@@ -338,6 +372,11 @@ export function rowActionsHtml(slot, record, ui, escapeHtml) {
   };
   const moveCell = () => {
     if (!ui?.archiveSet || !ui?.canTrash || !slot.canMove) return "";
+    if (offline) {
+      return slot.place === "archive"
+        ? waiting("pi-undo", CARD_COPY.unarchive)
+        : waiting("pi-box", CARD_COPY.archive);
+    }
     return slot.place === "archive"
       ? button(
           "pi-undo",
@@ -405,7 +444,10 @@ export function rowActionsHtml(slot, record, ui, escapeHtml) {
       record?.to === "drive" || (record?.to !== "archive" && slot.place === "archive")
         ? "unarchive"
         : "archive";
-    return two(deleteCell(), retry(` data-row-action="${action}"${path}`));
+    return two(
+      deleteCell(),
+      offline ? waiting("pi-refresh", COPY.retry) : retry(` data-row-action="${action}"${path}`)
+    );
   }
   const [first, second] = resting();
   return two(first, second);
@@ -476,17 +518,21 @@ function rowHtml(item, row, ui, esc) {
   const selected = row.key === ui.selectedKey ? ' aria-current="true"' : "";
   const slot = esc(JSON.stringify(row.slot));
   // The panel keeps each file's Delete question by path; a row needs only its own.
-  const asking =
+  const asking = shownAsking(
+    row.slot,
     ui.asking instanceof Map
       ? (row.slot.kind === "file" && ui.asking.get(row.slot.path)) || ""
-      : ui.asking || "";
+      : ui.asking || "",
+    ui
+  );
   const slotUi = { ...ui, asking };
   const date = row.date ? (ui.formatDate ? ui.formatDate(row.date) : row.date) : "";
   return (
     `<div class="cu-u-row" role="listitem" tabindex="0" data-u-row="${esc(row.key)}"` +
     ` data-pic="${esc(row.picture.url)}" data-pic-type="${esc(row.picture.type)}"` +
     ` data-local-path="${esc(row.localPath)}" data-pill="${esc(pillText(item, row))}"` +
-    `${selected} data-dl-state="${view.state}" data-dl-warn="${view.warning ? 1 : 0}">` +
+    `${selected} data-dl-state="${view.state}" data-dl-warn="${view.warning ? 1 : 0}"` +
+    ` data-asking="${esc(asking)}">` +
     `<span class="cu-u-tw">${thumbHtml(row, esc)}` +
     `<span class="cu-u-dot" data-role="${esc(row.role)}" aria-hidden="true"></span></span>` +
     // The name, and under it the status in words and the date: every row says both.
@@ -494,7 +540,9 @@ function rowHtml(item, row, ui, esc) {
     `<span class="cu-u-main">${name}<span class="cu-u-fail"${failure ? ` title="${esc(failure)}"` : ""}>${esc(failure)}</span>` +
     `<span class="cu-u-sub" title="${esc(info)}"><span class="cu-u-lb" data-role="${esc(row.role)}">${esc(row.label)}</span>` +
     `${date ? `<span class="cu-u-date"> · ${esc(date)}</span>` : ""}` +
-    `${more ? `<span class="cu-u-more"> · ${esc(more)}</span>` : ""}</span></span>` +
+    `${more ? `<span class="cu-u-more"> · ${esc(more)}</span>` : ""}</span>` +
+    // Delete's question, in words: it takes the status line while it is asked.
+    `<span class="cu-u-ask">${esc(CARD_COPY.deleteAsk)}</span></span>` +
     `<span class="cu-dl cu-u-acts" data-dl-key="${esc(row.slot.dlKey)}" data-slot="${slot}">${rowActionsHtml(row.slot, record, slotUi, esc)}</span>` +
     `</div>`
   );
@@ -720,6 +768,33 @@ export const UPDATES_CARD_CSS = `
     .cu-u-date,
     .cu-u-more {
       color: var(--cu-dust);
+    }
+
+    /* Delete's question takes the status line while it is asked. */
+    .cu-u-ask {
+      display: none;
+      height: 13px;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      font-family: var(--cu-mono);
+      font-size: 9px;
+      line-height: 13px;
+      color: var(--cu-red);
+    }
+
+    .cu-u-row[data-asking="confirming"] .cu-u-sub {
+      display: none;
+    }
+
+    .cu-u-row[data-asking="confirming"] .cu-u-ask {
+      display: block;
+    }
+
+    /* A button that needs the archive drive while it is offline. */
+    .cu-u-acts .cu-icon-btn[data-offline] {
+      opacity: 0.35;
+      cursor: not-allowed;
     }
 
     .cu-u-row:hover,
