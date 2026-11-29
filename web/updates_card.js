@@ -39,7 +39,12 @@ export const CARD_COPY = {
   notConnected: (drive) => `${drive || "archive"} offline`,
   newTag: (n) => `${n} new`,
   openPreview: (t) => `Open the preview of ${t}`,
-  openOnCivitai: (t) => `Open ${t} on Civitai`,
+  open: "Open in Explorer or on Civitai",
+  openFor: (t) => `Open ${t} in Explorer or on Civitai`,
+  listing: "Asking Civitai for the files…",
+  openInExplorer: "Open in Explorer",
+  openOn: (host) => `Open on ${host}`,
+  notOnDrive: "This version isn't on your drives",
 };
 
 const SEP = " · ";
@@ -50,6 +55,71 @@ export function sizedImage(url, width) {
   if (!isHttps(url)) return "";
   if (!/^https:\/\/image\.civitai\.com\//i.test(url)) return url;
   return url.replace(/\/(?:original=true|width=\d+)\//, `/width=${width}/`);
+}
+
+/* The model's Civitai page, opened on one version; "" for a link that isn't https. */
+export function civitaiVersionUrl(modelUrl, versionId) {
+  if (!isHttps(modelUrl)) return "";
+  if (!versionId) return modelUrl;
+  try {
+    const url = new URL(modelUrl);
+    url.searchParams.set("modelVersionId", String(versionId));
+    return url.href;
+  } catch {
+    return modelUrl;
+  }
+}
+
+/* The picture's open menu for the version the card shows: Explorer for its file (greyed
+   for a release not downloaded), Civitai for a model Civitai knows. */
+export function openMenuHtml({ filePath = "", civitaiUrl = "" } = {}, escapeHtml) {
+  const esc = escapeHtml;
+  const item = (icon, text) =>
+    `<i class="pi ${icon} cu-u-oicon" aria-hidden="true"></i><span class="cu-g-vname">${esc(text)}</span>`;
+  const reveal = filePath
+    ? `<button type="button" class="cu-g-vitem" data-u-reveal data-path="${esc(filePath)}">`
+    : `<button type="button" class="cu-g-vitem" data-u-reveal aria-disabled="true" title="${esc(CARD_COPY.notOnDrive)}">`;
+  let host = "";
+  try {
+    host = isHttps(civitaiUrl) ? new URL(civitaiUrl).host : "";
+  } catch {
+    host = "";
+  }
+  const link = host
+    ? `<a class="cu-g-vitem" data-u-civitai href="${esc(civitaiUrl)}" target="_blank" rel="noopener noreferrer">${item("pi-external-link", CARD_COPY.openOn(host))}</a>`
+    : "";
+  return `${reveal}${item("pi-folder-open", CARD_COPY.openInExplorer)}</button>${link}`;
+}
+
+/* A file's size from Civitai's KB, as Explorer says it (1024-based). */
+export function fileSize(sizeKB) {
+  const kb = Number(sizeKB) || 0;
+  if (kb <= 0) return "";
+  const mb = kb / 1024;
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
+}
+
+/* Download's list of a release's files, from /release-files: precision, size and the
+   name's own part; the one most like the user's file is first and says so. A file
+   Civitai hasn't checked is listed but can't be picked, its tooltip saying why. */
+export function fileMenuHtml(listing, escapeHtml) {
+  const esc = escapeHtml;
+  const like = listing?.like || "";
+  return (listing?.files || [])
+    .map((file) => {
+      const attrs = file.checked
+        ? ` title="${esc(file.name)}"`
+        : ` aria-disabled="true" title="${esc(file.reason)}"`;
+      return (
+        `<button type="button" class="cu-g-vitem cu-u-fitem" data-u-file="${esc(file.id)}"${attrs}>` +
+        `<span class="cu-u-ffp">${esc(file.fp || "–")}</span>` +
+        `<span class="cu-u-fsize">${esc(fileSize(file.sizeKB))}</span>` +
+        `<span class="cu-g-vname">${esc(file.short || file.name)}</span>` +
+        (file.guess && like ? `<span class="cu-u-flike">${esc(`like ${like}`)}</span>` : "") +
+        `</button>`
+      );
+    })
+    .join("");
 }
 
 /* The archive drive as a short name: "Z:", the share's host, or the last folder. */
@@ -328,6 +398,10 @@ export function rowActionsHtml(slot, record, ui, escapeHtml) {
   if (!slot || slot.kind === "none") return two("", "");
   const state = slotState(record);
   const path = ` data-path="${esc(slot.path || "")}"`;
+  // The release's file list is on its way: Download (or Retry) spins until it is in.
+  const listing = () => slot.kind === "release" && Boolean(ui?.listing?.has?.(slot.dlKey));
+  const listingSpinner = () =>
+    iconButton("pi-spin pi-spinner", CARD_COPY.listing, ' aria-busy="true" disabled');
   // While the archive drive is offline, what needs it stays in place but can't be pressed:
   // it keeps its name, and its tooltip says why it waits.
   const offline = Boolean(ui?.archiveOffline);
@@ -350,6 +424,7 @@ export function rowActionsHtml(slot, record, ui, escapeHtml) {
       const title = esc(chip?.title || COPY.earlyAccess);
       return `<span class="cu-u-buzz" data-paid="${esc(slot.paidKind)}" role="img" title="${title}" aria-label="${title}"><i class="pi pi-bolt" aria-hidden="true"></i></span>`;
     }
+    if (listing()) return listingSpinner();
     return button("pi-download", COPY.downloadTitle, COPY.download, ' data-dl-action="download"');
   };
   const deleteCell = () => {
@@ -438,7 +513,7 @@ export function rowActionsHtml(slot, record, ui, escapeHtml) {
   if (state === "error") {
     const retry = (attrs) => button("pi-refresh", COPY.retry, COPY.retry, attrs);
     if (slot.kind === "release") {
-      return two(retry(' data-dl-action="download"'), hideCell());
+      return two(listing() ? listingSpinner() : retry(' data-dl-action="download"'), hideCell());
     }
     const action =
       record?.to === "drive" || (record?.to !== "archive" && slot.place === "archive")
@@ -531,6 +606,7 @@ function rowHtml(item, row, ui, esc) {
     `<div class="cu-u-row" role="listitem" tabindex="0" data-u-row="${esc(row.key)}"` +
     ` data-pic="${esc(row.picture.url)}" data-pic-type="${esc(row.picture.type)}"` +
     ` data-local-path="${esc(row.localPath)}" data-pill="${esc(pillText(item, row))}"` +
+    ` data-version-id="${esc(row.version.versionId ?? "")}"` +
     `${selected} data-dl-state="${view.state}" data-dl-warn="${view.warning ? 1 : 0}"` +
     ` data-asking="${esc(asking)}">` +
     `<span class="cu-u-tw">${thumbHtml(row, esc)}` +
@@ -571,9 +647,9 @@ export function updatesCardHtml(item, rows, ui, escapeHtml) {
     fresh > 1
       ? `<span class="cu-u-new" title="${esc(CARD_COPY.newTag(fresh))}">${esc(CARD_COPY.newTag(fresh))}</span>`
       : "";
-  const link = isHttps(item.modelUrl)
-    ? `<a class="cu-g-open" href="${esc(item.modelUrl)}" target="_blank" rel="noopener noreferrer" title="${esc(CARD_COPY.openOnCivitai(title))}" aria-label="${esc(CARD_COPY.openOnCivitai(title))}">↗</a>`
-    : "";
+  // One icon on the picture; pressed, it offers Explorer and Civitai for the version shown.
+  const modelUrl = isHttps(item.modelUrl) ? item.modelUrl : "";
+  const link = `<button type="button" class="cu-g-open" data-u-open data-model-url="${esc(modelUrl)}" aria-haspopup="true" aria-expanded="false" title="${CARD_COPY.open}" aria-label="${esc(CARD_COPY.openFor(title))}">↗</button>`;
   // The picture stands upright on the left and says what the Gallery's card says;
   // the rows sit beside it, each saying its own status.
   return (
@@ -616,7 +692,8 @@ export const UPDATES_CARD_CSS = `
        on the left, and a model with many versions scrolls its rows inside the card. */
     .cu-item.cu-u-card {
       display: grid;
-      grid-template-columns: clamp(132px, 42%, 210px) minmax(0, 1fr);
+      /* The picture stands 3:4 at the card's inner height: (224 - 2 * 1 - 2 * 6) * 3 / 4. */
+      grid-template-columns: min(158px, 42%) minmax(0, 1fr);
       grid-template-rows: minmax(0, 1fr);
       column-gap: 10px;
       box-sizing: border-box;
@@ -653,7 +730,108 @@ export const UPDATES_CARD_CSS = `
     }
 
     .cu-u-face .cu-g-open {
+      padding: 0;
+      font-family: inherit;
+      cursor: pointer;
       opacity: 0.8;
+    }
+
+    .cu-u-face .cu-g-open[aria-expanded="true"] {
+      opacity: 1;
+      border-color: var(--cu-dust);
+    }
+
+    /* The open menu hangs from its button, inside the picture. */
+    .cu-u-face > .cu-g-vmenu {
+      top: 32px;
+      left: auto;
+      right: 6px;
+      width: max-content;
+      max-width: calc(100% - 12px);
+      max-height: calc(100% - 38px);
+    }
+
+    .cu-u-face .cu-g-vitem {
+      text-decoration: none;
+    }
+
+    .cu-u-oicon {
+      flex: 0 0 auto;
+      font-size: 10px;
+      color: var(--cu-ash);
+    }
+
+    .cu-u-face .cu-g-vitem[aria-disabled="true"] {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .cu-u-face .cu-g-vitem[aria-disabled="true"]:hover {
+      background: none;
+    }
+
+    /* Download's file list. It hangs from the button on the page itself, over the card
+       (whose rows are clipped), so it carries the panel's colours with it. */
+    .cu-u-fpop {
+      --cu-raise: #232329;
+      --cu-seam: #2e2e36;
+      --cu-seam-strong: #40404b;
+      --cu-bone: #eceae4;
+      --cu-ash: #96939c;
+      --cu-dust: #6a6772;
+      --cu-moss: #93b578;
+      --cu-mono: "IBM Plex Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+      --cu-body: "Segoe UI", system-ui, -apple-system, sans-serif;
+      position: fixed;
+      z-index: 10000;
+      display: flex;
+      flex-direction: column;
+      box-sizing: border-box;
+      max-width: min(460px, calc(100vw - 16px));
+      max-height: min(320px, calc(100vh - 16px));
+      padding: 4px;
+      overflow: auto;
+      border: 1px solid var(--cu-seam-strong);
+      border-radius: 6px;
+      background: #202026;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    }
+
+    .cu-u-fitem {
+      gap: 8px;
+    }
+
+    .cu-u-ffp,
+    .cu-u-fsize,
+    .cu-u-flike {
+      flex: 0 0 auto;
+      font-family: var(--cu-mono);
+      font-size: 10px;
+      white-space: nowrap;
+    }
+
+    .cu-u-ffp {
+      width: 32px;
+      color: var(--cu-bone);
+    }
+
+    .cu-u-fsize {
+      width: 52px;
+      text-align: right;
+      color: var(--cu-dust);
+    }
+
+    .cu-u-flike {
+      color: var(--cu-moss);
+    }
+
+    .cu-u-fpop .cu-g-vitem[aria-disabled="true"] {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .cu-u-fpop .cu-g-vitem[aria-disabled="true"]:hover {
+      background: none;
     }
 
     .cu-u-side {

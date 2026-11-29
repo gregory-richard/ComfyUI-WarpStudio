@@ -9,8 +9,12 @@ import {
   UPDATES_CARD_CSS,
   archiveDriveLabel,
   cardRows,
+  civitaiVersionUrl,
   defaultRowKey,
+  fileMenuHtml,
+  fileSize,
   infoLine,
+  openMenuHtml,
   paidChip,
   pickRowKey,
   rowActionsHtml,
@@ -620,6 +624,25 @@ test("rowActionsHtml: with the archive drive offline, nothing that needs it can 
   assert.match(nameless, /title="The archive drive isn&#039;t connected"/);
 });
 
+test("rowActionsHtml: while a release's file list is asked for, Download spins and waits", () => {
+  const listing = new Set(["version:202"]);
+  const [first, second] = cells(html(release(), undefined, { listing }));
+  assert.match(first, /pi-spin pi-spinner/);
+  assert.match(first, /aria-busy="true"/);
+  assert.match(first, / disabled/);
+  assert.match(first, /title="Asking Civitai for the files…"/);
+  assert.match(second, /data-hide-action="hide"/);
+  // Another release, or the same one once the list is in, offers Download.
+  assert.match(html(release({ dlKey: "version:203" }), undefined, { listing }), /data-dl-action="download"/);
+  assert.match(html(release(), undefined, { listing: new Set() }), /data-dl-action="download"/);
+  // A paid release never asks.
+  assert.doesNotMatch(html(release({ paid: true, paidKind: "early" }), undefined, { listing }), /pi-spinner/);
+  // Retry after a failed download asks too, and spins the same way.
+  const [retry] = cells(html(release(), rec({ state: "error", error: "e" }), { listing }));
+  assert.match(retry, /pi-spin pi-spinner/);
+  assert.doesNotMatch(retry, /data-dl-action/);
+});
+
 test("rowActionsHtml: a deleted file has two empty cells", () => {
   const out = html({ kind: "none" }, undefined);
   assert.equal((out.match(/class="cu-u-cell/g) || []).length, 2);
@@ -651,6 +674,7 @@ test("every slot state is exactly two cells", () => {
         { canTrash: false },
         { asking: "deleting" },
         { archiveOffline: true, drive: "Z:" },
+        { listing: new Set(["version:202"]) },
       ]) {
         const out = html(slot, record, fields);
         assert.equal(
@@ -802,8 +826,143 @@ test("updatesCardHtml: no N new tag for one release, no ↗ without an https lin
   ];
   const out = card(item);
   assert.doesNotMatch(out, /cu-u-new/);
-  assert.doesNotMatch(out, /cu-g-open/);
-  assert.match(card(), /<a class="cu-g-open" href="https:\/\/civitai\.red\/models\/55"/);
+});
+
+test("updatesCardHtml: the picture's open button is an icon that opens a menu", () => {
+  const out = card();
+  const open = out.match(/<button [^>]*data-u-open[^>]*>.*?<\/button>/)[0];
+  assert.match(open, /class="cu-g-open"/);
+  assert.match(open, /aria-haspopup="true"/);
+  assert.match(open, /aria-expanded="false"/);
+  assert.match(open, /title="Open in Explorer or on Civitai"/);
+  // Each card's button says which model it opens.
+  assert.match(open, /aria-label="Open glow lite in Explorer or on Civitai"/);
+  assert.match(open, />↗<\/button>$/);
+  // The model's page, for the menu; a link that isn't https is never offered.
+  assert.match(open, /data-model-url="https:\/\/civitai\.red\/models\/55"/);
+  assert.match(card(makeItem({ modelUrl: "javascript:alert(1)" })), /data-u-open[^>]*data-model-url=""/);
+  // It opens a menu now, never Civitai straight away.
+  assert.doesNotMatch(out, /<a class="cu-g-open"/);
+  // Each row says which version it is, for the menu's Civitai link.
+  assert.match(out, /data-u-row="v:202"[^>]*data-version-id="202"/);
+  assert.match(out, /data-u-row="f:d:[^"]*"[^>]*data-version-id="101"/);
+});
+
+const LISTING = {
+  like: "beta7",
+  files: [
+    {
+      id: "4",
+      name: "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors",
+      short: "hybrid-int8_HQ",
+      fp: "int8",
+      sizeKB: 22356639,
+      primary: false,
+      checked: true,
+      reason: "",
+      guess: true,
+    },
+    {
+      id: "3",
+      name: "10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix.safetensors",
+      short: "ref2va_orthfix",
+      fp: "bf16",
+      sizeKB: 39280209,
+      primary: true,
+      checked: false,
+      reason: "Civitai hasn't checked this file yet.",
+      guess: false,
+    },
+    {
+      id: "2",
+      name: "<b>x</b>.safetensors",
+      short: "<b>x</b>",
+      fp: "",
+      sizeKB: 900000,
+      primary: false,
+      checked: true,
+      reason: "",
+      guess: false,
+    },
+  ],
+};
+
+test("fileSize says a file's size the way Explorer does", () => {
+  assert.equal(fileSize(22356639), "21.3 GB");
+  assert.equal(fileSize(39280209), "37.5 GB");
+  assert.equal(fileSize(900000), "879 MB");
+  assert.equal(fileSize(0), "");
+  assert.equal(fileSize(undefined), "");
+});
+
+test("fileMenuHtml lists each file with its precision and size, your variant marked", () => {
+  const out = fileMenuHtml(LISTING, escapeHtml);
+  const items = out.match(/<button [^>]*data-u-file[^>]*>.*?<\/button>/g);
+  assert.equal(items.length, 3);
+  const [guess, unchecked, plain] = items;
+  assert.match(guess, /data-u-file="4"/);
+  assert.match(guess, /title="10Eros_Max_8stepTurbo_v1\.0_hybrid-int8_HQ\.safetensors"/);
+  assert.match(guess, /<span class="cu-u-ffp">int8<\/span>/);
+  assert.match(guess, /<span class="cu-u-fsize">21\.3 GB<\/span>/);
+  assert.match(guess, /<span class="cu-g-vname">hybrid-int8_HQ<\/span>/);
+  assert.match(guess, /<span class="cu-u-flike">like beta7<\/span>/);
+  assert.doesNotMatch(guess, /aria-disabled/);
+  // A file Civitai hasn't checked can't be picked, and says why.
+  assert.match(unchecked, /aria-disabled="true"/);
+  assert.match(unchecked, /title="Civitai hasn&#039;t checked this file yet\."/);
+  assert.doesNotMatch(unchecked, /cu-u-flike/);
+  // Names are escaped; a file without a precision says so with a dash.
+  assert.match(plain, /&lt;b&gt;x&lt;\/b&gt;/);
+  assert.doesNotMatch(plain, /<b>/);
+  assert.match(plain, /<span class="cu-u-ffp">–<\/span>/);
+});
+
+test("the file list hangs over the card, in the panel's colours", () => {
+  assert.match(UPDATES_CARD_CSS, /\.cu-u-fpop \{[^}]*position: fixed;/);
+  assert.match(UPDATES_CARD_CSS, /\.cu-u-fpop \{[^}]*--cu-bone: #eceae4;/);
+  assert.match(UPDATES_CARD_CSS, /\.cu-u-fpop \.cu-g-vitem\[aria-disabled="true"\] \{[^}]*cursor: not-allowed/);
+});
+
+test("civitaiVersionUrl opens the model on the version the card shows", () => {
+  assert.equal(
+    civitaiVersionUrl("https://civitai.red/models/55", "202"),
+    "https://civitai.red/models/55?modelVersionId=202"
+  );
+  assert.equal(
+    civitaiVersionUrl("https://civitai.red/models/55?modelVersionId=1", "202"),
+    "https://civitai.red/models/55?modelVersionId=202"
+  );
+  assert.equal(civitaiVersionUrl("https://civitai.red/models/55", ""), "https://civitai.red/models/55");
+  assert.equal(civitaiVersionUrl("javascript:alert(1)", "202"), "");
+  assert.equal(civitaiVersionUrl("", "202"), "");
+});
+
+test("openMenuHtml offers Explorer for a file and Civitai for a known model", () => {
+  const path = 'D:\\L\\"q".safetensors';
+  const both = openMenuHtml(
+    { filePath: path, civitaiUrl: "https://civitai.red/models/55?modelVersionId=101" },
+    escapeHtml
+  );
+  const reveal = both.match(/<button [^>]*data-u-reveal[^>]*>.*?<\/button>/)[0];
+  assert.match(reveal, /pi-folder-open/);
+  assert.match(reveal, />Open in Explorer</);
+  assert.match(reveal, new RegExp(`data-path="${reEsc(escapeHtml(path))}"`));
+  assert.doesNotMatch(reveal, /aria-disabled/);
+  const link = both.match(/<a [^>]*data-u-civitai[^>]*>.*?<\/a>/)[0];
+  assert.match(link, /href="https:\/\/civitai\.red\/models\/55\?modelVersionId=101"/);
+  assert.match(link, /target="_blank"/);
+  assert.match(link, /rel="noopener noreferrer"/);
+  assert.match(link, /pi-external-link/);
+  // The link names the site it goes to.
+  assert.match(link, />Open on civitai\.red</);
+  // A release not downloaded has no file: Explorer stays, greyed, and says why.
+  const noFile = openMenuHtml({ filePath: "", civitaiUrl: "https://civitai.red/models/55" }, escapeHtml);
+  assert.match(noFile, /data-u-reveal[^>]*aria-disabled="true"/);
+  assert.match(noFile, /title="This version isn&#039;t on your drives"/);
+  assert.doesNotMatch(noFile, /data-path=/);
+  // A model Civitai doesn't know has no link.
+  const noLink = openMenuHtml({ filePath: path, civitaiUrl: "" }, escapeHtml);
+  assert.doesNotMatch(noLink, /data-u-civitai|<a /);
 });
 
 test("updatesCardHtml: a row without a picture says No preview", () => {
@@ -869,6 +1028,8 @@ test("updatesCardHtml escapes names, paths and the slot JSON", () => {
 
 test("the card CSS keeps the layout still", () => {
   assert.match(UPDATES_CARD_CSS, /\.cu-item\.cu-u-card \{[^}]*height: 224px/);
+  // The picture stands 3:4 at the card's inner height: (224 - 2 * 1 border - 2 * 6 padding) * 3 / 4.
+  assert.match(UPDATES_CARD_CSS, /grid-template-columns: min\(158px, 42%\) minmax\(0, 1fr\)/);
   assert.match(UPDATES_CARD_CSS, /minmax\(min\(380px, 100%\), 1fr\)/);
   // Rows scroll inside the card, so a model with many versions is no taller than the next.
   assert.match(UPDATES_CARD_CSS, /\.cu-u-rows \{[^}]*overflow-y: auto/);

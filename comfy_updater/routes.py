@@ -27,7 +27,7 @@ from .archive import (
     save_archive_results,
 )
 from .check_records import rewrite_saved_paths, save_last_check
-from .civitai_client import CivitaiClient
+from .civitai_client import CivitaiClient, CivitaiRequestError
 from .comfy_queue import (
     ComfyTextGenerator,
     NamingModelError,
@@ -87,6 +87,7 @@ from .naming_phase import NamingDeps, PhaseControl, naming_tasks, run_naming
 from .naming_check import base_named_by, base_vocabulary, name_check_flags, needs_review, users_own_words, xl_is_base
 from .naming_scheme import NameParts, assemble, format_part, parse_stem
 from .path_identity import path_key
+from .release_files import owned_file, release_files
 from .path_resolver import custom_path_problem, normalize_model_types, resolve_model_roots
 from .rename_apply import (
     apply_steps,
@@ -1400,7 +1401,7 @@ def _normalize_download_payload(payload: dict) -> dict:
     """Known keys only: the source, stripped strings, and Replace only for a literal true."""
     source = _clean_id(payload.get("source"))
     cleaned = {"source": source if source in _DOWNLOAD_SOURCES else ""}
-    for key in ("jobId", "modelId", "versionId", "modelPath", "name"):
+    for key in ("jobId", "modelId", "versionId", "modelPath", "name", "fileId"):
         cleaned[key] = _clean_id(payload.get(key))
     cleaned["replace"] = payload.get("replace") is True
     return cleaned
@@ -1460,6 +1461,10 @@ def delete_problem(
 ARCHIVED_NO_FOLDER_ERROR = "This archived model has no matching folder on this drive."
 
 
+PICKED_FILE_ERROR = "That file is not one of this release's."
+RELEASE_FILES_TIMEOUT = 10
+
+
 def updates_request(
     payload: dict, job, *, can_trash: bool, queue, archive_reference=None
 ) -> DownloadRequest | tuple:
@@ -1503,6 +1508,9 @@ def updates_request(
         return 400, "That release is not one of this model's."
     if release_is_paid(version):
         return 409, EARLY_ACCESS_ERROR
+    file_id = payload.get("fileId") or ""
+    if file_id and not (file_id.isascii() and file_id.isdigit()):
+        return 400, PICKED_FILE_ERROR
     replace = payload.get("replace") is True
     if replace and (item.get("metadataOnly") or item.get("archived")):
         return 400, "Only a version on this drive can be replaced."
@@ -1524,6 +1532,7 @@ def updates_request(
         model_type=str(item.get("modelType") or ""),
         reference_path=reference_path,
         replace_path=item["modelPath"] if replace else "",
+        file_id=file_id,
         # A copy: the check job's records change as downloads land.
         check_item=copy.deepcopy(item),
     )
@@ -1881,6 +1890,47 @@ def _register_model_action_routes(
                 config_store.get(), normalize_model_types(model_types), include_custom_paths=True
             )
         return {name: [Path(path) for path in paths] for name, paths in roots.items()}
+
+    @routes.get("/warp-studio/updater/release-files")
+    @_guarded
+    async def list_release_files(request):
+        # Read-only: the files of a release the check offers, for Download's list,
+        # the one most like the user's own file of the model first.
+        query = request.query
+        job_id = _clean_id(query.get("jobId"))
+        model_id = _clean_id(query.get("modelId"))
+        version_id = _clean_id(query.get("versionId"))
+        if not all(value.isascii() and value.isdigit() for value in (model_id, version_id)):
+            return web.json_response({"error": "modelId and versionId are required"}, status=400)
+        job = job_manager.get(job_id) if job_id else None
+        if job is None or job.type != CHECK_JOB:
+            return web.json_response({"error": "job not found"}, status=404)
+        items = [
+            entry
+            for entry in list(job.items)
+            if isinstance(entry, dict) and str(entry.get("modelId") or "") == model_id
+        ]
+        offered = any(
+            isinstance(version, dict) and str(version.get("versionId") or "") == version_id
+            for item in items
+            for version in item.get("remoteVersions") or []
+        )
+        if not offered:
+            return web.json_response({"error": "That release is not one of this model's."}, status=400)
+        # Every file of the model the user has or had (a deleted row still says which).
+        owned = await asyncio.to_thread(lambda: [owned_file(item) for item in items])
+        config = config_store.get()
+        # Asked while Download spins: a short wait and one try, then the panel takes the main file.
+        client = CivitaiClient(
+            api_key=config.get("apiKey", ""),
+            timeout_seconds=min(int(config.get("requestTimeoutSeconds", 30)), RELEASE_FILES_TIMEOUT),
+            max_retries=0,
+        )
+        try:
+            model = await asyncio.to_thread(client.get_model, model_id, raise_on_error=True)
+        except CivitaiRequestError as exc:
+            return web.json_response({"error": str(exc)}, status=502)
+        return web.json_response(release_files(model if isinstance(model, dict) else {}, version_id, owned))
 
     @routes.post("/warp-studio/updater/moves")
     @_guarded

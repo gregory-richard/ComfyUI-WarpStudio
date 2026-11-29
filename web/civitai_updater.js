@@ -19,6 +19,9 @@ import {
   UPDATES_CARD_CSS,
   archiveDriveLabel,
   cardRows,
+  civitaiVersionUrl,
+  fileMenuHtml,
+  openMenuHtml,
   pickRowKey,
   rowActionsHtml,
   shownAsking,
@@ -159,6 +162,8 @@ const state = {
   savedArchiveFolder: "",
   // Whether that folder answered when last asked; until asked, it is taken to.
   archiveOnline: true,
+  // The releases whose file list Download is asking for (their dlKeys).
+  fileListing: new Set(),
   cachedAt: null,
   scanSummary: null,
   resultItems: [],
@@ -768,9 +773,26 @@ function bindEvents(root) {
   root.querySelector("#cu-stop").addEventListener("click", async () => stopCurrentJob());
   root.querySelector("#cu-dismiss").addEventListener("click", () => clearError());
   // Hovering, focusing or clicking a version row shows that version on its card.
+  // Hovering a row shows its version once the pointer rests on it: passing over rows on
+  // the way to the picture's ↗ leaves the version shown alone. A click or focus shows it at once.
+  let hoverTimer = 0;
+  let hoverRow = null;
   const onRowPointed = (ev) => {
-    const row = ev.target?.closest?.(".cu-u-row");
-    if (row) selectRow(row.closest(".cu-u-card"), row);
+    const row = ev.target?.closest?.(".cu-u-row") || null;
+    if (ev.type === "mouseover" && row && row === hoverRow) return;
+    clearTimeout(hoverTimer);
+    hoverRow = null;
+    if (!row) return;
+    const card = row.closest(".cu-u-card");
+    if (ev.type !== "mouseover") {
+      selectRow(card, row);
+      return;
+    }
+    hoverRow = row;
+    hoverTimer = setTimeout(() => {
+      hoverRow = null;
+      if (row.isConnected) selectRow(card, row);
+    }, HOVER_SELECT_MS);
   };
   root.addEventListener("mouseover", onRowPointed);
   root.addEventListener("focusin", onRowPointed);
@@ -813,6 +835,28 @@ function bindEvents(root) {
   root.addEventListener("click", async (ev) => {
     const target = ev.target;
     if (!(target instanceof HTMLElement)) return;
+    // The picture's open menu on an Updates or Issues card.
+    const opener = target.closest("[data-u-open]");
+    if (opener) {
+      toggleCardMenu(opener);
+      return;
+    }
+    const reveal = target.closest("[data-u-reveal]");
+    if (reveal) {
+      if (reveal.getAttribute("aria-disabled") === "true") return;
+      const opener = cardMenu?.button;
+      closeCardMenu();
+      opener?.focus({ preventScroll: true });
+      await revealCardFile(reveal.dataset.path || "");
+      return;
+    }
+    if (target.closest("[data-u-civitai]")) {
+      // The link opens the page itself; the menu has done its job.
+      const opener = cardMenu?.button;
+      closeCardMenu();
+      opener?.focus({ preventScroll: true });
+      return;
+    }
     if (target.closest("#cu-gear")) {
       toggleSettings();
       return;
@@ -855,10 +899,7 @@ function bindEvents(root) {
       if (dlAction === "stop") {
         await stopDownload(rowButton.dataset.requestId || "");
       } else if (dlAction === "download") {
-        await startDownload(
-          { source: "updates", jobId: state.checkJobId, modelId: slot.modelId, versionId: slot.versionId, modelPath: slot.path },
-          slot.dlKey,
-        );
+        await onReleaseDownload(acts, slot);
       } else if (hideAction) {
         if (!slot.modelId || !slot.versionId) return;
         await toggleArchivedUpdate(slot.modelId, slot.versionId, hideAction === "show");
@@ -1734,6 +1775,7 @@ function buildResultCard(item, cardIndex) {
     selectedKey,
     drive: archiveDriveLabel(state.savedArchiveFolder),
     archiveOffline: archiveOffline(),
+    listing: state.fileListing,
     formatDate: shortDate,
     copyTitle: copyPathTitle,
     records: state.downloads,
@@ -1760,10 +1802,79 @@ function buildResultCard(item, cardIndex) {
   return card;
 }
 
+/* The picture's open menu: Explorer for the file of the version the card shows, and
+   that version on Civitai. It closes on a pick, a click elsewhere, or Escape. */
+let cardMenu = null; // { button, menu }
+const HOVER_SELECT_MS = 150;
+
+function closeCardMenu() {
+  if (!cardMenu) return;
+  cardMenu.menu.remove();
+  cardMenu.button.setAttribute("aria-expanded", "false");
+  cardMenu = null;
+  document.removeEventListener("click", onCardMenuOutside, true);
+  document.removeEventListener("keydown", onCardMenuKey, true);
+}
+
+function onCardMenuOutside(ev) {
+  const at = ev.target;
+  if (!cardMenu || (at instanceof Node && (cardMenu.menu.contains(at) || cardMenu.button.contains(at)))) return;
+  closeCardMenu();
+}
+
+function onCardMenuKey(ev) {
+  if (ev.key !== "Escape" || !cardMenu) return;
+  const { button } = cardMenu;
+  closeCardMenu();
+  button.focus({ preventScroll: true });
+}
+
+function toggleCardMenu(button) {
+  const same = cardMenu?.button === button;
+  closeCardMenu();
+  if (same) return;
+  const face = button.closest(".cu-u-face");
+  const row = button.closest(".cu-u-card")?.querySelector('.cu-u-row[aria-current="true"]');
+  if (!face) return;
+  const menu = document.createElement("div");
+  menu.className = "cu-g-vmenu";
+  menu.setAttribute("role", "group");
+  menu.innerHTML = openMenuHtml(
+    {
+      filePath: row?.querySelector(".cu-copy-path")?.dataset.path || "",
+      civitaiUrl: civitaiVersionUrl(button.dataset.modelUrl || "", row?.dataset.versionId || ""),
+    },
+    escapeHtml
+  );
+  face.append(menu);
+  button.setAttribute("aria-expanded", "true");
+  cardMenu = { button, menu };
+  // Tabbing out of the menu closes it, as a click elsewhere does.
+  menu.addEventListener("focusout", (ev) => {
+    if (cardMenu?.menu === menu && !menu.contains(ev.relatedTarget) && ev.relatedTarget !== button) {
+      closeCardMenu();
+    }
+  });
+  document.addEventListener("click", onCardMenuOutside, true);
+  document.addEventListener("keydown", onCardMenuKey, true);
+  menu.querySelector('.cu-g-vitem:not([aria-disabled="true"])')?.focus({ preventScroll: true });
+}
+
+async function revealCardFile(path) {
+  if (!path || !state.checkJobId) return;
+  try {
+    await postJson("/warp-studio/updater/reveal", { jobId: state.checkJobId, path });
+  } catch (error) {
+    setStatus(error?.message || String(error), "error");
+  }
+}
+
 /* Show a row's version on its card: the row is marked, and the picture and the pill
    follow it. Only those change, so nothing on the card moves. */
 function selectRow(card, row) {
   if (!card || !row || row.getAttribute("aria-current") === "true") return;
+  // The open menu was for the version shown until now.
+  if (cardMenu && card.contains(cardMenu.button)) closeCardMenu();
   for (const other of card.querySelectorAll('.cu-u-row[aria-current]')) other.removeAttribute("aria-current");
   row.setAttribute("aria-current", "true");
   showPicture(card.querySelector(".cu-g-thumb"), pictureOf(row), PICTURE_WIDTH, noPreviewTile);
@@ -1899,6 +2010,7 @@ function parseSlot(acts) {
 // What a row's slot is drawn with besides its record.
 function rowSlotUi(slot) {
   return {
+    listing: state.fileListing,
     canTrash: state.canTrash,
     archiveSet: Boolean(state.savedArchiveFolder),
     archiveOffline: archiveOffline(),
@@ -2505,6 +2617,131 @@ async function queueRequest(endpoint, payload, key, statusText) {
 
 async function startDownload(payload, key) {
   await queueRequest("/warp-studio/updater/downloads", payload, key, "Downloading\u2026");
+}
+
+/* Download on a release row. A release with one file downloads it; one with several
+   opens the list of its files, the one most like the user's own first. A server
+   without the list (or Civitai not answering) downloads the main file, as before. */
+async function onReleaseDownload(acts, slot) {
+  const payload = {
+    source: "updates",
+    jobId: state.checkJobId,
+    modelId: slot.modelId,
+    versionId: slot.versionId,
+    modelPath: slot.path,
+  };
+  closeFileMenu();
+  // One list at a time per release: its button spins (drawn from this set) until it is in.
+  if (state.fileListing.has(slot.dlKey)) return;
+  state.fileListing.add(slot.dlKey);
+  paintSlotsOf(slot.dlKey);
+  let listing = null;
+  try {
+    const query = new URLSearchParams({
+      jobId: state.checkJobId || "",
+      modelId: slot.modelId || "",
+      versionId: slot.versionId || "",
+    });
+    listing = await getJson(`/warp-studio/updater/release-files?${query}`);
+  } catch {
+    listing = null;
+  } finally {
+    state.fileListing.delete(slot.dlKey);
+    paintSlotsOf(slot.dlKey);
+  }
+  const files = Array.isArray(listing?.files) ? listing.files : [];
+  if (files.length <= 1) {
+    await startDownload(payload, slot.dlKey);
+    return;
+  }
+  // The row may have been redrawn meanwhile: its slot is found again by its key. A row
+  // gone from the page (another page, a new check) picks nothing: Download asks again.
+  const now = acts.isConnected
+    ? acts
+    : state.resultsEl?.querySelector(`.cu-u-acts[data-dl-key="${CSS.escape(slot.dlKey)}"]`);
+  if (!now) return;
+  openFileMenu(now.querySelector('[data-dl-action="download"]') || now, listing, (fileId) =>
+    startDownload({ ...payload, fileId }, slot.dlKey),
+  );
+}
+
+function paintSlotsOf(dlKey) {
+  for (const acts of state.resultsEl?.querySelectorAll(".cu-u-acts[data-dl-key]") || []) {
+    if (acts.dataset.dlKey === dlKey) paintRowSlot(acts);
+  }
+}
+
+/* The file list hangs from Download on the page itself, so the card's edge never cuts
+   it: below the button, or above it when there is no room. It closes on a pick, a click
+   elsewhere, Escape, or any scroll but its own. */
+let fileMenu = null; // { pop, anchor, onPick }
+
+function openFileMenu(anchor, listing, onPick) {
+  closeFileMenu();
+  const pop = document.createElement("div");
+  pop.className = "cu-u-fpop";
+  pop.setAttribute("role", "group");
+  pop.setAttribute("aria-label", "Files of this release");
+  pop.innerHTML = fileMenuHtml(listing, escapeHtml);
+  document.body.append(pop);
+  const at = anchor.getBoundingClientRect();
+  const margin = 8;
+  const left = Math.min(Math.max(margin, at.right - pop.offsetWidth), window.innerWidth - pop.offsetWidth - margin);
+  const below = at.bottom + 4;
+  const top = below + pop.offsetHeight <= window.innerHeight - margin ? below : Math.max(margin, at.top - pop.offsetHeight - 4);
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+  pop.addEventListener("click", (ev) => {
+    const item = ev.target instanceof Element ? ev.target.closest("[data-u-file]") : null;
+    if (!item || item.getAttribute("aria-disabled") === "true") return;
+    const pick = fileMenu?.onPick;
+    // Focus goes back to the row, which stays while its buttons are redrawn.
+    const row = fileMenu?.anchor.closest(".cu-u-row");
+    closeFileMenu();
+    row?.focus({ preventScroll: true });
+    pick?.(item.dataset.uFile || "");
+  });
+  // Tabbing out of the list closes it, as a click elsewhere does.
+  pop.addEventListener("focusout", (ev) => {
+    if (fileMenu?.pop === pop && !pop.contains(ev.relatedTarget) && ev.relatedTarget !== anchor) closeFileMenu();
+  });
+  fileMenu = { pop, anchor, onPick };
+  document.addEventListener("click", onFileMenuOutside, true);
+  document.addEventListener("keydown", onFileMenuKey, true);
+  window.addEventListener("scroll", onFileMenuScroll, true);
+  window.addEventListener("resize", closeFileMenu);
+  pop.querySelector('[data-u-file]:not([aria-disabled="true"])')?.focus({ preventScroll: true });
+}
+
+function closeFileMenu() {
+  if (!fileMenu) return;
+  const { pop } = fileMenu;
+  fileMenu = null;
+  pop.remove();
+  document.removeEventListener("click", onFileMenuOutside, true);
+  document.removeEventListener("keydown", onFileMenuKey, true);
+  window.removeEventListener("scroll", onFileMenuScroll, true);
+  window.removeEventListener("resize", closeFileMenu);
+}
+
+function onFileMenuOutside(ev) {
+  const at = ev.target;
+  if (!fileMenu || !(at instanceof Node) || fileMenu.pop.contains(at)) return;
+  // Download again closes the list it opened, rather than asking for it once more.
+  if (fileMenu.anchor.contains(at)) ev.stopPropagation();
+  closeFileMenu();
+}
+
+function onFileMenuKey(ev) {
+  if (ev.key !== "Escape" || !fileMenu) return;
+  const { anchor } = fileMenu;
+  closeFileMenu();
+  if (anchor.isConnected) anchor.focus({ preventScroll: true });
+}
+
+function onFileMenuScroll(ev) {
+  if (fileMenu && ev.target instanceof Node && fileMenu.pop.contains(ev.target)) return;
+  closeFileMenu();
 }
 
 // Archive and Unarchive: payload = { jobId, path, to: "archive" | "drive" }.

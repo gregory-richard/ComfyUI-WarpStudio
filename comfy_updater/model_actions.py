@@ -36,6 +36,9 @@ from .model_download import (
     pick_file,
 )
 from .model_files import missing_info, stem_files
+from .naming_scheme import NameParts, assemble, format_part, parse_stem
+from .release_files import FLAGGED_REASON, NAME_PRECISIONS, file_by_id, file_problem
+from .renamer import MAIN_FILE_TYPES, PRECISION_TYPES
 from .rename_apply import send_to_trash
 from .sidecar import preview_path_for, stored_sha256, write_json
 from .updater_service import _download_preview_if_needed, _paid_access
@@ -44,6 +47,7 @@ EARLY_ACCESS_ERROR = "This release is in early access."
 RELEASE_GONE_ERROR = "Civitai no longer has this release."
 NO_FILE_ERROR = "Civitai lists no model file for this release."
 FILE_GONE_ERROR = "Civitai no longer has this file."
+PICKED_FILE_GONE_ERROR = "That file is no longer in this release. Press Download again."
 INFO_GONE_ERROR = "Its info file is gone, or its weights are already there."
 OLD_FILE_GONE_WARNING = "The old version's file was already gone."
 NEW_BASE_WARNING = "New base model {base}: its files get the code {code}."
@@ -117,9 +121,17 @@ def download_one(request: DownloadRequest, *, report, should_stop, ctx: Download
 def _updates(request: DownloadRequest, report, should_stop, ctx: DownloadContext) -> None:
     client = ctx.make_client(should_stop)
     version = _release(client, request.version_id, report, should_stop)
-    file = pick_file(version)
-    if file is None:
-        raise DownloadError(NO_FILE_ERROR)
+    if request.file_id:
+        # The file the user picked from the release's list.
+        file = file_by_id(version, request.file_id)
+        if file is None:
+            raise DownloadError(PICKED_FILE_GONE_ERROR)
+    else:
+        file = pick_file(version)
+        if file is None:
+            raise DownloadError(NO_FILE_ERROR)
+    if file_problem(file) == FLAGGED_REASON:
+        raise DownloadError(FLAGGED_REASON)
     sha = file_sha256(file)
     if not sha:
         raise DownloadError(NO_SHA_MESSAGE)
@@ -133,6 +145,7 @@ def _updates(request: DownloadRequest, report, should_stop, ctx: DownloadContext
     named = ctx.release_names.get(request.version_id) if ctx.release_names is not None else None
     if named is None:
         named = _ai_name(request, version, file, reference, client, report, should_stop, ctx)
+    named = _with_precision(named, version, file, request.model_type)
     _stop_if_asked(should_stop)
     code = ctx.base_codes.code(str(version.get("baseModel") or "")) or ""
     try:
@@ -249,6 +262,33 @@ def _release(client, version_id: str, report, should_stop) -> dict:
     if release_is_paid(version):
         raise DownloadError(EARLY_ACCESS_ERROR)
     return version
+
+
+def _with_precision(named, version: dict, file: dict, model_type: str):
+    """A release with several weights files is named without a precision: the file taken gives it.
+
+    The precision follows the version, as the renamer writes it ("beta7 int8"); a
+    name given when the release had one file says that file's precision, which the
+    file taken replaces. A name that doesn't split back into its parts stays.
+    """
+    if named is None or model_type not in PRECISION_TYPES:
+        return named
+    files = version.get("files") if isinstance(version.get("files"), list) else []
+    mains = [f for f in files if isinstance(f, dict) and f.get("type") in MAIN_FILE_TYPES]
+    if len(mains) < 2:
+        return named
+    metadata = file.get("metadata") if isinstance(file.get("metadata"), dict) else {}
+    fp = format_part(metadata.get("fp")) if isinstance(metadata.get("fp"), str) else ""
+    parts = parse_stem(named.stem)
+    if not fp or assemble(parts) != named.stem:
+        return named
+    words = parts.version.split()
+    if words and words[-1] in NAME_PRECISIONS:
+        if words[-1] == fp:
+            return named
+        words = words[:-1]
+    stem = assemble(NameParts(parts.creator, parts.title, " ".join(words), fp, parts.base))
+    return named._replace(stem=stem)
 
 
 def _ai_name(request, version, file, reference, client, report, should_stop, ctx):
