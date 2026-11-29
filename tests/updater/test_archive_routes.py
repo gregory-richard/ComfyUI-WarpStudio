@@ -1109,9 +1109,6 @@ class ArchiveFolderSettingTests(unittest.TestCase):
         self.assertEqual(folder_key(folder), folder_key(folder + os.sep))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 ARCHIVE_STATUS_ROUTE = "/warp-studio/updater/archive-status"
 
@@ -1172,3 +1169,19 @@ class ArchiveStatusTests(unittest.TestCase):
         with mock.patch("comfy_updater.routes._reachable", slow):
             self.assertEqual([False, False], asyncio.run(ask_twice()))
         self.assertEqual(1, len(calls))
+
+    def test_a_finished_probe_is_not_its_answer_forever(self) -> None:
+        answers = [False, True]
+        probe = routes_module.ArchiveProbe(seconds=1)
+
+        async def ask_twice():
+            first = await probe.reachable("Z:/models")
+            second = await probe.reachable("Z:/models")
+            return [first, second]
+
+        with mock.patch("comfy_updater.routes._reachable", lambda folder: answers.pop(0)):
+            self.assertEqual([False, True], asyncio.run(ask_twice()))
+
+
+if __name__ == "__main__":
+    unittest.main()

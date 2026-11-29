@@ -302,6 +302,13 @@ function rowMore(
 
 // --- the slot ------------------------------------------------------------------------
 
+/* The Delete question a row shows. An archived row's goes while its drive is offline:
+   its bin can't be pressed, so nothing asks to press it again. */
+export function shownAsking(slot, asking, ui) {
+  if (asking === "confirming" && ui?.archiveOffline && slot?.place === "archive") return "";
+  return asking || "";
+}
+
 const cell = (inner = "") => `<span class="cu-u-cell">${inner}</span>`;
 
 /* An icon button whose tooltip says more than its screen-reader name. */
@@ -321,10 +328,11 @@ export function rowActionsHtml(slot, record, ui, escapeHtml) {
   if (!slot || slot.kind === "none") return two("", "");
   const state = slotState(record);
   const path = ` data-path="${esc(slot.path || "")}"`;
-  // While the archive drive is offline, what needs it stays in place but can't be pressed.
+  // While the archive drive is offline, what needs it stays in place but can't be pressed:
+  // it keeps its name, and its tooltip says why it waits.
   const offline = Boolean(ui?.archiveOffline);
-  const waiting = (icon) =>
-    iconButton(icon, esc(CARD_COPY.offline(ui?.drive)), ' aria-disabled="true" data-offline');
+  const waiting = (icon, label) =>
+    button(icon, esc(CARD_COPY.offline(ui?.drive)), label, ' aria-disabled="true" data-offline');
 
   const hideCell = () => {
     const attrs = (action) =>
@@ -350,7 +358,7 @@ export function rowActionsHtml(slot, record, ui, escapeHtml) {
     if (ui.asking === "deleting") {
       return iconButton("pi-spin pi-spinner", COPY.deleting, `${own} data-deleting disabled`);
     }
-    if (offline && slot.place === "archive") return waiting("pi-trash");
+    if (offline && slot.place === "archive") return waiting("pi-trash", COPY.delete);
     if (ui.asking === "confirming") {
       const ask = esc(
         slot.place === "archive" ? CARD_COPY.deleteArchivedConfirmTitle : COPY.deleteConfirmTitle
@@ -364,7 +372,11 @@ export function rowActionsHtml(slot, record, ui, escapeHtml) {
   };
   const moveCell = () => {
     if (!ui?.archiveSet || !ui?.canTrash || !slot.canMove) return "";
-    if (offline) return waiting(slot.place === "archive" ? "pi-undo" : "pi-box");
+    if (offline) {
+      return slot.place === "archive"
+        ? waiting("pi-undo", CARD_COPY.unarchive)
+        : waiting("pi-box", CARD_COPY.archive);
+    }
     return slot.place === "archive"
       ? button(
           "pi-undo",
@@ -434,7 +446,7 @@ export function rowActionsHtml(slot, record, ui, escapeHtml) {
         : "archive";
     return two(
       deleteCell(),
-      offline ? waiting("pi-refresh") : retry(` data-row-action="${action}"${path}`)
+      offline ? waiting("pi-refresh", COPY.retry) : retry(` data-row-action="${action}"${path}`)
     );
   }
   const [first, second] = resting();
@@ -506,10 +518,13 @@ function rowHtml(item, row, ui, esc) {
   const selected = row.key === ui.selectedKey ? ' aria-current="true"' : "";
   const slot = esc(JSON.stringify(row.slot));
   // The panel keeps each file's Delete question by path; a row needs only its own.
-  const asking =
+  const asking = shownAsking(
+    row.slot,
     ui.asking instanceof Map
       ? (row.slot.kind === "file" && ui.asking.get(row.slot.path)) || ""
-      : ui.asking || "";
+      : ui.asking || "",
+    ui
+  );
   const slotUi = { ...ui, asking };
   const date = row.date ? (ui.formatDate ? ui.formatDate(row.date) : row.date) : "";
   return (

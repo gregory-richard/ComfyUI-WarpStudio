@@ -14,6 +14,7 @@ import {
   paidChip,
   pickRowKey,
   rowActionsHtml,
+  shownAsking,
   sizedImage,
   typeLabel,
   updatesCardHtml,
@@ -383,6 +384,23 @@ test("with the archive drive offline, an archived row says so", () => {
   assert.equal(infoLine(rowsOf()[2], offline), "Saved · 2026-01-01 · moss - glow - v1 (ill).safetensors");
 });
 
+test("an archived row's Delete question goes when the drive does", () => {
+  const item = makeItem();
+  const rows = rowsOf(item);
+  const asking = new Map([
+    [archivedPath, "confirming"],
+    [saved, "confirming"],
+  ]);
+  const out = updatesCardHtml(item, rows, rowCardUi({ asking, archiveOffline: true }), escapeHtml);
+  // The bin can't be pressed, so nothing asks to press it again.
+  assert.match(rowLine(out, rows[3].key), /data-asking=""/);
+  // A file on the drive is still asked about.
+  assert.match(rowLine(out, rows[2].key), /data-asking="confirming"/);
+  assert.equal(shownAsking(rows[3].slot, "confirming", { archiveOffline: true }), "");
+  assert.equal(shownAsking(rows[3].slot, "deleting", { archiveOffline: true }), "deleting");
+  assert.equal(shownAsking(rows[3].slot, "confirming", { archiveOffline: false }), "confirming");
+});
+
 test("a row asking about Delete says so in words, in place of its status line", () => {
   const item = makeItem();
   const rows = rowsOf(item);
@@ -592,6 +610,11 @@ test("rowActionsHtml: with the archive drive offline, nothing that needs it can 
   assert.doesNotMatch(retry, /data-row-action/);
   // Downloads go to this drive: a release is not held back.
   assert.match(html(release(), undefined, offline), /data-dl-action="download"/);
+  // Each keeps its own name for a screen reader; only the tooltip says why it waits.
+  assert.match(adel, /aria-label="Delete"/);
+  assert.match(aback, /aria-label="Unarchive"/);
+  assert.match(move, /aria-label="Archive"/);
+  assert.match(retry, /aria-label="Retry"/);
   // Without a drive name the message still reads.
   const [nameless] = cells(html(file({ place: "archive" }), undefined, { archiveOffline: true, drive: "" }));
   assert.match(nameless, /title="The archive drive isn&#039;t connected"/);

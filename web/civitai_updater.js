@@ -21,6 +21,7 @@ import {
   cardRows,
   pickRowKey,
   rowActionsHtml,
+  shownAsking,
   sizedImage,
   updatesCardHtml,
 } from "./updates_card.js";
@@ -353,7 +354,6 @@ app.registerExtension({
 });
 
 async function renderTab(el) {
-  checkArchiveDrive();
   el.innerHTML = "";
   const root = document.createElement("div");
   root.className = "cu-root";
@@ -519,6 +519,8 @@ async function renderTab(el) {
   renderResults();
   updateControlButtons();
   el.appendChild(root);
+  // The panel is on screen: whether the archive drive answers decides what its cards offer.
+  checkArchiveDrive();
   const pending = state.pendingGallery;
   state.pendingGallery = null;
   if (pending) state.resultMode = "gallery";
@@ -836,6 +838,11 @@ function bindEvents(root) {
       state.pageOffset = 0;
       await loadResultPage(true);
       restoreScroll(mode);
+      return;
+    }
+    // A button that waits for the archive drive: pressing it asks whether the drive is back.
+    if (target.closest(".cu-u-acts [data-offline]")) {
+      checkArchiveDrive();
       return;
     }
     // A version row's two buttons: what they act on is the row's slot.
@@ -1913,7 +1920,8 @@ function paintRowSlot(acts) {
   const html = rowActionsHtml(slot, record, ui, escapeHtml);
   // Delete's question takes the row's status line (the card's CSS), so the row knows it too.
   const row = acts.closest(".cu-u-row");
-  if (row && row.dataset.asking !== ui.asking) row.dataset.asking = ui.asking;
+  const asking = shownAsking(slot, ui.asking, ui);
+  if (row && row.dataset.asking !== asking) row.dataset.asking = asking;
   // Compared as the page serialises it, so an unchanged slot is never rewritten.
   slotScratch.innerHTML = html;
   if (acts.innerHTML !== slotScratch.innerHTML) {
@@ -2369,14 +2377,20 @@ function bindJob(jobId, type, statusText) {
 
 /* ---- The archive drive ---- */
 
+const ARCHIVE_RECHECK_MS = 10000;
+let archiveRecheck = null;
+
 const archiveOffline = () => Boolean(state.savedArchiveFolder) && !state.archiveOnline;
 
 /* Whether the archive drive answers. While it doesn't, the cards keep Delete, Archive and
-   Unarchive in place but greyed out. Asked when the tab opens, after an action or a failed
-   one, and when the window comes back. A server without the route leaves things as they are. */
+   Unarchive in place but greyed out. Asked when the panel opens, after an action or a failed
+   one, when the window comes back, when a greyed button is pressed, and every few seconds
+   while it is offline: the first ask may wake a sleeping drive that answers too late.
+   Only while the panel is on screen, so a closed panel never wakes the drive.
+   A server without the route leaves things as they are. */
 async function checkArchiveDrive() {
   const folder = state.savedArchiveFolder;
-  if (!folder) return;
+  if (!folder || !state.rootEl?.isConnected) return;
   let data;
   try {
     data = await getJson("/warp-studio/updater/archive-status");
@@ -2386,9 +2400,22 @@ async function checkArchiveDrive() {
   // The folder changed while it was asked: that answer is about another one.
   if (state.savedArchiveFolder !== folder || data.folder !== folder) return;
   const online = Boolean(data.reachable);
-  if (online === state.archiveOnline) return;
-  state.archiveOnline = online;
-  renderResults();
+  if (online !== state.archiveOnline) {
+    state.archiveOnline = online;
+    renderResults();
+  }
+  scheduleArchiveRecheck();
+}
+
+function scheduleArchiveRecheck() {
+  clearTimeout(archiveRecheck);
+  archiveRecheck = null;
+  if (!archiveOffline()) return;
+  archiveRecheck = setTimeout(() => {
+    archiveRecheck = null;
+    // Hidden, the panel asks again when it comes back (focus, visibility, reopening).
+    if (!document.hidden) checkArchiveDrive();
+  }, ARCHIVE_RECHECK_MS);
 }
 
 /* ---- Model downloads (Updates cards) ---- */
@@ -5128,7 +5155,7 @@ function injectStyles() {
       transition: color 0.15s ease, border-color 0.15s ease;
     }
 
-    .cu-icon-btn:hover:not(:disabled) {
+    .cu-icon-btn:hover:not(:disabled):not([data-offline]) {
       border-color: var(--cu-dust);
       color: var(--cu-bone);
     }
