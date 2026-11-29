@@ -160,6 +160,15 @@ def register_routes(
             }
         )
 
+    archive_probe = ArchiveProbe()
+
+    @routes.get("/warp-studio/updater/archive-status")
+    @_guarded
+    async def archive_status(request):
+        # Read-only: the panel greys out what needs the archive drive while it is offline.
+        folder = _archive_folder(config_store)
+        return web.json_response({"folder": folder, "reachable": await archive_probe.reachable(folder)})
+
     @routes.post("/warp-studio/updater/config")
     @_guarded
     async def save_config(request):
@@ -625,6 +634,36 @@ def _reachable(folder: Path) -> bool:
         return folder.is_dir()
     except OSError:
         return False
+
+
+ARCHIVE_PROBE_SECONDS = 3.0
+
+
+class ArchiveProbe:
+    """Whether the archive folder answers, asked off the event loop within a time limit.
+
+    A network drive that sleeps or is unplugged can take long to answer: past the
+    limit it counts as offline. A probe still running is shared, not started again,
+    so a panel that asks often never stacks threads behind a silent drive.
+    """
+
+    def __init__(self, *, seconds: float = ARCHIVE_PROBE_SECONDS) -> None:
+        self.seconds = seconds
+        self._running: dict[str, asyncio.Future] = {}
+
+    async def reachable(self, folder: str) -> bool:
+        if not folder:
+            return False
+        loop = asyncio.get_running_loop()
+        key = os.path.normcase(folder)
+        running = self._running.get(key)
+        if running is None or running.done() or running.get_loop() is not loop:
+            running = asyncio.ensure_future(asyncio.to_thread(_reachable, Path(folder)))
+            self._running[key] = running
+        try:
+            return bool(await asyncio.wait_for(asyncio.shield(running), self.seconds))
+        except asyncio.TimeoutError:
+            return False
 
 
 def _merge_archive_results(

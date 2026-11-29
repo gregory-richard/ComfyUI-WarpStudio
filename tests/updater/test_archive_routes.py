@@ -1111,3 +1111,64 @@ class ArchiveFolderSettingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+ARCHIVE_STATUS_ROUTE = "/warp-studio/updater/archive-status"
+
+
+class ArchiveStatusTests(unittest.TestCase):
+    """The panel asks whether the archive drive answers, so it can grey out what needs it."""
+
+    def _status(self, folder: str, guarded: bool = True):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ConfigStore(Path(tmp) / "data")
+            store.update({"archiveFolder": folder})
+            jobs = JobManager()
+            routes = _Routes()
+            server = SimpleNamespace(instance=SimpleNamespace(routes=routes))
+            with mock.patch("comfy_updater.routes.PromptServer", server), mock.patch(
+                "comfy_updater.routes._ROUTES_REGISTERED", False
+            ):
+                register_routes(store, _FakeService(jobs), jobs, None)
+            handler = routes.handlers[("GET", ARCHIVE_STATUS_ROUTE)]
+            response = asyncio.run(handler(_Request("GET", guarded=guarded)))
+            return response.status, json.loads(response.text)
+
+    def test_a_folder_that_is_there_is_reachable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual((200, {"folder": tmp, "reachable": True}), self._status(tmp))
+
+    def test_a_folder_that_is_not_there_is_unreachable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gone = str(Path(tmp) / "unplugged")
+            self.assertEqual((200, {"folder": gone, "reachable": False}), self._status(gone))
+
+    def test_without_an_archive_folder_nothing_is_reachable(self) -> None:
+        self.assertEqual((200, {"folder": "", "reachable": False}), self._status(""))
+
+    def test_the_route_is_guarded(self) -> None:
+        status, body = self._status("", guarded=False)
+        self.assertEqual(403, status)
+        self.assertIn("X-Civitai-Updater", body["error"])
+
+    def test_a_drive_slow_to_answer_counts_as_offline_and_is_asked_once(self) -> None:
+        release = threading.Event()
+        calls: list = []
+
+        def slow(folder):
+            calls.append(folder)
+            release.wait(5)
+            return True
+
+        probe = routes_module.ArchiveProbe(seconds=0.05)
+
+        async def ask_twice():
+            try:
+                return await asyncio.gather(probe.reachable("Z:/models"), probe.reachable("Z:/models"))
+            finally:
+                # Let the silent drive answer, so the loop's shutdown doesn't wait for it.
+                release.set()
+
+        with mock.patch("comfy_updater.routes._reachable", slow):
+            self.assertEqual([False, False], asyncio.run(ask_twice()))
+        self.assertEqual(1, len(calls))

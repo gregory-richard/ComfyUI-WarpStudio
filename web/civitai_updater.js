@@ -156,6 +156,8 @@ const state = {
   archiveError: "",
   // The archive folder the server kept (not the setting as typed): the ⋯ menu offers it.
   savedArchiveFolder: "",
+  // Whether that folder answered when last asked; until asked, it is taken to.
+  archiveOnline: true,
   cachedAt: null,
   scanSummary: null,
   resultItems: [],
@@ -337,6 +339,11 @@ app.registerExtension({
       render: (el) => renderTab(el),
     });
     window.addEventListener("warpstudio:open-gallery", (ev) => openGallery(ev?.detail));
+    // Back from plugging in or waking the archive drive: the cards follow.
+    window.addEventListener("focus", () => checkArchiveDrive());
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) checkArchiveDrive();
+    });
     // Refresh Node Definitions dropped the shared library: a Gallery on screen
     // reads it again, so a LoRA added since shows up without a page reload.
     window.addEventListener("warpstudio:library-changed", () => {
@@ -346,6 +353,7 @@ app.registerExtension({
 });
 
 async function renderTab(el) {
+  checkArchiveDrive();
   el.innerHTML = "";
   const root = document.createElement("div");
   root.className = "cu-root";
@@ -1718,6 +1726,7 @@ function buildResultCard(item, cardIndex) {
     mode,
     selectedKey,
     drive: archiveDriveLabel(state.savedArchiveFolder),
+    archiveOffline: archiveOffline(),
     formatDate: shortDate,
     copyTitle: copyPathTitle,
     records: state.downloads,
@@ -1885,6 +1894,8 @@ function rowSlotUi(slot) {
   return {
     canTrash: state.canTrash,
     archiveSet: Boolean(state.savedArchiveFolder),
+    archiveOffline: archiveOffline(),
+    drive: archiveDriveLabel(state.savedArchiveFolder),
     asking: slot?.kind === "file" ? rowAsking.get(slot.path) || "" : "",
     now: Date.now(),
     formatDate: shortDate,
@@ -1898,7 +1909,11 @@ function paintRowSlot(acts) {
   const slot = parseSlot(acts);
   if (!slot) return;
   const record = slot.dlKey ? state.downloads.get(slot.dlKey) : undefined;
-  const html = rowActionsHtml(slot, record, rowSlotUi(slot), escapeHtml);
+  const ui = rowSlotUi(slot);
+  const html = rowActionsHtml(slot, record, ui, escapeHtml);
+  // Delete's question takes the row's status line (the card's CSS), so the row knows it too.
+  const row = acts.closest(".cu-u-row");
+  if (row && row.dataset.asking !== ui.asking) row.dataset.asking = ui.asking;
   // Compared as the page serialises it, so an unchanged slot is never rewritten.
   slotScratch.innerHTML = html;
   if (acts.innerHTML !== slotScratch.innerHTML) {
@@ -1943,6 +1958,8 @@ async function onRowDelete(path) {
   if (failure) {
     setStatus(failure, "error");
     setRowAsking(path, null);
+    // An archive drive that went away: its rows grey out what needs it.
+    checkArchiveDrive();
     return;
   }
   // Success: the refresh redraws the card without this row. Never repaint Delete under the cursor
@@ -1977,7 +1994,7 @@ function resultsSignature() {
 // folder names the drive in its rows and offers Archive. Downloads, moves and
 // the row shown are painted in place, so they are not part of it.
 function cardSignature(item) {
-  return JSON.stringify([item, state.savedArchiveFolder]);
+  return JSON.stringify([item, state.savedArchiveFolder, archiveOffline()]);
 }
 
 // A card's identity across reloads. A model Civitai never matched has no id: its first file stands in.
@@ -2350,6 +2367,30 @@ function bindJob(jobId, type, statusText) {
   pollJob(jobId);
 }
 
+/* ---- The archive drive ---- */
+
+const archiveOffline = () => Boolean(state.savedArchiveFolder) && !state.archiveOnline;
+
+/* Whether the archive drive answers. While it doesn't, the cards keep Delete, Archive and
+   Unarchive in place but greyed out. Asked when the tab opens, after an action or a failed
+   one, and when the window comes back. A server without the route leaves things as they are. */
+async function checkArchiveDrive() {
+  const folder = state.savedArchiveFolder;
+  if (!folder) return;
+  let data;
+  try {
+    data = await getJson("/warp-studio/updater/archive-status");
+  } catch {
+    return;
+  }
+  // The folder changed while it was asked: that answer is about another one.
+  if (state.savedArchiveFolder !== folder || data.folder !== folder) return;
+  const online = Boolean(data.reachable);
+  if (online === state.archiveOnline) return;
+  state.archiveOnline = online;
+  renderResults();
+}
+
 /* ---- Model downloads (Updates cards) ---- */
 
 async function loadDownloads() {
@@ -2431,6 +2472,7 @@ async function queueRequest(endpoint, payload, key, statusText) {
   } catch (error) {
     state.downloads.set(key, { key, state: "error", error: String(error?.message || error) });
     paintDownloads();
+    checkArchiveDrive();
   }
 }
 
@@ -2467,6 +2509,7 @@ async function deleteModel(name, kind) {
 
 // After a download finished: the check results and the gallery read the library again.
 async function refreshAfterAction() {
+  checkArchiveDrive();
   if (state.checkJobId) await loadResultPage(true);
   // Forced: a load already in flight may predate what just changed. Resolves once the cards are drawn.
   if (state.galleryLoaded) await state.galleryView?.refresh(true);
@@ -3064,7 +3107,11 @@ async function syncSettingsOnce() {
     const folderBefore = state.savedArchiveFolder;
     state.savedArchiveFolder = savedArchiveFolder(data);
     // The cards name the archive drive and offer Archive only with a folder.
-    if (state.savedArchiveFolder !== folderBefore) renderResults();
+    if (state.savedArchiveFolder !== folderBefore) {
+      state.archiveOnline = true;
+      renderResults();
+      checkArchiveDrive();
+    }
     const pathWarnings = Array.isArray(data.pathWarnings) ? data.pathWarnings : [];
     if (pathWarnings.length) {
       console.warn("Civitai updater:", pathWarnings.join(" "));

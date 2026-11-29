@@ -221,6 +221,12 @@ test("galleryStateText shows Waiting, the percentage and the error, and Download
   assert.equal(galleryStateText(dlrec({ state: "waiting" }), { justDone: true }), "Waiting");
 });
 
+test("galleryStateText says Delete's question in words while it is asked", () => {
+  assert.equal(actions.COPY.deleteAgain, "Click again to delete");
+  assert.equal(galleryStateText(undefined, { confirming: true }), "Click again to delete");
+  assert.equal(galleryStateText(undefined, { confirming: false }), "");
+});
+
 test("galleryActionHtml names the kind of file in Delete's tooltip", () => {
   const html = (kind) => galleryActionHtml({ missing: false, kind }, undefined, ui(), escapeHtml);
   assert.ok(html("checkpoints").includes("Send this checkpoint and its sidecars"));

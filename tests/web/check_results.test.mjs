@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import {
   archiveResult,
+  archivedProblem,
   checkDoneStatus,
   issueMessage,
   rowIssue,
@@ -35,17 +36,33 @@ test("an info file alone on the drive for an archived release is Info only", () 
   );
 });
 
-test("an archived row is never an Error or No match: it says Archived", () => {
-  for (const fields of [
-    { status: "error", error: "500" },
-    { status: "not_found" },
-    { status: "not_found", fallbackSource: "civarchive" },
-    { status: "ok" },
-  ]) {
+test("an archived file Civitai no longer has says Error or No match, but is never an issue", () => {
+  const cases = [
+    [{ status: "error", error: "404 Not Found." }, { role: "error", label: "Error" }],
+    [{ status: "not_found" }, { role: "nomatch", label: "No match" }],
+    [{ status: "not_found", fallbackSource: "civarchive" }, { role: "archived", label: "Archived" }],
+    [{ status: "ok" }, { role: "archived", label: "Archived" }],
+  ];
+  for (const [fields, label] of cases) {
     const v = row({ archived: true, metadataOnly: true, ...fields });
+    // Issues lists what to fix on the drive; the archive stays out of it.
     assert.equal(rowIssue(v), null, JSON.stringify(fields));
-    assert.deepEqual(rowLabel(v), { role: "archived", label: "Archived" }, JSON.stringify(fields));
+    assert.deepEqual(rowLabel(v), label, JSON.stringify(fields));
   }
+  assert.deepEqual(rowLabel(row({ archived: true, deleted: true, status: "error" })), {
+    role: "deleted",
+    label: "Deleted",
+  });
+});
+
+test("archivedProblem is the lookup problem of an archived file, and only of one", () => {
+  assert.deepEqual(archivedProblem(row({ archived: true, status: "error" })), {
+    role: "error",
+    label: "Error",
+  });
+  assert.equal(archivedProblem(row({ status: "error" })), null);
+  assert.equal(archivedProblem(row({ archived: true, status: "ok" })), null);
+  assert.equal(archivedProblem(row({ archived: true, deleted: true, status: "error" })), null);
 });
 
 test("rows on the drive keep their labels", () => {

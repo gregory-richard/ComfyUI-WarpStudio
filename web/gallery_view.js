@@ -715,8 +715,11 @@ export function renderGalleryView(el, options) {
       hit.act = html;
       hit.el.querySelector("[data-g-act]").innerHTML = html;
     }
-    const text = notes.get(key) || galleryStateText(record, { justDone: justDone.has(key) });
-    const bad = Boolean(notes.get(key)) || state === "error";
+    const confirming = ask === "confirming";
+    // Delete's question is said in words over the picture, in red, until it lapses.
+    const text =
+      notes.get(key) || galleryStateText(record, { justDone: justDone.has(key), confirming });
+    const bad = Boolean(notes.get(key)) || state === "error" || confirming;
     if (text !== hit.text || bad !== hit.bad) {
       hit.text = text;
       hit.bad = bad;
