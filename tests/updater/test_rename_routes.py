@@ -913,6 +913,7 @@ class _RevealRequest:
     def __init__(self, payload, remote="127.0.0.1"):
         self._payload = payload
         self.remote = remote
+        self.host = "127.0.0.1:8188"
 
     async def json(self):
         return self._payload

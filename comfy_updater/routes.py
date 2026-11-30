@@ -110,7 +110,7 @@ from .renamer import (
 )
 from .rename_folders import plan_moves, recheck_folder_flags
 from .rename_store import RenameLog
-from .request_guard import guarded
+from .request_guard import THIS_PC_ERROR, guarded, this_pc_rejection
 from .sidecar import preview_path_for, read_data_file, write_json
 from .updater_service import sidecar_seed_item
 
@@ -125,6 +125,21 @@ _ROUTES_REGISTERED = False
 
 # Refuse requests that did not come from the panel (see request_guard).
 _guarded = guarded
+
+
+def _this_pc_only(handler):
+    """Wrap a route that changes files: only a browser on this PC may use it.
+
+    See request_guard.this_pc_rejection. Refused before the request is read.
+    """
+
+    @functools.wraps(handler)
+    async def wrapper(request):
+        if this_pc_rejection(request):
+            return web.json_response({"error": THIS_PC_ERROR}, status=403)
+        return await handler(request)
+
+    return wrapper
 
 
 def register_routes(
@@ -176,6 +191,9 @@ def register_routes(
         payload = await _read_json(request)
         incoming = _normalize_config_payload(payload)
         stored = config_store.get()
+        # The folders decide where files may be written, moved or deleted: from
+        # another machine they stay as they are, unread, and the rest is saved.
+        elsewhere = _drop_folder_changes(incoming, stored) if this_pc_rejection(request) else []
 
         def refuse() -> list[str]:
             # Refused folders are left out and reported; the rest of the
@@ -187,7 +205,7 @@ def register_routes(
             return warnings
 
         # The checks look at the disk, which may be a slow or sleeping drive.
-        path_warnings = await asyncio.to_thread(refuse)
+        path_warnings = elsewhere + await asyncio.to_thread(refuse)
         updated = config_store.update(incoming)
         public = dict(updated)
         public["apiKey"] = ""
@@ -457,6 +475,35 @@ def _normalize_paths_value(entries) -> list[str]:
     if isinstance(entries, list):
         return [item.strip() for item in entries if isinstance(item, str) and item.strip()]
     return []
+
+
+FOLDER_SETTINGS = {
+    "customPaths": "Custom model folders",
+    "archiveFolder": "The archive folder",
+    "fallbackAiToolkitFolders": "The ai-toolkit folders",
+}
+
+
+def _folder_setting_key(value):
+    """A folder setting as the drive sees it: order, case on Windows and trailing separators don't count."""
+    if isinstance(value, str):
+        return folder_key(value.strip()) if value.strip() else ""
+    if isinstance(value, list):
+        return sorted(folder_key(item.strip()) for item in value if isinstance(item, str) and item.strip())
+    if isinstance(value, dict):
+        keys = {str(name): _folder_setting_key(entries) for name, entries in value.items()}
+        return {name: entries for name, entries in keys.items() if entries}
+    return None
+
+
+def _drop_folder_changes(incoming: dict, stored: dict) -> list[str]:
+    """Remove the folder settings a request changes; for one from another machine. Returns a message each."""
+    warnings = []
+    for name, label in FOLDER_SETTINGS.items():
+        if name in incoming and _folder_setting_key(incoming[name]) != _folder_setting_key(stored.get(name)):
+            del incoming[name]
+            warnings.append(f"{label} can only be changed on the PC running ComfyUI.")
+    return warnings
 
 
 def _drop_refused_custom_paths(incoming: dict, stored_paths=None) -> list[str]:
@@ -1244,6 +1291,7 @@ def _register_rename_routes(
 
     @routes.post("/warp-studio/updater/jobs/rename-apply")
     @_guarded
+    @_this_pc_only
     async def start_rename_apply(request):
         payload = _normalize_apply_payload(await _read_json(request))
         job = job_manager.get(payload["jobId"]) if payload["jobId"] else None
@@ -1284,6 +1332,7 @@ def _register_rename_routes(
 
     @routes.post("/warp-studio/updater/rename/recover")
     @_guarded
+    @_this_pc_only
     async def recover_rename(request):
         payload = await _read_json(request)
         action = payload.get("action")
@@ -1339,6 +1388,7 @@ def _register_rename_routes(
 
     @routes.post("/warp-studio/updater/jobs/download-naming-model")
     @_guarded
+    @_this_pc_only
     async def start_naming_model_download(request):  # noqa: ARG001
         if job_manager.get_active():
             return busy()
@@ -1934,6 +1984,7 @@ def _register_model_action_routes(
 
     @routes.post("/warp-studio/updater/moves")
     @_guarded
+    @_this_pc_only
     async def start_move(request):
         # Archive or Unarchive a version row of an Updates or Issues card: found by the
         # check job's own row, never by the posted path alone.
@@ -1969,6 +2020,7 @@ def _register_model_action_routes(
 
     @routes.post("/warp-studio/updater/downloads")
     @_guarded
+    @_this_pc_only
     async def start_download(request):
         payload = _normalize_download_payload(await _read_json(request))
         problem = download_problem(
@@ -2024,6 +2076,7 @@ def _register_model_action_routes(
 
     @routes.post("/warp-studio/updater/delete-model")
     @_guarded
+    @_this_pc_only
     async def delete_lora(request):
         raw = await _read_json(request)
         payload = _normalize_download_payload(raw)
@@ -2070,6 +2123,7 @@ def _register_model_action_routes(
 
     @routes.post("/warp-studio/updater/delete-file")
     @_guarded
+    @_this_pc_only
     async def delete_listed_file(request):
         # A version row of an Updates or Issues card: found by the check job's own
         # row, never by the posted path alone. An archived row's file goes to the
@@ -2349,7 +2403,7 @@ async def reveal_response(request, get_job, *, launch=_launch_detached, platform
     dry run row's ``key`` (with ``survivor`` for its kept copy). Only for a
     browser on the machine ComfyUI runs on.
     """
-    if not is_loopback(getattr(request, "remote", None)):
+    if this_pc_rejection(request):
         return web.json_response({"error": REVEAL_REMOTE_ERROR}, status=403)
     payload = await _read_json(request)
     job_id = payload.get("jobId")
