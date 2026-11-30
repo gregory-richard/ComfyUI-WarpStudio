@@ -14,6 +14,32 @@ from .sidecar import model_file_path, read_json, sidecar_identifies_model
 
 MODEL_FOLDER_KEYS = ("loras", "embeddings", "checkpoints", "diffusion_models")
 
+# What travels with a model when it is moved or deleted: its info, its pictures and
+# videos (".preview.png", or "x.png" as other tools save them) and plain data files.
+# Anything else that only shares its name (a program, a script, a shortcut) stays
+# where it is, so a move never carries one into another folder.
+COMPANION_SUFFIXES = (
+    INFO_SIDECAR_SUFFIX,
+    ".info",
+    ".sha256",
+    ".json",
+    ".yaml",
+    ".yml",
+    ".txt",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".mp4",
+    ".webm",
+)
+
+
+def is_companion(name: str) -> bool:
+    """Whether a file beside a model, named like it, travels with it (see COMPANION_SUFFIXES)."""
+    return name.lower().endswith(COMPANION_SUFFIXES)
+
 
 def folder_roots(kind: str) -> list[Path]:
     """ComfyUI's folders for a model kind; empty for any other kind, outside ComfyUI or when unreadable."""
@@ -129,7 +155,7 @@ def missing_info(roots: list[Path], name: str) -> Optional[tuple[Path, dict]]:
 
 
 def stem_files(weights: Path) -> list[Path]:
-    """The weights and every file beside them that shares their stem, weights first."""
+    """The weights and their companions beside them (``is_companion``), weights first."""
     weights = Path(weights)
     if not weights.is_file():
         return []
@@ -139,4 +165,4 @@ def stem_files(weights: Path) -> list[Path]:
     others = [p for p in siblings if _norm(p) != mine]
     if any(_weights_extension(p.name) for p in others):
         return [weights]  # Two weights share these sidecars, so they are not this one's alone.
-    return [weights] + sorted(others, key=lambda p: p.name.lower())
+    return [weights] + sorted((p for p in others if is_companion(p.name)), key=lambda p: p.name.lower())

@@ -605,3 +605,13 @@ export function addPiece(live, piece) {
   live.text += piece.text ?? "";
   live.tokens = piece.tokens ?? live.tokens;
 }
+
+/**
+ * The system prompt folder to save as this PC's choice after the folder setting changed,
+ * or null when nothing was chosen: ComfyUI also calls onChange once on load, with no old
+ * value. Other devices may read system prompts only from the folder chosen this way.
+ */
+export function folderChoice(value, previous) {
+  if (previous === undefined || value === previous) return null;
+  return String(value ?? "").trim();
+}

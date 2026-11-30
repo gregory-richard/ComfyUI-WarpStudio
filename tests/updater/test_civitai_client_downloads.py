@@ -25,7 +25,7 @@ class DownloadFileTruncationTests(unittest.TestCase):
             target = Path(tmpdir) / "preview.png"
             client = _client_streaming([b"a" * 6, b"b" * 6])
 
-            self.assertFalse(client.download_file("https://example.com/x", target, max_bytes=8))
+            self.assertFalse(client.download_file("https://image.civitai.com/x", target, max_bytes=8))
             self.assertFalse(target.exists())
             self.assertFalse(target.with_suffix(".png.tmp").exists())
 
@@ -36,7 +36,7 @@ class DownloadFileTruncationTests(unittest.TestCase):
 
             self.assertTrue(
                 client.download_file(
-                    "https://example.com/x", target, max_bytes=8, allow_truncated=True
+                    "https://image.civitai.com/x", target, max_bytes=8, allow_truncated=True
                 )
             )
             self.assertEqual(b"aaaaaabb", target.read_bytes())
@@ -46,7 +46,7 @@ class DownloadFileTruncationTests(unittest.TestCase):
             target = Path(tmpdir) / "preview.png"
             client = _client_streaming([b"a" * 6, b"b" * 6])
 
-            self.assertTrue(client.download_file("https://example.com/x", target, max_bytes=64))
+            self.assertTrue(client.download_file("https://image.civitai.com/x", target, max_bytes=64))
             self.assertEqual(b"a" * 6 + b"b" * 6, target.read_bytes())
 
 
@@ -62,14 +62,14 @@ class PreviewAuthTests(unittest.TestCase):
         ):
             self.assertEqual(sends_key, "Authorization" in client._media_headers(url), url)
 
-    def test_preview_from_another_host_is_fetched_without_the_key(self) -> None:
+    def test_preview_from_another_host_is_not_fetched_at_all(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             client = _client_streaming([b"png"])
             client.default_headers["Authorization"] = "Bearer secret"
 
-            client.download_file("https://example.com/x.png", Path(tmpdir) / "preview.png")
+            self.assertFalse(client.download_file("https://example.com/x.png", Path(tmpdir) / "preview.png"))
 
-            self.assertNotIn("Authorization", client.session.get.call_args.kwargs["headers"])
+            client.session.get.assert_not_called()
 
 
 if __name__ == "__main__":

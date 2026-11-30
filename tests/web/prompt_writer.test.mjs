@@ -797,3 +797,12 @@ test("addPiece adds each streamed piece, and a retract moves the text so far int
   core.addPiece(live, { text: "A red bicycle." });
   assert.deepEqual(live, { thinking: "Plan it.", text: "A red bicycle.", tokens: 2 });
 });
+
+test("folderChoice: only an edit of the folder setting is a choice to save", () => {
+  // ComfyUI calls onChange once on load with no old value: that is no choice.
+  assert.equal(core.folderChoice("C:\prompts", undefined), null);
+  assert.equal(core.folderChoice("C:\prompts", "C:\prompts"), null);
+  assert.equal(core.folderChoice("  D:\new  ", "C:\prompts"), "D:\new");
+  assert.equal(core.folderChoice("", "C:\prompts"), "");
+  assert.equal(core.folderChoice(undefined, "C:\prompts"), "");
+});

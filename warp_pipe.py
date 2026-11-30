@@ -16,11 +16,11 @@ from typing import Any, ClassVar, Optional
 try:
     from .comfy_updater import model_files
     from .comfy_updater.constants import SUPPORTED_MODEL_EXTENSIONS
-    from .comfy_updater.request_guard import guarded
+    from .comfy_updater.request_guard import guarded, this_pc_rejection
 except ImportError:
     from comfy_updater import model_files
     from comfy_updater.constants import SUPPORTED_MODEL_EXTENSIONS
-    from comfy_updater.request_guard import guarded
+    from comfy_updater.request_guard import guarded, this_pc_rejection
 
 logger = logging.getLogger("WarpPipe")
 
@@ -2546,6 +2546,7 @@ def _register_prompt_writer_routes(routes, web, instance) -> None:
         settings_loader=settings_loader,
         image_path=image_path,
         guard=guarded,
+        this_pc_rejection=this_pc_rejection,
     )
     logger.info("WarpPipe Prompt Writer routes registered (/warp-studio/llm)")
 

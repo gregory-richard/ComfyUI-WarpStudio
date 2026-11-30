@@ -99,6 +99,76 @@ def guarded(handler):
     return wrapper
 
 
+THIS_PC_ERROR = "Only on the PC running ComfyUI."
+
+# Set by a reverse proxy: its own connection comes from this PC for clients anywhere.
+# A proxy that sends none of them, and names 127.0.0.1 in Host, can't be told apart.
+_FORWARDING_HEADERS = (
+    "Forwarded",
+    "X-Forwarded-For",
+    "X-Forwarded-Host",
+    "X-Forwarded-Proto",
+    "X-Real-IP",
+    "X-Client-IP",
+    "True-Client-IP",
+    "CF-Connecting-IP",
+    "Via",
+)
+
+
+def this_pc_rejection(request) -> str | None:
+    """Why a request may not delete, move, download or change folders; None only when it comes from this PC.
+
+    With ``--listen`` every device on the network reaches ComfyUI, and so does a web
+    page that re-points its own name at this PC (DNS rebinding). Actions that change
+    files, or the folders they may touch, are kept to a browser on this PC: the
+    request comes from this machine (a loopback address, or the very address it was
+    sent to, as when this PC opens ComfyUI at its network address), names this
+    machine in ``Host`` and was not passed on by a proxy. ``WARP_STUDIO_TRUSTED_HOSTS``
+    does not count here: a tunnel the user trusts still brings requests from elsewhere.
+    """
+    headers = getattr(request, "headers", None) or {}
+    lowered = {str(name).lower() for name in headers}
+    if any(name.lower() in lowered for name in _FORWARDING_HEADERS):
+        return THIS_PC_ERROR
+    remote = _peer_ip(getattr(request, "remote", None))
+    if remote is None:
+        return THIS_PC_ERROR
+    if not remote.is_loopback:
+        transport = getattr(request, "transport", None)
+        sockname = transport.get_extra_info("sockname") if transport is not None else None
+        local = _peer_ip(sockname[0]) if isinstance(sockname, (tuple, list)) and sockname else None
+        if local is None or local != remote:
+            return THIS_PC_ERROR
+    name = _host_name(getattr(request, "host", None))
+    if name and (
+        name == "localhost" or name.endswith(".localhost") or _is_ip_literal(name) or name in _own_host_names()
+    ):
+        return None
+    return THIS_PC_ERROR
+
+
+def _peer_ip(value):
+    """An address as aiohttp reports it (``remote``, ``sockname``), IPv4-mapped ones as IPv4; None if not one."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        address = ipaddress.ip_address(value.strip().split("%", 1)[0])
+    except ValueError:
+        return None
+    mapped = getattr(address, "ipv4_mapped", None)
+    return mapped if mapped is not None else address
+
+
+@functools.lru_cache(maxsize=1)
+def _own_host_names() -> frozenset:
+    """The names this PC answers to on its own: its computer name and that name's ``.local``."""
+    import socket
+
+    name = _host_name(socket.gethostname())
+    return frozenset({name, f"{name}.local"}) if name else frozenset()
+
+
 def listens_only_on_loopback(listen: Optional[str]) -> Optional[bool]:
     """Whether every address in a ``--listen`` value is this computer's own, or None if unknown.
 

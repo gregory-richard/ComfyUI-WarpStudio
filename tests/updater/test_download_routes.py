@@ -992,6 +992,7 @@ class _Request:
         if guarded:
             self.headers["X-Civitai-Updater"] = "1"
         self.host = "127.0.0.1:8188"
+        self.remote = "127.0.0.1"  # a browser on this PC
         self.match_info = match_info or {}
         self._payload = payload if payload is not None else {}
 
@@ -1404,7 +1405,9 @@ class DownloadRouteTests(_Dirs):
         def fake_trash(target: str) -> None:
             os.replace(target, bin_folder / Path(target).name)
 
-        with mock.patch("comfy_updater.routes.send_to_trash", fake_trash):
+        with mock.patch("comfy_updater.routes.send_to_trash", fake_trash), mock.patch(
+            "comfy_updater.routes.resolve_model_roots", return_value={"lora": [self.folder]}
+        ):
             return self.call(
                 "POST", "/warp-studio/updater/delete-file", {"jobId": job_id, "path": path}
             )
