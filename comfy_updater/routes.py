@@ -7,6 +7,7 @@ import functools
 from datetime import datetime, timezone
 import ipaddress
 import os
+from urllib.parse import urlsplit
 from pathlib import Path
 import subprocess
 import sys
@@ -2110,6 +2111,7 @@ def _register_model_action_routes(
                 functools.partial(
                     delete_model,
                     weights,
+                    within=folder_roots(kind),
                     trash=send_to_trash,
                     job_manager=job_manager,
                     data_dir=config_store.data_dir,
@@ -2146,8 +2148,10 @@ def _register_model_action_routes(
             weights = await asyncio.to_thread(_archived_weights, item, archive_folder)
             if isinstance(weights, tuple):
                 return refused(weights)
+            within = [Path(archive_folder)] if archive_folder else []
         else:
             weights = await asyncio.to_thread(_listed_weights, item, wanted)
+            within = [root for roots in (await asyncio.to_thread(effective_roots)).values() for root in roots]
         problem = delete_problem(
             job_manager.get_active(),
             queue=queue,
@@ -2166,6 +2170,7 @@ def _register_model_action_routes(
                 functools.partial(
                     delete_model,
                     weights,
+                    within=within,
                     trash=send_to_trash,
                     job_manager=job_manager,
                     data_dir=config_store.data_dir,
@@ -3032,6 +3037,14 @@ def recovered_path_mapping(pending: Optional[dict], result: dict, action: str) -
     }
 
 
+def _is_naming_model_url(url: str) -> bool:
+    """Whether ``url`` is on Hugging Face over https, as the naming model's own address is."""
+    if not isinstance(url, str) or "\\" in url:
+        return False
+    parts = urlsplit(url)
+    return parts.scheme == "https" and parts.hostname == "huggingface.co" and not (parts.username or parts.password)
+
+
 def download_naming_model(
     folder: Path,
     *,
@@ -3046,6 +3059,8 @@ def download_naming_model(
 
     Returns the file name, or "" when stopped. Never replaces an existing file.
     """
+    if not _is_naming_model_url(url):
+        raise ValueError(f"Refused to download the naming model from {url}")
     folder = Path(folder)
     target = folder / filename
     part = folder / (filename + ".part")

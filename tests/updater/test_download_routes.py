@@ -1405,7 +1405,9 @@ class DownloadRouteTests(_Dirs):
         def fake_trash(target: str) -> None:
             os.replace(target, bin_folder / Path(target).name)
 
-        with mock.patch("comfy_updater.routes.send_to_trash", fake_trash):
+        with mock.patch("comfy_updater.routes.send_to_trash", fake_trash), mock.patch(
+            "comfy_updater.routes.resolve_model_roots", return_value={"lora": [self.folder]}
+        ):
             return self.call(
                 "POST", "/warp-studio/updater/delete-file", {"jobId": job_id, "path": path}
             )

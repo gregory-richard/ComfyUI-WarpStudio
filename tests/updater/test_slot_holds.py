@@ -357,7 +357,10 @@ class DeleteHoldsTheSlotTests(_RouteCase):
         self.addCleanup(patch.stop)
 
     def delete(self, trash):
-        with mock.patch("comfy_updater.routes.send_to_trash", trash):
+        # Delete checks the file lies in the model folders: here, the test's own folder.
+        with mock.patch("comfy_updater.routes.send_to_trash", trash), mock.patch(
+            "comfy_updater.routes.resolve_model_roots", return_value={"lora": [self.root]}
+        ):
             return self.call("POST", "/warp-studio/updater/delete-file", {"jobId": "check-1", "path": str(self.weights)})
 
     def test_no_job_starts_while_a_file_goes_to_the_bin(self) -> None:

@@ -210,7 +210,23 @@ class _KeySafeRedirect(urllib.request.HTTPRedirectHandler):
         return follow
 
 
-_open = urllib.request.build_opener(_KeySafeRedirect).open
+def _web_opener() -> urllib.request.OpenerDirector:
+    """urllib's usual opener without its file:, ftp: and data: handlers: only HTTP(S) is ever opened."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.UnknownHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPSHandler(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        _KeySafeRedirect(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
+_open = _web_opener().open
 
 
 def _scrub(text: str, api_key: Optional[str]) -> str:

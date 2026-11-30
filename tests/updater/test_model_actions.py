@@ -877,7 +877,7 @@ class ModelActionsTests(unittest.TestCase):
         weights = self.glow_files()
 
         result = delete_model(
-            weights, trash=self.trash, job_manager=self.manager, data_dir=self.data
+            weights, within=[weights.parent], trash=self.trash, job_manager=self.manager, data_dir=self.data
         )
 
         self.assertEqual(self.trashed[0], "glow.safetensors")
@@ -896,7 +896,7 @@ class ModelActionsTests(unittest.TestCase):
 
         self.on_trash = refuse
         with self.assertRaises(DownloadError) as caught:
-            delete_model(weights, trash=self.trash, job_manager=self.manager, data_dir=self.data)
+            delete_model(weights, within=[weights.parent], trash=self.trash, job_manager=self.manager, data_dir=self.data)
         self.assertEqual(
             str(caught.exception), "Could not send glow.safetensors to the Recycle Bin: in use"
         )
@@ -906,7 +906,7 @@ class ModelActionsTests(unittest.TestCase):
         # A trash that raises nothing but leaves the weights is the same refusal.
         with self.assertRaises(DownloadError) as caught:
             delete_model(
-                weights, trash=lambda path: None, job_manager=self.manager, data_dir=self.data
+                weights, within=[weights.parent], trash=lambda path: None, job_manager=self.manager, data_dir=self.data
             )
         self.assertIn("it is still there", str(caught.exception))
         self.assertEqual(len(list(weights.parent.iterdir())), 5)
@@ -921,7 +921,7 @@ class ModelActionsTests(unittest.TestCase):
 
         self.on_trash = refuse_info
         result = delete_model(
-            weights, trash=self.trash, job_manager=self.manager, data_dir=self.data
+            weights, within=[weights.parent], trash=self.trash, job_manager=self.manager, data_dir=self.data
         )
 
         self.assertEqual(
@@ -939,7 +939,7 @@ class ModelActionsTests(unittest.TestCase):
         payload["items"].append(glow_item)
         self.saved.write_text(json.dumps(payload), encoding="utf-8")
 
-        delete_model(weights, trash=self.trash, job_manager=self.manager, data_dir=self.data)
+        delete_model(weights, within=[weights.parent], trash=self.trash, job_manager=self.manager, data_dir=self.data)
 
         self.assertEqual([item["modelPath"] for item in held(self.job.items)], [str(self.v1)])
         self.assertEqual([item["modelPath"] for item in held(self.saved_items())], [str(self.v1)])

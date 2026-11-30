@@ -252,3 +252,16 @@ def test_saving_a_key_on_this_pc_still_works(warp_pipe, monkeypatch, tmp_path):
     assert response.status == 200, response.text
     assert "error" not in json.loads(response.text)
     assert (tmp_path / "warp-studio" / "llm_keys.json").exists()
+
+
+# --- what the Prompt Writer may open ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "url", ["file:///C:/Windows/win.ini", "ftp://example.com/x", "data:text/plain,hi"]
+)
+def test_the_prompt_writer_opens_only_web_addresses(url):
+    import urllib.error
+
+    with pytest.raises(urllib.error.URLError, match="unknown url type"):
+        pw._open(url, timeout=1)

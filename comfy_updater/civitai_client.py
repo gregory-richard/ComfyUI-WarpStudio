@@ -228,6 +228,8 @@ class CivitaiClient:
         With ``allow_truncated`` the first ``max_bytes`` are kept when the
         source is larger, instead of treating the size limit as a failure.
         """
+        if not _is_civitai_https_url(url):
+            return False
         tmp_path = target_path.with_suffix(f"{target_path.suffix}.tmp")
         try:
             with self.session.get(
@@ -362,6 +364,11 @@ class CivitaiClient:
             time.sleep(min(remaining, _COOLDOWN_SLICE_SECONDS))
 
     def _get_json(self, url: str, *, raise_on_error: bool = False) -> dict | None:
+        # The API key goes with every call: only ever to Civitai, over https.
+        if not _is_civitai_https_url(url):
+            if raise_on_error:
+                raise CivitaiRequestError(f"Refused to ask {url}: not Civitai over https")
+            return None
         last_error = None
         for attempt in range(self.max_retries + 1):
             # Sitting out a cool-down another request set is not an attempt.
@@ -375,6 +382,7 @@ class CivitaiClient:
                     url,
                     timeout=self.timeout_seconds,
                     headers=self.default_headers,
+                    hooks={"response": _refuse_foreign_redirect},
                 )
             except requests.RequestException as exc:
                 last_error = str(exc)
@@ -438,6 +446,8 @@ class CivitaiClient:
         return None
 
     def _download_bytes(self, url: str, max_bytes: int) -> bytes | None:
+        if not _is_civitai_https_url(url):
+            return None
         try:
             with self.session.get(
                 url,

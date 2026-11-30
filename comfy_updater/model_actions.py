@@ -462,9 +462,13 @@ def _record(
         request.warnings.append(f"Could not update the check results: {_reason(exc)}")
 
 
+OUTSIDE_FOLDERS_ERROR = "That file is not in your model folders."
+
+
 def delete_model(
     weights: Path,
     *,
+    within,
     trash: Callable[[str], None],
     job_manager,
     data_dir: Path,
@@ -477,8 +481,11 @@ def delete_model(
     their info file and preview. A sidecar that can't go is only a warning.
     The file then leaves the check results; with ``archive_folder`` (a file on
     the archive drive, sent to that drive's recycle bin), the saved archive
-    results too.
+    results too. ``weights`` must lie in one of the folders ``within`` (the model
+    folders, or the archive): anything else is refused before a file is touched.
     """
+    if not inside_roots(Path(weights), [Path(folder) for folder in within]):
+        raise DownloadError(OUTSIDE_FOLDERS_ERROR)
     files = stem_files(weights)
     if not files:
         return {"removed": [], "warnings": []}
