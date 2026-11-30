@@ -376,6 +376,7 @@ def test_handle_write_uses_setting_folder_and_reference(server, tmp_path):
         key_file=_key_file(tmp_path, "LOCALKEY"),
         settings={"WarpStudio.PromptWriter.SystemPromptDir": str(tmp_path)},
         image_path=lambda name: str(img) if name == "ref.png" else None,
+        this_pc=True,
     )
     chat = next(r for r in server.requests if r["path"].endswith("/chat/completions"))
     assert chat["headers"]["Authorization"] == "Bearer LOCALKEY"
@@ -416,6 +417,7 @@ def test_handle_write_model_list_failure_keeps_write(server, tmp_path):
         key_file=tmp_path / "none.json",
         settings={"WarpStudio.PromptWriter.SystemPromptDir": str(tmp_path)},
         image_path=lambda name: None,
+        this_pc=True,
     )
     assert out["text"] == "OUT" and out["cost"] is None
     chat = server.requests[-1]
@@ -437,6 +439,7 @@ def test_handle_write_unknown_reference_is_error(server, tmp_path):
         key_file=tmp_path / "none.json",
         settings={"WarpStudio.PromptWriter.SystemPromptDir": str(tmp_path)},
         image_path=lambda name: None,
+        this_pc=True,
     )
     assert "error" in out and "nope.png" in out["error"]
     assert not [r for r in server.requests if r["path"].endswith("/chat/completions")]
@@ -479,6 +482,7 @@ def test_handle_write_sends_every_reference_in_order(server, tmp_path):
             image_path=lambda name: str(paths[name]),
             opener=pw.urllib.request.urlopen,
         ),
+        this_pc=True,
     )
     assert out["text"] == "OUT"
     content = server.requests[-1]["body"]["messages"][1]["content"]
@@ -495,6 +499,7 @@ def test_handle_write_without_references_sends_plain_text(server, tmp_path):
     out = pw.handle_write(
         {**WRITE_BASE, "base_url": server.url, "idea": "i", "references": []},
         **_write_kwargs(tmp_path, opener=pw.urllib.request.urlopen),
+        this_pc=True,
     )
     assert out["text"] == "OUT"
     assert server.requests[-1]["body"]["messages"][1] == {"role": "user", "content": "i"}
@@ -512,6 +517,7 @@ def test_handle_write_refuses_more_than_eight_references(tmp_path):
     out = pw.handle_write(
         {**WRITE_BASE, "idea": "i", "references": [f"{i}.png" for i in range(9)]},
         **_write_kwargs(tmp_path, image_path=image_path),
+        this_pc=True,
     )
     assert "8" in out["error"]
     assert calls == []
@@ -532,6 +538,7 @@ def test_handle_write_allows_eight_references(server, tmp_path):
         **_write_kwargs(
             tmp_path, image_path=lambda name: str(img), opener=pw.urllib.request.urlopen
         ),
+        this_pc=True,
     )
     assert out["text"] == "OUT"
     assert len(server.requests[-1]["body"]["messages"][1]["content"]) == 9
@@ -539,7 +546,9 @@ def test_handle_write_allows_eight_references(server, tmp_path):
 
 @pytest.mark.parametrize("bad", ["a.png", 5, {"name": "a.png"}, [1], [None], ["a.png", {}]])
 def test_handle_write_refuses_malformed_references(tmp_path, bad):
-    out = pw.handle_write({**WRITE_BASE, "idea": "i", "references": bad}, **_write_kwargs(tmp_path))
+    out = pw.handle_write(
+        {**WRITE_BASE, "idea": "i", "references": bad}, **_write_kwargs(tmp_path), this_pc=True
+    )
     assert "error" in out
 
 
@@ -549,6 +558,7 @@ def test_handle_write_one_bad_reference_refuses_the_request(tmp_path):
     out = pw.handle_write(
         {**WRITE_BASE, "idea": "i", "references": ["a.png", "../secret.png"]},
         **_write_kwargs(tmp_path, image_path=lambda name: str(img)),
+        this_pc=True,
     )
     assert "secret.png" in out["error"]
 
@@ -559,6 +569,7 @@ def test_handle_write_empty_idea_improves_previous(server, tmp_path):
     out = pw.handle_write(
         {**WRITE_BASE, "base_url": server.url, "idea": "   ", "previous_result": "OLD"},
         **_write_kwargs(tmp_path, opener=pw.urllib.request.urlopen),
+        this_pc=True,
     )
     assert out["text"] == "OUT"
     msgs = server.requests[-1]["body"]["messages"]
@@ -569,7 +580,9 @@ def test_handle_write_empty_idea_improves_previous(server, tmp_path):
 @pytest.mark.parametrize("previous", [None, "", "  \n "])
 def test_handle_write_empty_idea_without_previous_is_error(tmp_path, previous):
     out = pw.handle_write(
-        {**WRITE_BASE, "idea": "", "previous_result": previous}, **_write_kwargs(tmp_path)
+        {**WRITE_BASE, "idea": "", "previous_result": previous},
+        **_write_kwargs(tmp_path),
+        this_pc=True,
     )
     assert out == {"error": "Type an idea first"}
 
@@ -594,6 +607,7 @@ def test_handle_write_foreign_host_gets_nothing(tmp_path):
         settings={"WarpStudio.PromptWriter.SystemPromptDir": str(tmp_path)},
         image_path=lambda name: None,
         opener=opener,
+        this_pc=True,
     )
     # Not the key, not the idea, not the system prompt: no request at all.
     assert seen == []
@@ -615,6 +629,7 @@ def test_handle_write_nanogpt_without_key_says_how_to_add_one(tmp_path):
         settings={"WarpStudio.PromptWriter.SystemPromptDir": str(tmp_path)},
         image_path=lambda name: None,
         opener=lambda *a, **k: pytest.fail("no request expected"),
+        this_pc=True,
     )
     assert "NANOGPT_API_KEY" in out["error"]
     assert "\u2699" in out["error"]
@@ -622,10 +637,12 @@ def test_handle_write_nanogpt_without_key_says_how_to_add_one(tmp_path):
 
 def test_handle_models(server, tmp_path):
     server.replies.append((200, {"data": [{"id": "m"}]}))
-    out = pw.handle_models(server.url, False, env={}, key_file=_key_file(tmp_path))
+    out = pw.handle_models(server.url, False, env={}, key_file=_key_file(tmp_path), this_pc=True)
     assert out["models"][0]["id"] == "m"
     assert server.requests[0]["headers"]["Authorization"] == "Bearer k"
-    assert "error" in pw.handle_models("http://evil.example/v1", False, env={}, key_file=None)
+    assert "error" in pw.handle_models(
+        "http://evil.example/v1", False, env={}, key_file=None, this_pc=True
+    )
 
 
 def test_handle_system_prompts(tmp_path):
@@ -653,13 +670,13 @@ def test_handle_write_refuses_traversal_and_non_image_reference(tmp_path):
         opener=lambda *a, **k: pytest.fail("no request expected"),
     )
     for ref in ("../secret.txt", "C:/x.png", "/etc/x.png", "secret.txt"):
-        out = pw.handle_write({**base, "references": [ref]}, **kwargs)
+        out = pw.handle_write({**base, "references": [ref]}, **kwargs, this_pc=True)
         assert "error" in out, ref
 
 
 def test_handle_models_needs_no_key(server, tmp_path):
     server.replies.append((200, {"data": [{"id": "m"}]}))
-    out = pw.handle_models(server.url, True, env={}, key_file=tmp_path / "none.json")
+    out = pw.handle_models(server.url, True, env={}, key_file=tmp_path / "none.json", this_pc=True)
     assert out == {
         "models": [
             {
@@ -731,18 +748,24 @@ def test_handle_title(server, tmp_path):
     none = tmp_path / "none.json"
     server.replies.append((200, {"choices": [{"message": {"content": "Beach at dusk"}}]}))
     out = pw.handle_title(
-        {"base_url": server.url, "model": "m", "source": "idea"}, env={}, key_file=none
+        {"base_url": server.url, "model": "m", "source": "idea"},
+        env={},
+        key_file=none,
+        this_pc=True,
     )
     assert out == {"title": "Beach at dusk", "kind": "chat"}
     assert "error" in pw.handle_title(
-        {"base_url": server.url, "model": "", "source": "idea"}, env={}, key_file=none
+        {"base_url": server.url, "model": "", "source": "idea"}, env={}, key_file=none, this_pc=True
     )
     assert "error" in pw.handle_title(
-        {"base_url": server.url, "model": "m", "source": "  "}, env={}, key_file=none
+        {"base_url": server.url, "model": "m", "source": "  "}, env={}, key_file=none, this_pc=True
     )
     server.replies.append((200, {"choices": [{"message": {"content": '""'}}]}))
     assert "error" in pw.handle_title(
-        {"base_url": server.url, "model": "m", "source": "idea"}, env={}, key_file=none
+        {"base_url": server.url, "model": "m", "source": "idea"},
+        env={},
+        key_file=none,
+        this_pc=True,
     )
 
 
@@ -755,6 +778,7 @@ def test_handle_title_names_an_edit_for_its_change(server, tmp_path):
             {"base_url": server.url, "model": "m", "source": "add mist", "kind": kind},
             env={},
             key_file=none,
+            this_pc=True,
         )
         assert out == {"title": "More mist", "kind": kind if kind == "edit" else "chat"}
         assert server.requests[-1]["body"]["messages"][0]["content"] == system
@@ -1056,7 +1080,9 @@ def _lora_write(server, tmp_path, content, loras):
     body = {**WRITE_BASE, "base_url": server.url, "idea": "i"}
     if loras is not None:
         body["loras"] = loras
-    return pw.handle_write(body, **_write_kwargs(tmp_path, opener=pw.urllib.request.urlopen))
+    return pw.handle_write(
+        body, **_write_kwargs(tmp_path, opener=pw.urllib.request.urlopen), this_pc=True
+    )
 
 
 def test_handle_write_without_loras_behaves_as_before(server, tmp_path):
@@ -1149,7 +1175,7 @@ def test_a_redirect_to_another_host_loses_the_key(server, tmp_path):
         target = other.url.replace("127.0.0.1", "localhost")
         server.replies.append((302, "", {"Location": f"{target}/models"}))
         other.replies.append((200, {"data": [{"id": "m"}]}))
-        out = pw.handle_models(server.url, True, env={}, key_file=_key_file(tmp_path))
+        out = pw.handle_models(server.url, True, env={}, key_file=_key_file(tmp_path), this_pc=True)
         assert out["models"][0]["id"] == "m"
         assert server.requests[0]["headers"]["Authorization"] == "Bearer k"
         assert "Authorization" not in other.requests[0]["headers"]
@@ -1160,14 +1186,14 @@ def test_a_redirect_to_another_host_loses_the_key(server, tmp_path):
 def test_a_redirect_on_the_same_host_keeps_the_key(server, tmp_path):
     server.replies.append((302, "", {"Location": f"{server.url}/elsewhere"}))
     server.replies.append((200, {"data": []}))
-    pw.handle_models(server.url, True, env={}, key_file=_key_file(tmp_path))
+    pw.handle_models(server.url, True, env={}, key_file=_key_file(tmp_path), this_pc=True)
     assert server.requests[1]["path"] == "/api/v1/elsewhere"
     assert server.requests[1]["headers"]["Authorization"] == "Bearer k"
 
 
 def test_a_redirect_must_meet_the_rules_of_a_base_url(server, tmp_path):
     server.replies.append((302, "", {"Location": "http://example.invalid/steal"}))
-    out = pw.handle_models(server.url, True, env={}, key_file=_key_file(tmp_path))
+    out = pw.handle_models(server.url, True, env={}, key_file=_key_file(tmp_path), this_pc=True)
     assert "Plain http" in out["error"]
 
 
@@ -1190,12 +1216,15 @@ def test_a_provider_without_a_saved_key_gets_nothing(tmp_path):
     key_file = tmp_path / "keys.json"
     base = "https://api.example.com/v1"
 
-    models = pw.handle_models(base, True, env={}, key_file=key_file, opener=_never_called)
+    models = pw.handle_models(
+        base, True, env={}, key_file=key_file, opener=_never_called, this_pc=True
+    )
     title = pw.handle_title(
         {"base_url": base, "model": "m", "source": "an idea"},
         env={},
         key_file=key_file,
         opener=_never_called,
+        this_pc=True,
     )
 
     assert "api.example.com has no saved key" in models["error"]
@@ -1206,10 +1235,10 @@ def test_providers_the_user_chose_pass(tmp_path):
     key_file = tmp_path / "keys.json"
     key_file.write_text(json.dumps({"api.example.com": "k"}), encoding="utf-8")
 
-    pw.check_provider("https://api.example.com/v1", key_file)
-    pw.check_provider("https://nano-gpt.com/api/v1", None)
-    pw.check_provider("http://localhost:1234/v1", None)
-    pw.check_provider("http://127.0.0.1:1234/v1", None)
+    pw.check_provider("https://api.example.com/v1", key_file, this_pc=True)
+    pw.check_provider("https://nano-gpt.com/api/v1", None, this_pc=True)
+    pw.check_provider("http://localhost:1234/v1", None, this_pc=True)
+    pw.check_provider("http://127.0.0.1:1234/v1", None, this_pc=True)
 
 
 @pytest.mark.parametrize(
@@ -1224,7 +1253,7 @@ def test_providers_the_user_chose_pass(tmp_path):
 )
 def test_an_address_parsers_could_read_two_ways_is_refused(url):
     with pytest.raises(pw.PromptWriterError):
-        pw.check_provider(url, None)
+        pw.check_provider(url, None, this_pc=True)
 
 
 def test_every_request_goes_through_the_redirect_rules():
@@ -1283,7 +1312,9 @@ def test_a_python_39_socket_timeout_says_the_provider_did_not_answer(monkeypatch
 
 @pytest.mark.parametrize("body", [["x"], "x", 3, None])
 def test_handle_title_refuses_a_body_that_is_not_an_object(body):
-    assert pw.handle_title(body, env={}, key_file=None) == {"error": "Invalid request"}
+    assert pw.handle_title(body, env={}, key_file=None, this_pc=True) == {
+        "error": "Invalid request"
+    }
 
 
 # --- questions --------------------------------------------------------------
@@ -1349,7 +1380,9 @@ def test_handle_write_sends_the_questions_and_answers(server, tmp_path):
         "idea": "i",
         "turns": [{"question": " Q ", "answer": " A "}],
     }
-    out = pw.handle_write(body, **_write_kwargs(tmp_path, opener=pw.urllib.request.urlopen))
+    out = pw.handle_write(
+        body, **_write_kwargs(tmp_path, opener=pw.urllib.request.urlopen), this_pc=True
+    )
     assert out["text"] == "OUT"
     assert _chat_body(server)["messages"][-2:] == [
         {"role": "assistant", "content": f"{pw.QUESTION_MARKER}\nQ"},
@@ -1369,7 +1402,7 @@ def test_handle_write_sends_the_questions_and_answers(server, tmp_path):
 )
 def test_handle_write_refuses_bad_questions_and_answers(tmp_path, turns):
     body = {**WRITE_BASE, "idea": "i", "turns": turns}
-    assert "error" in pw.handle_write(body, **_write_kwargs(tmp_path))
+    assert "error" in pw.handle_write(body, **_write_kwargs(tmp_path), this_pc=True)
 
 
 def test_lora_instructions_say_how_to_ask_before_the_marker_rule():
@@ -1583,6 +1616,7 @@ def test_handle_write_passes_the_pieces_on_and_returns_the_reasoning(server, tmp
         {**WRITE_BASE, "base_url": server.url, "idea": "i"},
         **_write_kwargs(tmp_path, opener=pw.urllib.request.urlopen),
         on_delta=lambda *piece: pieces.append(piece),
+        this_pc=True,
     )
     assert out["text"] == "OUT"
     assert out["reasoning"] == "why"
@@ -1629,6 +1663,7 @@ def _logged_write(server, tmp_path, reply, *, key="LOCALKEY", stopped=None, extr
         image_path=lambda name: str(img),
         stopped=stopped,
         log_path=log,
+        this_pc=True,
     )
     return out, log
 
@@ -1719,7 +1754,9 @@ def test_an_unexpected_failure_still_logs_its_result(server, tmp_path, monkeypat
 
 def test_a_request_that_never_left_is_not_logged(tmp_path):
     log = tmp_path / "log.jsonl"
-    out = pw.handle_write({**WRITE_BASE, "model": ""}, **_write_kwargs(tmp_path), log_path=log)
+    out = pw.handle_write(
+        {**WRITE_BASE, "model": ""}, **_write_kwargs(tmp_path), log_path=log, this_pc=True
+    )
     assert "error" in out
     assert not log.exists()
 
@@ -1742,7 +1779,8 @@ def test_a_log_that_cannot_be_written_never_breaks_a_write(server, tmp_path, cap
     out = pw.handle_write(
         {**WRITE_BASE, "base_url": server.url, "idea": "i"},
         **_write_kwargs(tmp_path, opener=pw.urllib.request.urlopen),
-        log_path=tmp_path,  # a folder: it cannot be opened as a file
+        log_path=tmp_path,
+        this_pc=True,  # a folder: it cannot be opened as a file
     )
     assert out["text"] == "OUT"
     assert "request log" in caplog.text
@@ -1779,7 +1817,10 @@ def test_handle_write_passes_a_known_thinking_level_on(server, tmp_path, raw, se
     log = tmp_path / "log.jsonl"
     body = {**WRITE_BASE, "base_url": server.url, "idea": "i", "reasoning_effort": raw}
     out = pw.handle_write(
-        body, **_write_kwargs(tmp_path, opener=pw.urllib.request.urlopen), log_path=log
+        body,
+        **_write_kwargs(tmp_path, opener=pw.urllib.request.urlopen),
+        log_path=log,
+        this_pc=True,
     )
     assert out["text"] == "OUT"
     assert _chat_body(server).get("reasoning_effort") == sent

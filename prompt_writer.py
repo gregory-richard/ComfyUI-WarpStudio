@@ -37,6 +37,14 @@ SETTING_DIR = "WarpStudio.PromptWriter.SystemPromptDir"
 KEY_FILE_NAME = "warp-studio/llm_keys.json"
 # What was asked and what came back, one JSON line each, kept on this machine.
 LOG_FILE_NAME = "warp-studio/llm_log.jsonl"
+# The system prompt folder this PC used last: the one another device may read.
+FOLDER_FILE_NAME = "warp-studio/llm_prompt_folder.json"
+ELSEWHERE_ERROR = "Only on the PC running ComfyUI."
+FOLDER_ELSEWHERE_ERROR = (
+    "Open the Prompt Writer once on the PC running ComfyUI to use this system prompt folder."
+)
+# Set in a request's settings when its folder may not be read (see prompt_settings).
+_FOLDER_REFUSED = "_warpStudioFolderRefused"
 LOG_MAX_BYTES = 20 * 1024 * 1024
 NANOGPT_ENV = "NANOGPT_API_KEY"
 NANOGPT_HOSTS = frozenset({"nano-gpt.com", "api.nano-gpt.com"})
@@ -159,21 +167,29 @@ def _is_local(host: str) -> bool:
     )
 
 
-def check_provider(base_url: str, key_file: Optional[Path]) -> None:
+def check_provider(base_url: str, key_file: Optional[Path], *, this_pc: bool = False) -> None:
     """Refuse a provider the user never chose: only NanoGPT, this computer, or a saved key's host.
 
     The address comes from ComfyUI's settings, which other code can change; a key can
-    only be saved through the Prompt Writer's own guarded route. So a prompt, its
-    chat and its pictures never go to a host the user did not save a key for.
+    only be saved through the Prompt Writer's own guarded route, on this PC. So a
+    prompt, its chat and its pictures never go to a host the user did not save a key
+    for. This PC's own address needs no key only when asked for on this PC
+    (``this_pc``): from another device it would reach services that only this PC may.
     """
     check_url(base_url)
     if "?" in base_url or "#" in base_url:
         raise PromptWriterError("base_url must not contain ? or #")
     host = _host(base_url)
-    if host in NANOGPT_HOSTS or host in LOCAL_HOSTS:
+    if host in NANOGPT_HOSTS or (host in LOCAL_HOSTS and this_pc):
         return
     if key_for(base_url, {}, key_file) is not None:
         return
+    if host in LOCAL_HOSTS:
+        raise PromptWriterError(
+            f"{host} is the PC running ComfyUI. From another device, save a key for it under ⚙ "
+            "in the Prompt Writer on the PC running ComfyUI first (any text, for a provider "
+            "that needs none)."
+        )
     raise PromptWriterError(
         f"{host} has no saved key. If it is the provider you set, save its key under ⚙ "
         "in the Prompt Writer (any text, for a provider that needs none). Prompts go only "
@@ -350,7 +366,13 @@ def list_models(
 def _folder(folder: Optional[str]) -> Path:
     if not folder or not str(folder).strip():
         raise PromptWriterError(f"Set the system prompt folder in Settings ({SETTING_DIR})")
-    path = Path(str(folder).strip())
+    text = str(folder).strip()
+    # Checked before the disk: on Windows, merely looking at \\host\share logs in there.
+    if text.startswith(("\\\\", "//")):
+        raise PromptWriterError("The system prompt folder must be on this PC, not a network share.")
+    path = Path(text)
+    if not path.is_absolute():
+        raise PromptWriterError("Use a full folder path for the system prompt folder.")
     if not path.is_dir():
         raise PromptWriterError(f"System prompt folder not found: {path}")
     return path
@@ -360,6 +382,64 @@ def _prompt_version(name: str) -> tuple:
     """The numbers of the last vN.N.N in a file name, empty when it has none."""
     found = re.findall(r"v(\d+(?:\.\d+)*)", name, flags=re.IGNORECASE)
     return tuple(int(part) for part in found[-1].split(".")) if found else ()
+
+
+def prompt_settings(settings, *, this_pc: bool, folder_file: Optional[Path]) -> dict:
+    """``settings`` with the system prompt folder this request may read.
+
+    The folder comes from ComfyUI's settings, which any client can change. A browser
+    on this PC uses it as set, and it becomes the one remembered in ``folder_file``.
+    A request from another device may read only that remembered folder: else the
+    settings it gets say why (``_settings_folder``), and nothing is looked at.
+    """
+    settings = dict(settings or {})
+    folder = str(settings.get(SETTING_DIR) or "").strip()
+    if not folder or folder_file is None:
+        return settings
+    remembered = _remembered_folder(folder_file)
+    if this_pc:
+        if not _same_folder(folder, remembered):
+            _remember_folder(folder_file, folder)
+        return settings
+    if not _same_folder(folder, remembered):
+        settings[SETTING_DIR] = None
+        settings[_FOLDER_REFUSED] = FOLDER_ELSEWHERE_ERROR
+    return settings
+
+
+def _settings_folder(settings) -> Optional[str]:
+    """The system prompt folder of ``prompt_settings``' result; raises when it may not be read."""
+    settings = settings or {}
+    refused = settings.get(_FOLDER_REFUSED)
+    if refused:
+        raise PromptWriterError(refused)
+    return settings.get(SETTING_DIR)
+
+
+def _same_folder(one: Optional[str], other: Optional[str]) -> bool:
+    if not one or not other:
+        return False
+    return os.path.normcase(os.path.normpath(one)) == os.path.normcase(os.path.normpath(other))
+
+
+def _remembered_folder(folder_file: Path) -> Optional[str]:
+    try:
+        data = json.loads(Path(folder_file).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    folder = data.get("folder") if isinstance(data, dict) else None
+    return folder if isinstance(folder, str) and folder.strip() else None
+
+
+def _remember_folder(folder_file: Path, folder: str) -> None:
+    folder_file = Path(folder_file)
+    try:
+        folder_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = folder_file.with_name(folder_file.name + ".tmp")
+        tmp.write_text(json.dumps({"folder": folder}), encoding="utf-8")
+        os.replace(tmp, folder_file)
+    except OSError:
+        logger.warning("Prompt Writer: could not remember the system prompt folder", exc_info=True)
 
 
 def system_prompt_names(folder: Optional[str]) -> list:
@@ -943,8 +1023,8 @@ def _turns(raw) -> list:
 # --- request handling (no aiohttp) -----------------------------------------
 
 
-def _key_or_error(base_url: str, env, key_file) -> Optional[str]:
-    check_provider(base_url, key_file)
+def _key_or_error(base_url: str, env, key_file, this_pc: bool = False) -> Optional[str]:
+    check_provider(base_url, key_file, this_pc=this_pc)
     key = key_for(base_url, env, key_file)
     if key is None and _host(base_url) in NANOGPT_HOSTS:
         raise PromptWriterError(
@@ -954,17 +1034,19 @@ def _key_or_error(base_url: str, env, key_file) -> Optional[str]:
     return key
 
 
-def handle_models(base_url: str, refresh: bool, *, env, key_file, opener=_open) -> dict:
+def handle_models(
+    base_url: str, refresh: bool, *, env, key_file, this_pc: bool = False, opener=_open
+) -> dict:
     base_url = (base_url or DEFAULT_BASE_URL).strip()
     try:
-        check_provider(base_url, key_file)
+        check_provider(base_url, key_file, this_pc=this_pc)
         key = key_for(base_url, env, key_file)  # NanoGPT's and a local list work without a key
         return {"models": list_models(base_url, api_key=key, refresh=refresh, opener=opener)}
     except PromptWriterError as exc:
         return {"error": str(exc)}
 
 
-def handle_title(body: dict, *, env, key_file, opener=_open) -> dict:
+def handle_title(body: dict, *, env, key_file, this_pc: bool = False, opener=_open) -> dict:
     try:
         if not isinstance(body, dict):
             raise PromptWriterError("Invalid request")
@@ -978,7 +1060,7 @@ def handle_title(body: dict, *, env, key_file, opener=_open) -> dict:
         # "edit": the title of a version that changes another, named for the change.
         kind = "edit" if body.get("kind") == "edit" else "chat"
         system = EDIT_TITLE_SYSTEM if kind == "edit" else TITLE_SYSTEM
-        key = _key_or_error(base_url, env, key_file)
+        key = _key_or_error(base_url, env, key_file, this_pc)
         title = make_title(base_url, model_id, source, api_key=key, opener=opener, system=system)
         if not title:
             raise PromptWriterError("The model returned no title")
@@ -991,14 +1073,14 @@ def handle_title(body: dict, *, env, key_file, opener=_open) -> dict:
 def handle_system_prompt(name: str, settings: dict) -> dict:
     """The text of one system prompt, for reading it in the pop-up."""
     try:
-        return {"name": name, "text": read_system_prompt((settings or {}).get(SETTING_DIR), name)}
+        return {"name": name, "text": read_system_prompt(_settings_folder(settings), name)}
     except PromptWriterError as exc:
         return {"error": str(exc)}
 
 
 def handle_system_prompts(settings: dict) -> dict:
     try:
-        return {"names": system_prompt_names((settings or {}).get(SETTING_DIR))}
+        return {"names": system_prompt_names(_settings_folder(settings))}
     except PromptWriterError as exc:
         return {"error": str(exc)}
 
@@ -1069,6 +1151,7 @@ def handle_write(
     key_file: Optional[Path],
     settings: dict,
     image_path: Callable[[str], Optional[str]],
+    this_pc: bool = False,
     opener=_open,
     on_delta=None,
     stopped=None,
@@ -1098,7 +1181,7 @@ def handle_write(
         effort = raw_effort.strip().lower() if isinstance(raw_effort, str) else ""
         effort = effort if effort in REASONING_LEVELS else None
         system = read_system_prompt(
-            (settings or {}).get(SETTING_DIR), str(body.get("system_prompt") or "")
+            _settings_folder(settings), str(body.get("system_prompt") or "")
         )
         # The user's own system prompt as it was read for this write. The browser keeps
         # it with the version, so what a version was written with can be read later.
@@ -1110,7 +1193,7 @@ def handle_write(
         system = f"{system.rstrip()}\n\n{extra}"
         names = _reference_names(body.get("references"))
         images = [_image_data_url(name, image_path) for name in names]
-        key = _key_or_error(base_url, env, key_file)
+        key = _key_or_error(base_url, env, key_file, this_pc)
         try:
             models = list_models(base_url, api_key=key, opener=opener)
             model = next((m for m in models if m["id"] == model_id), None)
@@ -1371,13 +1454,26 @@ def key_status(base_url: str, *, env, key_file) -> dict:
 
 
 def register(
-    routes, web, *, user_dir: str, settings_loader, image_path, guard, chats_path=None
+    routes,
+    web,
+    *,
+    user_dir: str,
+    settings_loader,
+    image_path,
+    guard,
+    chats_path=None,
+    this_pc_rejection=None,
 ) -> None:
     """Attach the /warp-studio/llm routes. Blocking work runs in a thread.
 
     ``guard`` wraps every handler. It refuses requests that did not come from the
     ComfyUI page (see comfy_updater/request_guard.py), so no other web page the
     user has open can save a key or have a prompt or picture sent anywhere.
+
+    ``this_pc_rejection(request)`` says why a request is not from the PC running
+    ComfyUI, or None (request_guard.this_pc_rejection). Only this PC may save a key,
+    use this PC's own address without one, or choose the system prompt folder.
+    Without it, every request counts as from another device.
 
     ``chats_path(request)`` is the chat file of the request's user; by default
     the one ComfyUI's /userdata route reads, so the page can still read it there.
@@ -1386,7 +1482,22 @@ def register(
 
     key_file = Path(user_dir) / KEY_FILE_NAME
     log_path = Path(user_dir) / LOG_FILE_NAME
+    folder_file = Path(user_dir) / FOLDER_FILE_NAME
     chats_file = chats_path or _comfy_chats_file
+
+    def elsewhere(request) -> Optional[str]:
+        """Why ``request`` is not from this PC, or None."""
+        return this_pc_rejection(request) if this_pc_rejection is not None else ELSEWHERE_ERROR
+
+    def here(request) -> bool:
+        return elsewhere(request) is None
+
+    async def request_settings(request) -> dict:
+        this_pc = here(request)
+        settings = await asyncio.to_thread(settings_loader, request)
+        return await asyncio.to_thread(
+            prompt_settings, settings, this_pc=this_pc, folder_file=folder_file
+        )
 
     @routes.post("/warp-studio/llm/chats")
     @guard
@@ -1414,7 +1525,12 @@ def register(
         base_url = request.query.get("base_url", "") or DEFAULT_BASE_URL
         refresh = request.query.get("refresh") == "1"
         out = await asyncio.to_thread(
-            handle_models, base_url, refresh, env=os.environ, key_file=key_file
+            handle_models,
+            base_url,
+            refresh,
+            env=os.environ,
+            key_file=key_file,
+            this_pc=here(request),
         )
         return web.json_response(out)
 
@@ -1428,6 +1544,10 @@ def register(
     @routes.post("/warp-studio/llm/key")
     @guard
     async def _save_key(request):
+        # Which hosts may get prompts and pictures, and with what key: this PC decides.
+        refused = elsewhere(request)
+        if refused:
+            return web.json_response({"error": refused}, status=403)
         try:
             body = await request.json()
             base_url = str(body.get("base_url") or DEFAULT_BASE_URL)
@@ -1443,7 +1563,7 @@ def register(
     @routes.get("/warp-studio/llm/system_prompt")
     @guard
     async def _system_prompt(request):
-        settings = await asyncio.to_thread(settings_loader, request)
+        settings = await request_settings(request)
         name = request.query.get("name", "")
         out = await asyncio.to_thread(handle_system_prompt, name, settings)
         return web.json_response(out)
@@ -1451,8 +1571,8 @@ def register(
     @routes.get("/warp-studio/llm/system_prompts")
     @guard
     async def _system_prompts(request):
-        settings = await asyncio.to_thread(settings_loader, request)
-        return web.json_response(handle_system_prompts(settings))
+        settings = await request_settings(request)
+        return web.json_response(await asyncio.to_thread(handle_system_prompts, settings))
 
     @routes.post("/warp-studio/llm/title")
     @guard
@@ -1461,7 +1581,9 @@ def register(
             body = await request.json()
         except Exception:
             return web.json_response({"error": "Invalid request body"})
-        out = await asyncio.to_thread(handle_title, body, env=os.environ, key_file=key_file)
+        out = await asyncio.to_thread(
+            handle_title, body, env=os.environ, key_file=key_file, this_pc=here(request)
+        )
         return web.json_response(out)
 
     @routes.post("/warp-studio/llm/write")
@@ -1471,7 +1593,8 @@ def register(
             body = await request.json()
         except Exception:
             return web.json_response({"error": "Invalid request body"})
-        settings = await asyncio.to_thread(settings_loader, request)
+        this_pc = here(request)
+        settings = await request_settings(request)
         # One JSON object per line: {"type": "delta", thinking, text, tokens} while the
         # model answers, then {"type": "done", ...} with what handle_write returns.
         loop = asyncio.get_running_loop()
@@ -1496,6 +1619,7 @@ def register(
                 key_file=key_file,
                 settings=settings,
                 image_path=image_path,
+                this_pc=this_pc,
                 on_delta=piece,
                 stopped=stop.is_set,
                 log_path=log_path,
