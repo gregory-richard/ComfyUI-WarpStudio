@@ -109,7 +109,18 @@ class ThisPcRejectionTests(unittest.TestCase):
 
     def test_a_request_passed_on_by_a_proxy_is_refused(self) -> None:
         # A reverse proxy on this PC connects from 127.0.0.1 for clients anywhere.
-        for header in ("X-Forwarded-For", "Forwarded", "X-Real-IP", "x-forwarded-for"):
+        for header in (
+            "X-Forwarded-For",
+            "Forwarded",
+            "X-Real-IP",
+            "x-forwarded-for",
+            "Via",
+            "X-Forwarded-Host",
+            "X-Forwarded-Proto",
+            "CF-Connecting-IP",
+            "True-Client-IP",
+            "X-Client-IP",
+        ):
             with self.subTest(header=header):
                 peer = _Peer("127.0.0.1", "192.168.1.20:8188")
                 peer.headers = {header: "192.168.1.66"}
@@ -207,7 +218,7 @@ class GatedRouteTests(unittest.TestCase):
         for path in CHANGING_ROUTES + REVEAL_ROUTES:
             with self.subTest(path=path):
                 status, body, request = self.call("POST", path, {"jobId": "x", "path": "C:/x"}, **HERE)
-                self.assertNotEqual(THIS_PC_ERROR, body.get("error"), (status, body))
+                self.assertNotEqual(403, status, body)
 
     def test_reading_routes_still_answer_another_machine(self) -> None:
         status, body, _ = self.call("GET", "/warp-studio/updater/downloads", **LAN)
@@ -245,6 +256,17 @@ class GatedRouteTests(unittest.TestCase):
         status, body, _ = self.call("POST", "/warp-studio/updater/config", payload, **LAN)
         self.assertEqual((200, []), (status, body["pathWarnings"]))
         self.assertEqual(str(self.root), self.store.get()["archiveFolder"])
+
+    def test_settings_from_another_machine_never_look_at_a_folder(self) -> None:
+        folder = self.root / "Lora"
+        folder.mkdir()
+        self.store.update({"customPaths": {"lora": [str(folder)]}})
+        respelled = {"customPaths": {"lora": [str(folder) + "\\."]}}
+        with mock.patch("comfy_updater.routes.custom_path_problem") as problem:
+            status, body, _ = self.call("POST", "/warp-studio/updater/config", respelled, **LAN)
+        self.assertEqual(200, status, body)
+        problem.assert_not_called()
+        self.assertEqual([str(folder)], self.store.get()["customPaths"]["lora"])
 
     def test_settings_from_this_pc_may_change_the_folders(self) -> None:
         folder = self.root / "Lora"

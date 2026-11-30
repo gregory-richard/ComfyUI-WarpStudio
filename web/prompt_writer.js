@@ -38,6 +38,7 @@ import {
   resolveTarget,
   splitLines,
   targetLoraTags,
+  folderChoice,
 } from "./prompt_writer_core.js";
 import {
   CHATS_FILE,
@@ -4330,6 +4331,12 @@ app.registerExtension({
       category: ["Warp Studio", "Prompt Writer", "System prompt folder"],
       tooltip:
         "Folder of system prompts for 🌀 Prompt Writer. Only .txt files directly in this folder are listed.",
+      // Chosen on the PC running ComfyUI, it is also the folder other devices may read.
+      onChange: (value, previous) => {
+        const folder = folderChoice(value, previous);
+        if (folder === null) return;
+        postJson("/warp-studio/llm/prompt_folder", { folder }).catch(() => {});
+      },
     },
     {
       id: SETTING_BASE_URL,

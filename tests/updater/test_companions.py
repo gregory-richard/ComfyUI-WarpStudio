@@ -20,9 +20,15 @@ COMPANIONS = (
     "x.yaml",
     "x.yml",
     "x.txt",
+    "x.png",
+    "x.jpg",
+    "x.webp",
+    "x.preview.mp4",
+    "x.webm",
+    "x.sha256",
 )
 # Anything else that only shares the name: a program, a script, a shortcut, an unknown file.
-STRANGERS = ("x.cmd", "x.bat", "x.exe", "x.lnk", "x.ps1", "x.vbs", "x.js", "x.url", "x.scr", "x.zip", "x.png")
+STRANGERS = ("x.cmd", "x.bat", "x.exe", "x.lnk", "x.ps1", "x.vbs", "x.js", "x.url", "x.scr", "x.zip", "x.html", "x.hta")
 
 
 class CompanionTests(unittest.TestCase):

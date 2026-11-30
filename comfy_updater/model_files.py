@@ -14,20 +14,25 @@ from .sidecar import model_file_path, read_json, sidecar_identifies_model
 
 MODEL_FOLDER_KEYS = ("loras", "embeddings", "checkpoints", "diffusion_models")
 
-# What travels with a model when it is moved or deleted: its info, its previews and
-# plain data files. Anything else that only shares its name (a program, a script, a
-# shortcut) stays where it is, so a move never carries one into another folder.
+# What travels with a model when it is moved or deleted: its info, its pictures and
+# videos (".preview.png", or "x.png" as other tools save them) and plain data files.
+# Anything else that only shares its name (a program, a script, a shortcut) stays
+# where it is, so a move never carries one into another folder.
 COMPANION_SUFFIXES = (
     INFO_SIDECAR_SUFFIX,
-    ".preview.png",
-    ".preview.jpg",
-    ".preview.jpeg",
-    ".preview.webp",
-    ".preview.gif",
+    ".info",
+    ".sha256",
     ".json",
     ".yaml",
     ".yml",
     ".txt",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".mp4",
+    ".webm",
 )
 
 

@@ -102,7 +102,18 @@ def guarded(handler):
 THIS_PC_ERROR = "Only on the PC running ComfyUI."
 
 # Set by a reverse proxy: its own connection comes from this PC for clients anywhere.
-_FORWARDING_HEADERS = ("Forwarded", "X-Forwarded-For", "X-Real-IP")
+# A proxy that sends none of them, and names 127.0.0.1 in Host, can't be told apart.
+_FORWARDING_HEADERS = (
+    "Forwarded",
+    "X-Forwarded-For",
+    "X-Forwarded-Host",
+    "X-Forwarded-Proto",
+    "X-Real-IP",
+    "X-Client-IP",
+    "True-Client-IP",
+    "CF-Connecting-IP",
+    "Via",
+)
 
 
 def this_pc_rejection(request) -> str | None:

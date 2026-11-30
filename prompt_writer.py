@@ -37,11 +37,11 @@ SETTING_DIR = "WarpStudio.PromptWriter.SystemPromptDir"
 KEY_FILE_NAME = "warp-studio/llm_keys.json"
 # What was asked and what came back, one JSON line each, kept on this machine.
 LOG_FILE_NAME = "warp-studio/llm_log.jsonl"
-# The system prompt folder this PC used last: the one another device may read.
+# The system prompt folder chosen on this PC: the one another device may read.
 FOLDER_FILE_NAME = "warp-studio/llm_prompt_folder.json"
 ELSEWHERE_ERROR = "Only on the PC running ComfyUI."
 FOLDER_ELSEWHERE_ERROR = (
-    "Open the Prompt Writer once on the PC running ComfyUI to use this system prompt folder."
+    "Choose the system prompt folder in Settings on the PC running ComfyUI to use it from here."
 )
 # Set in a request's settings when its folder may not be read (see prompt_settings).
 _FOLDER_REFUSED = "_warpStudioFolderRefused"
@@ -383,8 +383,9 @@ def _folder(folder: Optional[str]) -> Path:
     if not folder or not str(folder).strip():
         raise PromptWriterError(f"Set the system prompt folder in Settings ({SETTING_DIR})")
     text = str(folder).strip()
-    # Checked before the disk: on Windows, merely looking at \\host\share logs in there.
-    if text.startswith(("\\\\", "//")):
+    # Checked before the disk: on Windows, merely looking at \\host\share logs in there,
+    # and either slash, in any mix (//host, /\host), names one.
+    if text.replace("/", "\\").startswith("\\\\"):
         raise PromptWriterError("The system prompt folder must be on this PC, not a network share.")
     path = Path(text)
     if not path.is_absolute():
@@ -404,23 +405,39 @@ def prompt_settings(settings, *, this_pc: bool, folder_file: Optional[Path]) -> 
     """``settings`` with the system prompt folder this request may read.
 
     The folder comes from ComfyUI's settings, which any client can change. A browser
-    on this PC uses it as set, and it becomes the one remembered in ``folder_file``.
-    A request from another device may read only that remembered folder: else the
-    settings it gets say why (``_settings_folder``), and nothing is looked at.
+    on this PC uses it as set. A request from another device may read only the folder
+    chosen on this PC (``save_prompt_folder``, kept in ``folder_file``): else the
+    settings it gets say why (``_settings_folder``), and nothing is looked at. Until
+    one was chosen, this PC's first use counts as the choice.
     """
     settings = dict(settings or {})
+    settings.pop(_FOLDER_REFUSED, None)  # only ever set here, never read from the file
     folder = str(settings.get(SETTING_DIR) or "").strip()
     if not folder or folder_file is None:
         return settings
     remembered = _remembered_folder(folder_file)
     if this_pc:
-        if not _same_folder(folder, remembered):
+        if remembered is None:
             _remember_folder(folder_file, folder)
         return settings
     if not _same_folder(folder, remembered):
         settings[SETTING_DIR] = None
         settings[_FOLDER_REFUSED] = FOLDER_ELSEWHERE_ERROR
     return settings
+
+
+def save_prompt_folder(folder_file: Path, folder: str) -> dict:
+    """Make ``folder`` the system prompt folder other devices may read; for this PC's own choice.
+
+    It must be a folder on this PC (``_folder``); an empty one forgets the choice.
+    """
+    folder = str(folder or "").strip()
+    if not folder:
+        Path(folder_file).unlink(missing_ok=True)
+        return {"folder": ""}
+    _folder(folder)
+    _remember_folder(folder_file, folder)
+    return {"folder": folder}
 
 
 def _settings_folder(settings) -> Optional[str]:
@@ -1574,6 +1591,24 @@ def register(
             out = await asyncio.to_thread(save_key, key_file, base_url, key)
         except (PromptWriterError, OSError) as exc:
             return web.json_response({"error": _scrub(str(exc), key)})
+        return web.json_response(out)
+
+    @routes.post("/warp-studio/llm/prompt_folder")
+    @guard
+    async def _prompt_folder(request):
+        # Which folder other devices may read system prompts from: this PC decides.
+        refused = elsewhere(request)
+        if refused:
+            return web.json_response({"error": refused}, status=403)
+        try:
+            body = await request.json()
+            folder = str(body.get("folder") or "")
+        except Exception:
+            return web.json_response({"error": "Invalid request body"})
+        try:
+            out = await asyncio.to_thread(save_prompt_folder, folder_file, folder)
+        except (PromptWriterError, OSError) as exc:
+            return web.json_response({"error": str(exc)})
         return web.json_response(out)
 
     @routes.get("/warp-studio/llm/system_prompt")

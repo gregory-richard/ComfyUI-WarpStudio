@@ -498,11 +498,16 @@ def _folder_setting_key(value):
 
 
 def _drop_folder_changes(incoming: dict, stored: dict) -> list[str]:
-    """Remove the folder settings a request changes; for one from another machine. Returns a message each."""
+    """Remove every folder setting from a request from another machine; a message for each it would change.
+
+    The stored folders stay exactly as they are, even when the request spells them
+    another way, and nothing of the request's is looked at on the disk.
+    """
     warnings = []
     for name, label in FOLDER_SETTINGS.items():
-        if name in incoming and _folder_setting_key(incoming[name]) != _folder_setting_key(stored.get(name)):
-            del incoming[name]
+        if name not in incoming:
+            continue
+        if _folder_setting_key(incoming.pop(name)) != _folder_setting_key(stored.get(name)):
             warnings.append(f"{label} can only be changed on the PC running ComfyUI.")
     return warnings
 
