@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from comfy_updater import path_identity
 from comfy_updater import download_target
 from comfy_updater.download_target import (
     Target,
@@ -188,6 +189,7 @@ class DownloadTargetTests(unittest.TestCase):
 
     # --- stem_taken and inside_roots -----------------------------------------
 
+    @mock.patch.object(path_identity, "CASE_SENSITIVE", False)  # Windows and macOS volumes
     def test_stem_taken_by_weights_info_or_preview_in_any_case(self) -> None:
         folder = self.tmp / "taken"
         touch(folder / "GLOW.CIVITAI.INFO")
@@ -249,6 +251,7 @@ class DownloadTargetTests(unittest.TestCase):
         target = self.choose(named=("maker - glow - v2 (ill)", "ill"))
         self.assertEqual(target, Target(self.ill, "glowV2", ".safetensors", False))
 
+    @mock.patch.object(path_identity, "CASE_SENSITIVE", False)  # Windows and macOS volumes
     def test_civitais_name_taken_too_is_refused(self) -> None:
         touch(self.ill / "maker - glow - v2 (ill).safetensors")
         touch(self.ill / "glowv2.preview.png")

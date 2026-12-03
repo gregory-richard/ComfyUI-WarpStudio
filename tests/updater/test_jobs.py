@@ -4,8 +4,11 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
+from comfy_updater import path_identity
+from comfy_updater.path_identity import path_key
 from comfy_updater.archived_updates import ArchivedUpdateStore
 from comfy_updater.jobs import NAMING_PHASE, JobManager, JobRecord, card_version_order
 from comfy_updater.updater_service import _normalize_remote_versions
@@ -299,6 +302,7 @@ class JobManagerTests(unittest.TestCase):
 
         release.set()
 
+    @mock.patch.object(path_identity, "CASE_SENSITIVE", False)  # Windows and macOS volumes
     def test_seeded_items_are_replaced_when_fresh_results_arrive(self) -> None:
         import threading
         import time as time_module
@@ -377,6 +381,7 @@ class JobManagerTests(unittest.TestCase):
         fresh = [item for item in job.items if not item.get("_seeded")]
         self.assertEqual([fresh_a], fresh)
 
+    @mock.patch.object(path_identity, "CASE_SENSITIVE", False)  # Windows and macOS volumes
     def test_sync_seeds_with_disk_hides_releases_downloaded_since_last_check(self) -> None:
         # The last check saw only the Krea file and offered the H3 release; the
         # H3 file was downloaded afterwards, and an old file was deleted.
@@ -416,7 +421,7 @@ class JobManagerTests(unittest.TestCase):
         self.job.status = "running"
         self.job.items = [krea_seed, gone_seed, fresh, other_type_seed]
         self.job.seededPaths = {
-            seed["modelPath"].lower() for seed in (krea_seed, gone_seed, other_type_seed)
+            path_key(seed["modelPath"]) for seed in (krea_seed, gone_seed, other_type_seed)
         }
 
         before = self.manager.get_items("job-1", mode="updates")

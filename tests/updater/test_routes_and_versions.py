@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from comfy_updater.path_identity import path_key
 from comfy_updater.config_store import ConfigStore
 from comfy_updater.constants import CACHE_SCHEMA_VERSION
 from comfy_updater.routes import (
@@ -156,7 +157,7 @@ class RouteAndVersionHelperTests(unittest.TestCase):
                 entry("unidentified.safetensors", {"id": "", "modelId": "", "name": "x"}),
             ]
 
-            seeds = _seed_items_for_new_files(files, {str(root / "KNOWN.safetensors").lower()})
+            seeds = _seed_items_for_new_files(files, {path_key(str(root / "known.safetensors"))})
 
             self.assertEqual(
                 [str(root / "new.safetensors"), str(root / "sidecar-only.civitai.info")],

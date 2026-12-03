@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from comfy_updater import path_identity
 from comfy_updater import model_moves
 from comfy_updater import routes as routes_module
 from comfy_updater.archive import ARCHIVE_RESULTS_FILENAME, save_archive_results
@@ -453,6 +454,7 @@ class MoveTests(_MoveCase):
         self.assertEqual(NAME_TAKEN_ERROR.format(name="x.civitai.info"), str(caught.exception))
         self.assert_untouched(before, weights)
 
+    @mock.patch.object(path_identity, "CASE_SENSITIVE", False)  # Windows and macOS volumes
     def test_a_taken_name_is_found_whatever_its_case(self) -> None:
         weights = self.lay(self.dk)
         self.hold([self.d_item()], [])

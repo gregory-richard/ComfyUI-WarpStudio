@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from comfy_updater.path_identity import path_key
 from comfy_updater.archived_updates import ArchivedUpdateStore
 from comfy_updater.base_models import UNKNOWN_FAMILY, base_family
 from comfy_updater.jobs import JobManager, JobRecord
@@ -406,7 +407,7 @@ class GroupingTests(unittest.TestCase):
         gone = self._on_d("m2", "2", "2026-01-01T00:00:00Z")
         gone["_seeded"] = True
         self.job.items = [archived, gone]
-        self.job.seededPaths = {archived["modelPath"].lower(), gone["modelPath"].lower()}
+        self.job.seededPaths = {path_key(archived["modelPath"]), path_key(gone["modelPath"])}
 
         self.manager.sync_seeds_with_disk("job-1", ["lora"], set(), [])
 

@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from comfy_updater.path_identity import path_key
 from comfy_updater import routes as routes_module
 from comfy_updater.archive import ARCHIVE_RESULTS_FILENAME, folder_key, save_archive_results
 from comfy_updater.archived_updates import ArchivedUpdateStore
@@ -445,7 +446,7 @@ class CheckWithArchiveTests(_ArchiveRoutesCase):
             ]
         )
         store.archive("302", ["402"])  # hidden with Hide
-        self.service.current_paths = {str(item["modelPath"]).lower() for item in d_items}
+        self.service.current_paths = {path_key(str(item["modelPath"])) for item in d_items}
 
         _status, body = self.call("GET", LAST_CHECK_ROUTE)
         self.assertEqual(1, body["data"]["archive"]["withUpdates"])
@@ -760,7 +761,7 @@ class LastCheckAndStatsTests(_ArchiveRoutesCase):
     def test_a_deleted_row_is_not_a_change_on_the_drive(self) -> None:
         gone = self.d_item(modelPath=self.d_path + ".old", filePath=self.d_path + ".old", deleted=True)
         self.write_last_check([self.d_item(), gone])
-        self.service.current_paths = {self.d_path.lower()}
+        self.service.current_paths = {path_key(self.d_path)}
 
         status, body = self.call("GET", LAST_CHECK_ROUTE)
 
@@ -771,7 +772,7 @@ class LastCheckAndStatsTests(_ArchiveRoutesCase):
     def test_last_check_shows_archived_rows_and_the_archive_summary(self) -> None:
         self.write_last_check([self.d_item()])
         saved = self.save_archive([self.z_item()])
-        self.service.current_paths = {self.d_path.lower()}
+        self.service.current_paths = {path_key(self.d_path)}
 
         status, body = self.call("GET", LAST_CHECK_ROUTE)
 
@@ -804,7 +805,7 @@ class LastCheckAndStatsTests(_ArchiveRoutesCase):
         self.write_last_check([self.d_item()])
         self.save_archive([self.z_item()])
         self.config_store.update({"archiveFolder": ""})
-        self.service.current_paths = {self.d_path.lower()}
+        self.service.current_paths = {path_key(self.d_path)}
 
         status, body = self.call("GET", LAST_CHECK_ROUTE)
 
