@@ -2,16 +2,51 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.2.0] - 2026-12-03
 
 ### Security
 
-- **Warp Studio's routes refuse a request sent to the wrong host name** while ComfyUI listens only on this computer (the default, without `--listen`). Only `localhost`, an IP address, or a name listed in the environment variable `WARP_STUDIO_TRUSTED_HOSTS` (comma-separated) is answered. This stops a web page from pointing its own name at your computer (DNS rebinding). If you open a loopback-only ComfyUI through a tunnel or reverse proxy under a host name, set that variable to the name and restart ComfyUI. With `--listen`, nothing changes
+- **Delete, Archive, Unarchive, Download, downloading the naming model, and applying or recovering a rename work only in a browser on the PC running ComfyUI.** With `--listen`, every device on your network could use them before. From another device, or through a reverse proxy or tunnel, they answer "Only on the PC running ComfyUI." Settings saved from another device are saved without their folder changes. `WARP_STUDIO_TRUSTED_HOSTS` does not lift this
+- **Warp Studio's routes refuse a request sent to the wrong host name** while ComfyUI listens only on this computer (the default, without `--listen`). Only `localhost`, an IP address, or a name listed in the environment variable `WARP_STUDIO_TRUSTED_HOSTS` (comma-separated) is answered. This stops a web page from pointing its own name at your computer (DNS rebinding). If you open a loopback-only ComfyUI through a tunnel or reverse proxy under a host name, set that variable to the name and restart ComfyUI. With `--listen`, this check does not apply
+- **Archive, Unarchive and Delete take only a model's own files**: the weights, its info and data files, and its pictures and videos. Another file that shares the model's name, such as `x.cmd` beside `x.safetensors`, stays where it is
+- **The Prompt Writer keeps its keys and its prompt folder to this PC**: saving a provider key works only on the PC running ComfyUI, and a model server at this PC's own address is used without a saved key only from there. The system prompt folder may not be a network share. Another device may read only the folder chosen in Settings on this PC, whatever ComfyUI's setting says
+- **Each action checks its own input where it acts**: Delete refuses a file outside the model folders, the Civitai client fetches only from Civitai over HTTPS (redirects included), the naming model is downloaded only from Hugging Face over HTTPS, and the Prompt Writer opens only `http:` and `https:` addresses
 - **A rename the panel would refuse is refused by the server too**: a new name with a path separator, `..`, an empty name, a reserved name, or a row flagged as blocking is not applied, whoever sends it
 - **Preview images from fallback sources are limited**: an image with too many pixels is dropped, and only PNG, JPEG, WEBP and GIF are decoded
 
+### Added
+
+- **Gallery cards look like Civitai's**: the picture fills the card, with a pill for the type and base (**LoRA | Krea 2 +2** when the model also covers other bases), the creator with their avatar, the title and version, then downloads, comments, Buzz tipped and likes. The number you sort by is brighter. Check for Updates fills these in from what it already asks Civitai, so run one check after updating
+- **An Add button on every Gallery card** (**+**, under the pill) puts the model into the prompt. For a LoRA, pressing it again parks the LoRA and once more turns it back on, and the button shows which, with a check mark or a pause sign. An embedding or a model that is in already can't be added twice. Pressing the picture no longer changes anything, and the ✓/○ mark is gone
+- **Choose which Prompt + LoRAs node the Gallery adds to**: with several in the workflow, the Gallery's head shows **Adds to** and the node, and lists the nodes by their group's name, bookmarked groups first. With none chosen, the first one is the target, so a click always lands in the node the button names
+- **Only** and the base, for example **Only Krea 2**, beside it lists only the LoRAs made for the model wired into that node. It is on until you turn it off, and that is remembered
+- **Group by Category** and a **Categories** filter in the Gallery, from Civitai's own category tag (Character, Style, Concept, Clothing, Poses …). Models a check hasn't seen go under **No category**. A LoRA is never filed under Civitai's "base model" category: its next category tag is used
+- **A removed model says whether its creator is still on Civitai**: "Removed from Civitai. X still has models there.", "… X has no models there any more." or "… There's no account named X there any more." One question per creator per check, and only when the model's info file names the creator
+- **New releases are named before you download them**: Check for Updates ends with a naming phase, where the naming model names each new release, one call per model, and the button reads "Naming 3 of 25". A release keeps the creator and title of your own file of that model, so the AI picks only the version, and a code for a base that has none yet. The row shows the name the file will get, and Download uses it. Names are kept per release, so a later check names only what came out since; releases you are not interested in are not named. **Stop** ends only the naming: the check's results and the names made so far stay. The first check after updating names every new release, which can take several minutes
+- **Download lists a release's files when it has several**: each file's precision, size and the part of its name that differs. The one most like your own file of that model comes first, marked "like" with your version. A file Civitai hasn't hashed, or that its scan flagged, is greyed with the reason, and the server refuses a flagged file. For a checkpoint or UNet release with several files, the picked file's precision goes into the name ("v1.0 int8"). A release with one file still downloads in one click
+- **Archive and Unarchive** move a version between this drive and the archive folder, into the same folder on the other side. The weights are copied and checked against the SHA-256 in their info file, the sidecars are copied beside them, and only then do the originals go to the Recycle Bin. Nothing is overwritten or renamed, and a failed or stopped move leaves the original as it was. When the Recycle Bin refuses the original (ComfyUI has it loaded), both copies stay and the row says so. Moves run in the download queue, with the same ring
+- **Delete on the archive drive**: an archived row's Delete sends the file and its sidecars to that drive's recycle bin. A network drive without one deletes it for good
+
 ### Changed
 
+- **Updates and Issues are Gallery-style cards**: a large 3:4 picture with the type and base, a ↗ menu, the creator and their avatar, the title and Civitai's numbers, then one row per version, new, saved, archived and deleted. The creator and title are your own, from your newest file of the model named `creator - title - …`, else Civitai's, and the **Name** sort follows them. A row shows its file's `version (base)`. No text wraps: a long one ends in "…" and shows whole in its tooltip
+- **A card's ↗ opens a menu** for the version the card shows: **Open in Explorer** for its file (greyed, with the reason, when that release isn't downloaded) and **Open on civitai.red** for that version's page
+- **Every version has its own picture and line**: each row has a thumbnail, and hovering, tapping or tabbing to a row switches the picture, the base and the line over it to that version: "New · date · not downloaded", "Saved · date · file name", "Archived · date · on Z:", or in Issues the row's problem. A card with more than one new release says "2 new"
+- **Hide is now Not interested**, beside Download, and a hidden release comes back with **Show again** under **Show hidden**. A row's buttons sit in two fixed places: Download and Not interested for a new release, Delete and Archive for a file on this drive, Delete and Unarchive for one in the archive
+- **Replace is gone from the cards**: download the new version, try it, then delete the old one
+- **Nothing jumps any more when a job starts or ends**: the job's progress floats in a pill at the bottom of the panel, with a ring, the percentage, the time left, Pause and Stop. When the job ends it shows the result for a few seconds and goes. An error stays in the pill, in amber, until you dismiss it or start the next job
+- **Check for Updates shows its own progress**: while a check runs the button reads "Checking 491 of 746" and fills from the left, and the **⋯** beside it becomes **Stop**. When it ends, the button shows the result for a few seconds. The pill shows a check only on tabs without the button. The cards not re-checked yet are dimmed until they are, instead of a small Provisional tag
+- **Check for Updates on fresh results asks first** whether to check every file again (**Check again** or **Keep these**), instead of quietly showing the saved results
+- **The tabs, Filter, Sort, search and ⋯ are icons**: each tab shows its icon and its count, with its name in the tooltip. A dot on Filter or search says it is narrowing the list
+- **A card's versions** sit in a small pill like the type pill, and open a list in the panel's own menu style. The list names each file by its version, else its own title, instead of Civitai's shared title, and a long name shows whole
+- **A download shows in its own button**: a clock while it waits, a ring that spins while it starts, fills as it downloads and spins again while the file is checked, then a check mark. The bar along the row is gone
+- **A deleted file keeps its row, marked Deleted**, until the next check, even after a restart. Its release is offered as new again
+- **Download, Not interested, Delete, Archive, Unarchive, Stop and Cancel are icon buttons**, each with a tooltip, and so are Delete, Download, Cancel and Stop in the Gallery. A failed download or move shows why in place of the version name, with **Retry**, instead of opening a line under the row
+- **Delete asks in words**: after the first click, "Click again to delete" shows in red, in the row's status line on the Updates cards and over the picture on the Gallery cards, until it lapses
+- **An archived file Civitai no longer has says Error or No match**, with "archived" after the date and the lookup's message in the tooltip. It still stays out of the Issues tab
+- **An archive drive that isn't connected greys out what needs it**: archived rows say "Z: offline", and their Delete and Unarchive, and Archive on this drive's rows, stay in place but greyed, with "Z: isn't connected". The panel asks the drive again every 10 seconds while it is open, and at once when you press a greyed button
+- **Files Hugging Face, ai-toolkit or civarchive identified are no longer Issues**: they keep the **Found** label, now with a neutral dot. A 404 is still an issue
+- The sidebar label is **Studio**, on one line, with a new icon: rings drawing into a tunnel
 - **A Warp bundle travels in the node's output**: it no longer expires after an hour or gets evicted when many warps exist, and its models are freed when ComfyUI drops the output. A downstream Warp copies the bundle before adding its own inputs, so an upstream output is never changed
 - **`<lora:name>` loads at weight 1.0**, as in A1111. The tag is removed from the prompt text like any other, and the editor colours, counts and nudges it like any other tag
 - **A LoRA that fails to load stops the run** with an error naming the LoRA, instead of a warning in the log and a picture made without it
@@ -23,6 +58,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- **Check with archive keeps the last results when a folder of the archive can't be read**, for example when the network drive drops out during the listing, instead of saving a listing with whole folders missing
+- **A download on a base model with no code yet is named like the rest**: it takes the AI's code, says so in its row, and keeps that code for the base's next downloads. When your library keeps one folder per base, it goes into a new folder named after the code. Before, it kept Civitai's file name beside the version you had
 - **Undo after an interrupted rename restores chained, swapped and three-way renames.** An interrupted Delete can be finished, and Undo no longer says a file is in the Recycle Bin when it was never moved there
 - **Moving a file to the Recycle Bin is checked**: if the file is still there afterwards, the step is reported as failed instead of done
 - **Saved-image metadata**: an upscaler is no longer credited as the checkpoint, LoRAs from a switched-off second list are left out, and in a JPEG the generation info is written to the Exif block where A1111-style readers look
@@ -35,39 +72,6 @@ All notable changes to this project will be documented in this file.
 - **A creator's avatar that fails to load falls back to their initial** on the Updates cards
 - **The Prompt Writer leaves a picture out of a request** when the chosen model is known not to see images, and says so
 - **On a ComfyUI that does not say which prompt a preview belongs to, Warp Send shows the preview of the run that is executing**, not the newest one in the queue
-
-## [1.2.0] - 2026-11-24
-
-### Added
-
-- **Gallery cards look like Civitai's**: the picture fills the card, with a pill for the type and base (**LoRA | Krea 2 +2** when the model also covers other bases), the creator with their avatar, the title and version, then downloads, comments, Buzz tipped and likes. The number you sort by is brighter. Check for Updates fills these in from what it already asks Civitai, so run one check after updating
-- **Group by Category** and a **Categories** filter in the Gallery, from Civitai's own category tag (Character, Style, Concept, Clothing, Poses …). Models a check hasn't seen go under **No category**
-- **A removed model says whether its creator is still on Civitai**: "Removed from Civitai. X still has models there.", "… X has no models there any more." or "… There's no account named X there any more." One question per creator per check, and only when the model's info file names the creator
-- **New releases are named before you download them**: Check for Updates ends with a naming phase, where the naming model names each new release, one call per model, and the button reads "Naming 3 of 25". A release keeps the creator and title of your own file of that model, so the AI picks only the version, and a code for a base that has none yet. The row shows the name the file will get, and Download uses it. Names are kept per release, so a later check names only what came out since; releases you are not interested in are not named. **Stop** ends only the naming: the check's results and the names made so far stay. The first check after updating names every new release, which can take several minutes
-- **Archive and Unarchive** move a version between this drive and the archive folder, into the same folder on the other side. The weights are copied and checked against the SHA-256 in their info file, the sidecars are copied beside them, and only then do the originals go to the Recycle Bin. Nothing is overwritten or renamed, and a failed or stopped move leaves the original as it was. When the Recycle Bin refuses the original (ComfyUI has it loaded), both copies stay and the row says so. Moves run in the download queue, with the same ring
-- **Delete on the archive drive**: an archived row's Delete sends the file and its sidecars to that drive's recycle bin. A network drive without one deletes it for good
-
-### Changed
-
-- **Updates and Issues are Gallery-style cards**: a large picture with the type and base, ↗, the creator and their avatar, the title and Civitai's numbers, then one row per version, new, saved, archived and deleted. The creator and title are your own, from your newest file of the model named `creator - title - …`, else Civitai's, and the **Name** sort follows them. A row shows its file's `version (base)`. No text wraps: a long one ends in "…" and shows whole in its tooltip
-- **Every version has its own picture and line**: each row has a thumbnail, and hovering, tapping or tabbing to a row switches the picture, the base and the line over it to that version: "New · date · not downloaded", "Saved · date · file name", "Archived · date · on Z:", or in Issues the row's problem. A card with more than one new release says "2 new"
-- **Hide is now Not interested**, beside Download, and a hidden release comes back with **Show again** under **Show hidden**. A row's buttons sit in two fixed places: Download and Not interested for a new release, Delete and Archive for a file on this drive, Delete and Unarchive for one in the archive
-- **Replace is gone from the cards**: download the new version, try it, then delete the old one
-- **Nothing jumps any more when a job starts or ends**: the job's progress floats in a pill at the bottom of the panel, with a ring, the percentage, the time left, Pause and Stop. When the job ends it shows the result for a few seconds and goes. An error stays in the pill, in amber, until you dismiss it or start the next job
-- **Check for Updates shows its own progress**: while a check runs the button reads "Checking 491 of 746" and fills from the left, and the **⋯** beside it becomes **Stop**. When it ends, the button shows the result for a few seconds. The pill shows a check only on tabs without the button. The cards not re-checked yet are dimmed until they are, instead of a small Provisional tag
-- **Check for Updates on fresh results asks first** whether to check every file again (**Check again** or **Keep these**), instead of quietly showing the saved results
-- **The tabs, Filter, Sort, search and ⋯ are icons**: each tab shows its icon and its count, with its name in the tooltip. A dot on Filter or search says it is narrowing the list
-- **A card's versions** sit in a small pill like the type pill, and open a list in the panel's own menu style
-- **A download shows in its own button**: a clock while it waits, a ring that spins while it starts, fills as it downloads and spins again while the file is checked, then a check mark. The bar along the row is gone
-- **A deleted file keeps its row, marked Deleted**, until the next check, even after a restart. Its release is offered as new again
-- **Download, Not interested, Delete, Archive, Unarchive, Stop and Cancel are icon buttons**, each with a tooltip. A failed download or move shows why in place of the version name, with **Retry**, instead of opening a line under the row
-- **Files Hugging Face, ai-toolkit or civarchive identified are no longer Issues**: they keep the **Found** label, now with a neutral dot. A 404 is still an issue
-- The sidebar label is **Studio**, on one line, with a new icon: rings drawing into a tunnel
-
-### Fixed
-
-- **Check with archive keeps the last results when a folder of the archive can't be read**, for example when the network drive drops out during the listing, instead of saving a listing with whole folders missing
-- **A download on a base model with no code yet is named like the rest**: it takes the AI's code, says so in its row, and keeps that code for the base's next downloads. When your library keeps one folder per base, it goes into a new folder named after the code. Before, it kept Civitai's file name beside the version you had
 
 ## [1.1.0] - 2026-11-23
 

@@ -76,8 +76,8 @@ each version's **Generation info** shows its request, the prompt it edited, the
 model and settings, the system prompt, the cost and the thinking.
 
 - Works with NanoGPT out of the box, or any OpenAI-compatible server (LM Studio, Ollama, llama.cpp).
-- The API key stays on the ComfyUI server (`user/warp-studio/llm_keys.json` or `NANOGPT_API_KEY`). It never reaches the browser, a workflow or an image.
-- Bring your own system prompts: a folder of `.txt` files, set under Settings → Warp Studio.
+- The API key stays on the ComfyUI server (`user/warp-studio/llm_keys.json` or `NANOGPT_API_KEY`). It never reaches the browser, a workflow or an image. A key can be saved only in a browser on the PC running ComfyUI.
+- Bring your own system prompts: a folder of `.txt` files on this PC, set under Settings → Warp Studio. It can't be a network share. A browser on another device reads only the folder chosen in Settings on this PC.
 - It knows your LoRAs for the connected model and can suggest some. Nothing lands in your list until you press **+**.
 - Chats are saved in the ComfyUI user folder and keep writing after you close the pop-up.
 
@@ -150,7 +150,8 @@ title and version from the file name when it follows `creator - title - version
 
 The toolbar has 🔍, **Filter** and **Sort**. 🔍 opens the search, which matches
 name, creator, version and Civitai's model name, and stays lit while it holds
-text. **Filter** narrows by base model. **Sort** groups by base or not at all
+text. **Filter** narrows by base model and by Civitai's category (Character, Style,
+Concept …). **Sort** groups by base, by category or not at all
 and orders by name, by what is newest on disk, or by Civitai's numbers: **Most
 downloaded**, **Most liked** or **Most comments**. Those come from the last
 Check for Updates, and each card then shows its number. Models Civitai has no
@@ -160,29 +161,38 @@ model wired into the target node is marked **for this workflow** and comes
 first; it follows you when you switch workflows.
 
 A card is one Civitai model on one base. When you have several versions of it,
-a **n versions ▾** chip lists them, and the one you pick is the one the card
-acts for.
+a **n versions ▾** chip lists them, each by its version name, and the one you
+pick is the one the card acts for.
 
-A click acts on the Prompt + LoRAs node you selected, or else the last one you
-used. A line shows only when there is nothing to act on: **Select a Prompt +
-LoRAs node**, or **No Prompt + LoRAs node in this workflow**.
+The **+** button under the pill on each card puts the model in; pressing the
+picture does nothing. The button acts on the Prompt + LoRAs node you selected,
+or else the last one you used. With several Prompt + LoRAs nodes in the
+workflow, the head of the Gallery shows **Adds to** and a node's name: press it
+to pick the node, listed by the name of its group, bookmarked groups first. With
+none picked, the first one is the target, so the button always acts on the node
+named there. Beside it, **Only Krea 2** (or whatever base the node's model is)
+lists only the LoRAs made for that model; it is on until you turn it off, and
+that is remembered. A line shows only when there is nothing to act on:
+**No Prompt + LoRAs node in this workflow**.
 
-- **LoRAs:** the first click adds `<lora:name:1.00>` as a new line at the end of
-  the node's LoRA list. A ✓ on the card says it is on. The next click parks it
-  as `// <lora:…>`, with a hollow mark. The next switches it on again. A click
-  never deletes a line, and the marks follow the list when you edit it by hand.
-  The second-pass list gets the LoRA only when it is switched on and was the last
-  list you typed in.
-- **Models:** a click sets the model of the selected Load Checkpoint or Load
-  Diffusion Model node. The card of the model it loads has a ✓.
-- **Embeddings:** a click adds `embedding:name` to the node's prompt, once.
+- **LoRAs:** the first press adds `<lora:name:1.00>` as a new line at the end of
+  the node's LoRA list, and the button shows a check mark. The next press parks
+  it as `// <lora:…>`, and the button shows a pause sign. The next switches it
+  on again. A press never deletes a line, and the buttons follow the list when
+  you edit it by hand. The second-pass list gets the LoRA only when it is
+  switched on and was the last list you typed in.
+- **Models:** the button sets the model of the selected Load Checkpoint or Load
+  Diffusion Model node. The button of the model it loads shows a check mark and
+  can't be pressed.
+- **Embeddings:** the button adds `embedding:name` to the node's prompt, once.
 
 **Include downloadable** in **Filter**, offered only when some LoRAs have an info
 file here but no weights, shows them as dimmed cards. **Download** on one fetches
 the version its info file describes and puts it next to that file, under the same
-name. On the other cards, **Delete**
-turns into **Delete?** for four seconds; click again and the weights and their
-info and preview go to the Recycle Bin. On a drive without a Recycle Bin, or for a file
+name. **Download**, **Cancel**, **Stop** and **Delete** are icon buttons. On the other cards, the
+first click on **Delete** shows **Click again to delete** in red over the picture
+for four seconds; click again and the weights and their info and preview go to
+the Recycle Bin. On a drive without a Recycle Bin, or for a file
 too big for it, Windows deletes the file for good. Without `send2trash`, Delete is not offered.
 
 **Browse LoRAs** on a Prompt + LoRAs node opens the panel on the Gallery with
@@ -206,8 +216,8 @@ Three more views sit above the list:
 - **Issues**: files Civitai had no release for (a merge, a conversion, a file never uploaded) or could not be asked about (removed, needs an API key). The card says why.
 - **Rename**: see below.
 
-Updates and Issues show cards like the Gallery's: a large picture with the type
-and base, ↗ to Civitai, the creator, the title and Civitai's numbers. The creator
+Updates and Issues show cards like the Gallery's: a large 3:4 picture with the type
+and base, a ↗ menu, the creator, the title and Civitai's numbers. The creator
 and title are yours, taken from your newest file named `creator - title - …`;
 without one, they are Civitai's. Under the picture is one row per version, each
 with its own small picture: the new releases, the files on this drive and in the
@@ -217,6 +227,14 @@ downloaded**, **Saved · date · file name**, **Archived · date · on Z:**, or 
 Issues what is wrong with it. A card with more than one new release says **2
 new** on its picture. No text wraps: a long one ends in "…", and its tooltip has
 all of it.
+
+The ↗ on the picture opens a menu for the version the card shows: **Open in
+Explorer** for its file (greyed, with the reason, for a release you haven't
+downloaded) and **Open on civitai.red** for that version's page.
+
+An archived file that Civitai no longer has says **Error** (or **No match**)
+with "archived" after the date, and its tooltip gives the message. It still
+stays out of **Issues**.
 
 A row for a file you have shows the version part of its name, such as
 `v3 (krea2)`. A new release shows the name its file will get, such as
@@ -245,11 +263,28 @@ model's folder, or beside the version you have. When that name is taken there,
 the file keeps Civitai's name. A release that has no name yet is named by the AI
 as it downloads; with no naming model set, it keeps Civitai's file name.
 
-**Delete** asks once: click again within four seconds and the weights and their
-info and preview go to the Recycle Bin. On a drive without a Recycle Bin, or for
+A release with several files opens a list on **Download**: each file's
+precision, size and the part of its name that differs. The one most like your
+own file of that model comes first, marked **like** and your version. A file
+Civitai hasn't hashed, or that its scan flagged, is greyed with the reason. For
+a checkpoint or UNet release with several files, the picked file's precision is
+added to the name (`v1.0 int8`). A release with one file downloads in one
+click.
+
+**Delete** asks once: its first click says **Click again to delete** in red in
+the row's status line, and a second click within four seconds sends the weights and their
+info and preview to the Recycle Bin. On a drive without a Recycle Bin, or for
 a file too big for it, Windows deletes the file for good. A file in the archive
 goes to that drive's recycle bin; a network drive without one deletes it for
 good.
+
+**Delete**, **Archive**, **Unarchive** and **Download** work only in a browser on
+the PC running ComfyUI. From another device on your network, or through a proxy
+or tunnel, they answer "Only on the PC running ComfyUI." (`WARP_STUDIO_TRUSTED_HOSTS`
+does not lift this.) Settings saved from another device keep their folders as
+they are. Archive, Unarchive and Delete take only the model's own files: the
+weights, their info and data files, and their pictures and videos. Another file
+that shares the name, such as `x.cmd` beside `x.safetensors`, stays where it is.
 
 **Archive** and **Unarchive**, offered once an archive folder is set, move a
 version between this drive and the archive, into the same folder on the other
@@ -265,6 +300,12 @@ moved row says **Archived** or **Saved** until the next check, even after a
 restart, and a deleted one says **Deleted**. A model you downloaded stays in
 **Updates** until the next check too, with the new version marked
 **Downloaded**, so you can try it and then remove the old one.
+
+When the archive drive isn't connected, its rows say **Z: offline** and their
+**Delete** and **Unarchive**, and **Archive** on the rows of this drive, stay in
+place but greyed, with "Z: isn't connected" in the tooltip. The panel asks the
+drive again every 10 seconds while it is open, and at once when you press a
+greyed button.
 
 Downloads and moves run on the ComfyUI server, one at a time, so they carry on if
 you close the tab. A click while another job runs says **Waiting for the check**
@@ -360,11 +401,12 @@ Warp Studio talks to the internet only for the features below, and only to these
 
 | Feature | Goes to | What is sent |
 | --- | --- | --- |
-| Updates, metadata, previews | Civitai (`civitai.com`, `civitai.red`) | Your files' SHA-256 hashes and the Civitai ids in their info files. Your Civitai API key, if you set one, goes to Civitai and nowhere else |
+| Updates, metadata, previews | Civitai (`civitai.com`, `civitai.red`), over https only, redirects included | Your files' SHA-256 hashes and the Civitai ids in their info files. Your Civitai API key, if you set one, goes to Civitai and nowhere else |
 | Downloads | Civitai, then the public https download host it redirects to | The file request. The key is dropped when the redirect leaves Civitai, and every file is checked against Civitai's SHA-256 |
 | Previews from other sources (off until you set them up) | `huggingface.co`, `*.hf.co`, `civarchive.com`, `c.genur.art` | Hashes, and the author or repo names you entered |
-| Prompt Writer | The AI provider in your settings: NanoGPT, a server on this computer, or a provider you saved a key for under ⚙ | Your idea, the chat so far, the LoRAs you picked, the system prompt (a `.txt` from the folder you set) and the pictures you attach. Pictures come only from ComfyUI's input, output and temp folders. A key goes only to the host it was saved for. Plain http only to this computer |
+| Prompt Writer | The AI provider in your settings: NanoGPT, a server on this computer, or a provider you saved a key for under ⚙ | Your idea, the chat so far, the LoRAs you picked, the system prompt (a `.txt` from the folder you set) and the pictures you attach. Pictures come only from ComfyUI's input, output and temp folders. A key goes only to the host it was saved for. Plain http only to this computer. Only `http:` and `https:` addresses are ever opened |
 | Renaming, and naming new releases | Nothing: it runs a local model through ComfyUI's own queue | |
+| Downloading the naming model (only when you press it) | `huggingface.co`, over https only | The file request |
 
 On your computer, Warp Studio reads, moves and deletes files only inside
 ComfyUI's model folders, the extra folders you added and the archive folder, and
@@ -378,6 +420,17 @@ folder** works only in a browser on the computer ComfyUI runs on. Every route
 but the thumbnail asks for a header that only the ComfyUI page sends, and refuses
 requests from other sites. ComfyUI has no login, so keep it off the internet.
 The details are in the [wiki](WIKI.md#http-api).
+
+With `--listen`, every device on your network reaches ComfyUI, so what changes
+files is kept to a browser on the PC running ComfyUI: **Delete**, **Archive**,
+**Unarchive**, **Download**, downloading the naming model, and applying or
+recovering a rename. From another device, or through a reverse proxy or tunnel,
+they answer "Only on the PC running ComfyUI." `WARP_STUDIO_TRUSTED_HOSTS` does
+not lift this. Settings saved from another device are saved without their folder
+changes. The same goes for the Prompt Writer: a provider key can be saved only on
+this PC, a model server at this PC's own address is used without a saved key
+only from here, and the system prompt folder can't be a network share. Another
+device may read only the folder chosen in Settings on this PC.
 
 A web page can also try to reach ComfyUI by pointing its own web address at
 your computer (DNS rebinding). So while ComfyUI listens only on this computer

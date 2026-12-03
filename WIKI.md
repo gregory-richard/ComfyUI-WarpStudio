@@ -302,7 +302,7 @@ where the other went.
 this node as the target. The Gallery is described under
 [The Gallery tab](#the-gallery-tab); there is no separate pop-up.
 
-A click on a card adds its tag to the node's LoRA list, on a line of its own; a second click parks it, a third switches it on again.
+The **+** button on a card adds its tag to the node's LoRA list, on a line of its own; pressing it again parks it, and once more switches it on again.
 
 ### Bundling a generation
 
@@ -441,37 +441,39 @@ Each tab has one toolbar. The Gallery has 🔍, **Filter** and **Sort**; **Updat
 
 Your LoRAs as cards with their previews, grouped by base model. A switch at the top picks **LoRAs**, **Models** (checkpoints and diffusion models) or **Embeddings**. A type with no files is not offered, and the last type is remembered across a reload. Nothing matching shows an empty state, not the whole library.
 
-A card shows the creator, title and version read from the file name when it follows `creator - title - version (base)` (for example `maker - glow - v2 (krea2)`); otherwise Civitai's model name; otherwise the file name. All three types use the same card, with its preview, **↗** and **Delete**.
+A card shows the creator, title and version read from the file name when it follows `creator - title - version (base)` (for example `maker - glow - v2 (krea2)`); otherwise Civitai's model name; otherwise the file name. All three types use the same card, with its preview, **↗**, the Add button (**+**) and **Delete**. Delete, Download, Cancel and Stop are icon buttons. Pressing the picture changes nothing: only the Add button puts a model in.
 
-**Toolbar.** 🔍 opens the search in place; **Esc**, or leaving it empty, closes it. It matches name, creator, version and Civitai's model name, so an old name still finds the card, and the 🔍 stays lit and shows the text while a search is active. **Filter** narrows by base model, and holds **Include downloadable** when it applies. **Sort** has **Group by** (**Base** or **None**, one flat grid) and **Sort** (**Name**, **Newest on disk**, **Most downloaded**, **Most liked** or **Most comments**); the choice is remembered. The three counts are Civitai's, per model (all its versions), saved by **Check for Updates** and read from `GET /warp-studio/updater/model-stats`. While one is the sort, each card shows its number, such as `↓ 11.6k`, `♥ …` or `❝ …`. Sorting stays inside each base band, and models with no numbers (not on Civitai, or not checked since the counts were added) come last, by name. The Gallery has no ⓘ.
+**Toolbar.** 🔍 opens the search in place; **Esc**, or leaving it empty, closes it. It matches name, creator, version and Civitai's model name, so an old name still finds the card, and the 🔍 stays lit and shows the text while a search is active. **Filter** narrows by base model and by **Categories** (Civitai's own category tag: Character, Style, Concept, Clothing, Poses …, with **No category** for models a check hasn't seen), and holds **Include downloadable** when it applies. A LoRA is never filed under Civitai's "base model" category: its next category tag is used. **Sort** has **Group by** (**Base**, **Category** or **None**, one flat grid) and **Sort** (**Name**, **Newest on disk**, **Most downloaded**, **Most liked** or **Most comments**); the choice is remembered. The three counts are Civitai's, per model (all its versions), saved by **Check for Updates** and read from `GET /warp-studio/updater/model-stats`. While one is the sort, each card shows its number, such as `↓ 11.6k`, `♥ …` or `❝ …`. Sorting stays inside each base band, and models with no numbers (not on Civitai, or not checked since the counts were added) come last, by name. The Gallery has no ⓘ.
 
-**Bands.** Each base model is a band. A click on its header folds or unfolds it; folded bands are remembered per base across a reload, and a remembered base that is not there is ignored. The band whose base matches the model wired into the target node is marked **for this workflow** and comes first. Switching to another workflow tab, or opening a subgraph, re-targets and reorders, as selecting a node does. A click on a card never reorders the bands under the cursor. For Models there is no such band.
+**Bands.** Each base model is a band. A click on its header folds or unfolds it; folded bands are remembered per base across a reload, and a remembered base that is not there is ignored. The band whose base matches the model wired into the target node is marked **for this workflow** and comes first. Switching to another workflow tab, or opening a subgraph, re-targets and reorders, as selecting a node does. Adding a model never reorders the bands under the cursor. For Models there is no such band.
 
-**Stacked versions.** One card stands for one Civitai model on one base, and shows its newest version on disk by the publish date in the info file. With more than one, a chip **n versions ▾** lists them by version name and date; picking one makes the card act for that version: its click, its marks and its **Delete**. The marks show when any version of the stack is in the list. Deleting the shown version falls back to the next; deleting the last removes the card. Files with no Civitai link stay single cards.
+**Stacked versions.** One card stands for one Civitai model on one base, and shows its newest version on disk by the publish date in the info file. With more than one, a chip **n versions ▾** lists them by version name and date; picking one makes the card act for that version: its Add button, its marks and its **Delete**. The list names each file the way its card would, by its version, else its own title, not Civitai's shared title, and a long name shows whole. The marks show when any version of the stack is in the list. Deleting the shown version falls back to the next; deleting the last removes the card. Files with no Civitai link stay single cards.
 
-**Where a click goes.** The target is the selected Prompt + LoRAs node, or else the last one you used, or else the only one. The marks show which node is meant and change when you select another. A line shows only when nothing can be acted on, and the cards are disabled then: **Select a Prompt + LoRAs node** when there are several and none is picked, **No Prompt + LoRAs node in this workflow** when there is none.
+**Where the Add button goes.** The target is the selected Prompt + LoRAs node, or else the last one you used, or else the first one the picker lists. The button's tooltip names the node (`Add to <node>`). With several Prompt + LoRAs nodes in the workflow, the head of the tab shows **Adds to** and the target's name, as a button that lists the nodes by their group's name, bookmarked groups first, the way the Prompt Writer names them. Choosing a node marks it as used. Another selected Prompt + LoRAs node would win over that, so then the chosen node is selected in its place; any other selection is left alone. One node needs no picker. A line shows only when nothing can be acted on, and the buttons are disabled then: **No Prompt + LoRAs node in this workflow** when there is none, or, on the Models type, **No model loader in this workflow** or **Select a Load Diffusion Model or Load Checkpoint node**.
 
-**LoRAs.** A click goes through three states, and never deletes a line:
+**Only the workflow's base.** Beside the picker, **Only** and the base, for example **Only Krea 2**, lists only the LoRAs made for the model wired into the target node. It is on until you turn it off, and that choice is remembered across a reload. Embeddings are listed the same way; Models are not.
 
-1. A card with no mark: a click adds `<lora:name:1.00>` as a new line at the end of the node's LoRA list, where you can see it, not at the caret.
-2. A card marked ✓ (on): a click parks the line as `// <lora:…>`, keeping its weight. The mark becomes hollow.
-3. A card marked hollow (parked): a click switches it back on.
+**LoRAs.** The Add button goes through three states, and never deletes a line:
 
-A click changes only the line it names. A line matches a card by the tag's name with the weight ignored, case-insensitively; a name with a subfolder is matched whole. With two lines for one LoRA, the first switched-on line counts, and if none is on, the first parked line. `//// SECTION` headers and other `//` lines that hold no tag are ignored. The marks follow the list when you edit it by hand, and the next click acts on the text as it is then. The prose box never gets a LoRA from a click. The node's LoRA lists are `loras`, and `loras_2` for the second pass; the click goes to `loras_2` only when `loras_2_on` is on and it was the last list the caret was in.
+1. No mark (**+**): pressing it adds `<lora:name:1.00>` as a new line at the end of the node's LoRA list, where you can see it, not at the caret.
+2. On (a check mark): pressing it parks the line as `// <lora:…>`, keeping its weight. The button shows a pause sign.
+3. Parked (the pause sign): pressing it switches the line back on.
 
-**Models.** A click sets the model of the target loader: `ckpt_name` of Load Checkpoint, or `unet_name` of Load Diffusion Model. The target is the selected loader of the right kind, then the last one you used, then the only one in the graph. The card of the model it loads has a ✓. No other loader is supported.
+A press changes only the line it names. A line matches a card by the tag's name with the weight ignored, case-insensitively; a name with a subfolder is matched whole. With two lines for one LoRA, the first switched-on line counts, and if none is on, the first parked line. `//// SECTION` headers and other `//` lines that hold no tag are ignored. The buttons follow the list when you edit it by hand, and the next press acts on the text as it is then. The prose box never gets a LoRA from the button. The node's LoRA lists are `loras`, and `loras_2` for the second pass; the line goes to `loras_2` only when `loras_2_on` is on and it was the last list the caret was in.
 
-**Embeddings.** A click adds `embedding:name` to the end of the target Prompt + LoRAs node's prompt, once; the card has a ✓ while the prompt holds it.
+**Models.** The button sets the model of the target loader: `ckpt_name` of Load Checkpoint, or `unet_name` of Load Diffusion Model. The target is the selected loader of the right kind, then the last one you used, then the only one in the graph. The button of the model it loads shows a check mark and is disabled. No other loader is supported.
+
+**Embeddings.** The button adds `embedding:name` to the end of the target Prompt + LoRAs node's prompt, once; it shows a check mark and is disabled while the prompt holds it.
 
 **Browse LoRAs** on a Prompt + LoRAs node opens the panel on this tab with that node as the target: it selects the node, then sends the `warpstudio:open-gallery` window event with the node and its id.
 
-The tab lists the library the Prompt + LoRAs node already uses, and changes nothing until you click a card, **Delete** or **Download**.
+The tab lists the library the Prompt + LoRAs node already uses, and changes nothing until you press an Add button, **Delete** or **Download**.
 
-**Include downloadable** is in **Filter**, and is offered only when some LoRAs have a `.civitai.info` in a LoRA folder but no weights, from `GET /warp-studio/loras/missing`. It is off by default and kept for the session, not across a reload. Those cards are dimmed, show their previews, and can't be added to a prompt. If the list can't be loaded, the tab says `Could not load the LoRAs that are not on this drive:` and the reason.
+**Include downloadable** is in **Filter**, and is offered only when some LoRAs have a `.civitai.info` in a LoRA folder but no weights, from `GET /warp-studio/loras/missing`. It is off by default and kept for the session, not across a reload. Those cards are dimmed, show their previews, and have no Add button. If the list can't be loaded, the tab says `Could not load the LoRAs that are not on this drive:` and the reason.
 
-**Download** on one of these cards fetches the version its info file names, and writes it next to the info file under the same name, so no naming is needed. While it waits, **Cancel** is offered; while it runs, the card shows the percentage and **Stop**. An error is shown on the card as the server sent it.
+**Download** on one of these cards fetches the version its info file names, and writes it next to the info file under the same name, so no naming is needed. While it waits, **Cancel** is offered; while it runs, the card shows the percentage and **Stop**. All four are icon buttons, with a tooltip. An error is shown on the card as the server sent it.
 
-**Delete** is on the cards whose weights are here, for every type. The first click turns it into **Delete?**; if you don't click again within four seconds it turns back. The second click shows **Deleting…** and sends the weights, then every sidecar that shares their name (info, preview and the rest), to the Recycle Bin. The weights go first: if they can't, nothing else is touched. A sidecar that can't go is a warning. On a drive without a Recycle Bin, or for a file too big for it, Windows deletes the file for good. Without the `send2trash` package, Delete is not offered. It is refused while a LoRA is waiting to be replaced by a download, and while a job other than a download runs.
+**Delete** is on the cards whose weights are here, for every type. The first click turns the button into a question: **Click again to delete** shows in red over the picture, and if you don't click again within four seconds it goes. The second click shows **Deleting…** and sends the weights, then every sidecar that shares their name (info, preview and the rest), to the Recycle Bin. The weights go first: if they can't, nothing else is touched. A sidecar that can't go is a warning. On a drive without a Recycle Bin, or for a file too big for it, Windows deletes the file for good. Without the `send2trash` package, Delete is not offered. It is refused while a LoRA is waiting to be replaced by a download, and while a job other than a download runs. Delete and Download work only in a browser on the PC running ComfyUI (see [HTTP API](#http-api)).
 
 ### Updates, Issues and Rename
 
@@ -540,11 +542,20 @@ Run `Fetch Missing Metadata`.
 ### 6. Reading a result card
 
 Updates and Issues draw the same card, built like a Gallery card. Over its
-picture lie the type and base (`LoRA | Krea 2`), ↗ to the model on Civitai, the
+picture lie the type and base (`LoRA | Krea 2`), a ↗ menu, the
 creator and their avatar, the title, a line about the selected version and
-Civitai's numbers (downloads, comments, Buzz tipped, likes). A click on the
-picture opens it large. A card with more than one new release says `2 new` on
-its picture.
+Civitai's numbers (downloads, comments, Buzz tipped, likes). The picture stands
+3:4 at the card's full height, and in a narrow panel it takes at
+most 42% of the card's width. A click on the picture opens it large. A card with
+more than one new release says `2 new` on its picture.
+
+The ↗ is an icon button with a menu for the version the card shows:
+**Open in Explorer** for its file (greyed, with `This version isn't on your
+drives`, for a release that isn't downloaded) and **Open on civitai.red** for
+that version's page. The menu closes on a pick, a click elsewhere, Tab out of it
+or Escape, and each ↗ names its model for a screen reader. Hovering a row shows
+its version after a 150 ms rest, so passing over rows on the way to the ↗ keeps
+the version shown; the menu closes when the version changes.
 
 The creator and title are yours. They come from your newest file of the model
 whose name reads `creator - title - …`; without one, from Civitai's model name
@@ -567,7 +578,7 @@ The line over the picture says where the selected version is:
 
 - `New · 2026-11-20 · not downloaded`; a release that costs Buzz says `Buzz · 5d left` or `Buzz · always` in place of `not downloaded`.
 - `Saved · 2026-10-01 · <file name>` for a file on this drive.
-- `Archived · 2025-04-04 · on Z:` for a file in the archive.
+- `Archived · 2025-04-04 · on Z:` for a file in the archive. When the archive drive isn't connected, `Z: offline` takes the place of `on Z:` (see [The archive drive is offline](#the-archive-drive-is-offline)). An archived file Civitai no longer has says `Error` or `No match` with `archived` after the date, and its tooltip gives the lookup's message. It still stays out of **Issues**.
 - `Downloaded`, `Deleted` or `Not interested`, with the same parts, for those rows.
 - In Issues, the row's problem.
 
@@ -610,7 +621,8 @@ too, with `This release is in early access.`
 #### The buttons of a row
 
 Every row has two buttons, always in the same place, so a row never changes
-size:
+size. Download, Not interested, Delete, Archive, Unarchive, Stop and Cancel are
+icon buttons, each with a tooltip:
 
 | Row | Buttons |
 | --- | --- |
@@ -625,8 +637,14 @@ whose version is in the archive too (a **Duplicate**) has no **Archive**. Delete
 Archive and Unarchive need the `send2trash` package. There is no **Replace** any
 more: download the new version, try it, then delete the old one.
 
-**Delete** asks once: the first click turns it into a question for four seconds,
-and a second click sends the weights to the Recycle Bin, then their info,
+**Delete**, **Archive**, **Unarchive** and **Download** work only in a browser on
+the PC running ComfyUI. From another device, or through a reverse proxy or
+tunnel, the server answers `Only on the PC running ComfyUI.` (the same applies to
+downloading the naming model, and to applying or recovering a rename).
+`WARP_STUDIO_TRUSTED_HOSTS` does not lift this.
+
+**Delete** asks once: the first click shows **Click again to delete** in red in
+the row's status line for four seconds, and a second click sends the weights to the Recycle Bin, then their info,
 preview and other files of that name. If the weights can't go (ComfyUI has the
 file open), nothing else is touched and the row says why. On a drive without a
 Recycle Bin, or for a file too big for it, Windows deletes the file for good. A
@@ -638,6 +656,21 @@ after a restart.
 #### Download
 
 **Download** starts a download of that release on the server.
+
+- A release with several files opens a list first. Each file shows its precision,
+  size and the part of its name that differs from the others. The one most like
+  your own file of that model comes first, marked `like <version>` with your
+  version; it is found by your file's hash when the check has it, else by its
+  size on disk, else by the precision its name ends with (a deleted row still
+  counts). A file Civitai hasn't hashed, or that its scan flagged, is listed but
+  greyed, with the reason as its tooltip, and the server refuses a flagged file
+  whoever picks it. The list is asked with a 10 second limit and no retries. If
+  it can't be had, the main file is taken. A release with one file downloads in
+  one click, as before. A row gone from the page by the time the list arrives
+  picks nothing.
+- For a checkpoint or UNet release with several files, the picked file's
+  precision goes into the name (`v1.0 int8`); a stored name that already ends in
+  a precision gets the picked file's instead.
 
 - Downloads run one at a time, in a queue, with moves. A click while one runs shows
   a clock with **Cancel**. A click while another job runs (a check, a dry run, a
@@ -705,10 +738,31 @@ copied and spins while the copy is checked. The job bar reads `Moving…`, then
   copies stay, the original's sidecars are not touched, both are listed, and the
   row says `Both copies are kept: …`. After the next check, **Issues** lists them
   as **Duplicate**.
+- Only the model's own files travel: the weights, the info (`.civitai.info`, `.info`,
+  `.sha256`), data files (`.json`, `.yaml`, `.yml`, `.txt`) and pictures and videos
+  (`.preview.png`, or `x.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.mp4`, `.webm`). Another file
+  that only shares the name, such as `x.cmd` beside `x.safetensors`, stays where it
+  is. The same goes for Delete.
 - Only a file with its `.civitai.info` can be archived: the archive check finds
   files by it. A file the queue is moving can't be deleted meanwhile.
 - The row then says `Archived` or `Saved` in its new place until the next check,
   even after a restart. The check records are updated as for Delete.
+
+#### The archive drive is offline
+
+`GET /warp-studio/updater/archive-status` says whether the archive folder
+answers, within 3 seconds. The panel asks when the tab opens, after an action or
+a failed one, and when the window comes back. While the drive is offline:
+
+- Archived rows say `Z: offline`: the archive drive's short name (its letter, a share's host, or the folder's last name), else `archive`.
+- Their **Delete** and **Unarchive**, and **Archive** on the rows of this drive,
+  stay in place but greyed, with `Z: isn't connected` (or `The archive drive
+isn't connected`) as the tooltip. They keep their names for screen readers and
+  don't light up on hover.
+- The panel asks again every 10 seconds while it is on screen, because the first
+  ask may wake a sleeping drive that answers after the 3 second limit.
+  Pressing a greyed button asks at once. A closed panel never asks.
+- An archived row's **Click again to delete** question goes when its drive does.
 
 #### Names for new releases
 
@@ -814,7 +868,7 @@ archive.
   **Duplicate**, with the archive file's name; **Delete** on either row removes
   that copy. An info file on this drive whose model is in the archive is listed
   as **Info only**. Removing it is up to you.
-- Archived models Civitai removed or doesn't know never appear in **Issues**.
+- Archived models Civitai removed or doesn't know never appear in **Issues**. Their row says `Error` or `No match` with `archived` after the date.
 - The results are kept apart, in `archive_check.json` in the data folder, so a
   plain check keeps the archived rows. A row goes when its version is downloaded
   to this drive or hidden. A row you deleted says `Deleted` until the next
@@ -1006,6 +1060,9 @@ Under **Settings → Warp Studio** (the groups that start with "Civitai"):
   for **Archive** and **Unarchive** on the cards. It must exist and not be a
   whole drive. Empty by default. The check only reads it; it is written to only
   when you click **Archive**, **Unarchive** or **Delete** on one of its rows.
+  Like the custom model folders and the ai-toolkit folders, it can be changed
+  only in a browser on the PC running ComfyUI. Settings saved from another device
+  are saved without their folder changes, and `pathWarnings` says so.
 - **Naming model** — the text encoder the renamer runs. See
   [The naming model](#the-naming-model).
 
@@ -1321,7 +1378,7 @@ lists** (the backend caches a model list for an hour).
 | `SystemPrompt` | one of the `.txt` files directly in `SystemPromptDir` |
 | `Temperature` | 0–2, default 0.6 |
 | `ReasoningEffort` | `none` … `max`, sent as `reasoning_effort`; empty (the default) sends nothing |
-| `SystemPromptDir` | Settings → Warp Studio → Prompt Writer |
+| `SystemPromptDir` | Settings → Warp Studio → Prompt Writer. A full path on this PC, not a network share (a path that starts with two slashes or backslashes, in any mix). Choosing it in Settings on the PC running ComfyUI also saves it, through `POST /warp-studio/llm/prompt_folder`, as the folder other devices may read. A browser on another device gets the system prompts only from that folder, and a different value in ComfyUI's setting is refused with `Choose the system prompt folder in Settings on the PC running ComfyUI to use it from here.` Until one was chosen, this PC's first use counts as the choice |
 
 **Chats and versions:** the left rail lists the chats, newest first. Each version is
 one line, `v2` and its title (named by the title model while it is written: what it
@@ -1390,7 +1447,7 @@ The node's key field saves the typed key for `base_url`'s host (both NanoGPT
 hosts at once) into `ComfyUI/user/warp-studio/llm_keys.json`; the browser can only
 ask whether a key is set. `NANOGPT_API_KEY` covers `nano-gpt.com` and `api.nano-gpt.com`;
 `ComfyUI/user/warp-studio/llm_keys.json` holds `{"host": "key"}` for others. Local
-servers get no key unless the file names them. Warp Studio never logs or returns a
+servers get no key unless the file names them, and this PC's own address (`localhost`, `127.0.0.1`, `::1`) is used without a saved key only from a browser on the PC running ComfyUI: from another device it answers that the address is the PC running ComfyUI, and asks for a key saved on that PC first. A key can be saved, and the system prompt folder chosen, only from that PC. Warp Studio never logs or returns a
 key and writes it only on **save key**.
 
 ---
@@ -1465,8 +1522,30 @@ ComfyUI through a tunnel or reverse proxy under a name, set the variable and
 restart ComfyUI. With `--listen` set to a network address the check is off, and
 ComfyUI is open to your network: keep it off untrusted networks.
 
-The Prompt Writer sends only to NanoGPT, to `localhost` / `127.0.0.1` / `::1`, or
-to a host you saved a key for through `POST /warp-studio/llm/key`. Any other
+Routes that change files, or the folders they may touch, answer only a browser on
+the PC running ComfyUI. The request must come from this machine (a loopback
+address, or the very address it was sent to), name this machine in `Host`, and
+carry none of the headers a reverse proxy adds (`Forwarded`, `X-Forwarded-For`,
+`X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`, `X-Client-IP`,
+`True-Client-IP`, `CF-Connecting-IP`, `Via`). Any other gets 403 with `Only on the PC
+running ComfyUI.` With `--listen`, every device on the network reaches ComfyUI, and
+so does a web page that points its own name at this PC; this keeps them away from
+these routes. `WARP_STUDIO_TRUSTED_HOSTS` does not lift it, since a tunnel you
+trust still brings requests from elsewhere. The routes are `POST llm/key`, `POST
+llm/prompt_folder`, `POST updater/downloads`, `POST updater/moves`, `POST
+updater/delete-model`, `POST updater/delete-file`, `POST updater/jobs/rename-apply`,
+`POST updater/rename/recover` and `POST updater/jobs/download-naming-model`;
+`POST updater/config` is answered, but without any folder change.
+
+Each action also checks its own input where it acts: Delete refuses a file
+outside the model folders it is given, the Civitai client fetches only Civitai
+over https (redirects of API calls included), the naming model is downloaded only
+from Hugging Face over https, and the Prompt Writer opens only `http:` and
+`https:` addresses (no `file:`, `ftp:` or `data:`).
+
+The Prompt Writer sends only to NanoGPT, to `localhost` / `127.0.0.1` / `::1`
+(from a browser on this PC), or to a host you saved a key for through
+`POST /warp-studio/llm/key`. Any other
 `base_url` gets `<host> has no saved key.` A provider that needs no key works once any text is saved as its key; it is sent as `Authorization: Bearer <text>`, which such a server ignores.
 A `base_url` with a user name, a backslash, `?` or `#` is refused, and so is a
 redirect from a remote provider to this computer or the local network.
@@ -1488,16 +1567,17 @@ GET  /warp-studio/llm/system_prompts
 GET  /warp-studio/llm/system_prompt?name=<name>
 GET  /warp-studio/llm/key_status?base_url=<url>
 POST /warp-studio/llm/key
+POST /warp-studio/llm/prompt_folder
 POST /warp-studio/llm/title
 POST /warp-studio/llm/write
 ```
 
-The seven `llm` routes serve the 🌀 Prompt Writer pop-up. `models` returns
+The eight `llm` routes serve the 🌀 Prompt Writer pop-up. `models` returns
 `{models: [{id, name, prompt_price, completion_price, vision}]}`,
 `system_prompts` returns `{names: [...]}`, `system_prompt` returns `{name, text}`
 of one of them, `title` takes `{base_url, model, source}` and returns `{title}`
 for a new chat, `key_status` returns
-`{set, source, host}`, `key` takes `{base_url, key}`, and `write` takes
+`{set, source, host}`, `key` takes `{base_url, key}`, `prompt_folder` takes `{folder}` (an empty one forgets the choice) and answers `{folder}`, and `write` takes
 `{base_url, model, system_prompt, temperature, reasoning_effort, idea, previous_result,
 references, turns, loras, chat_id, lora_scope}` (`references` is a list of image names in `input/`; an empty `idea`
 with a `previous_result` asks for that prompt to be optimised). It answers as
@@ -1684,6 +1764,8 @@ Every field is optional; only the fields present in the request are updated.
 - `customPaths`: object keyed by model type (`checkpoint|lora|vae|unet|embedding`); a value is a list of paths or a string separated by `;` or new lines. Only the keys present in the request are updated.
 - `archiveFolder`: string, one absolute folder of archived models (`""` clears it). It is checked like a custom path: it must exist, not be a whole drive, and not be, lie inside or hold a model folder, or it is left out and `pathWarnings` says why.
 
+A request that does not come from the PC running ComfyUI is saved without any folder setting (`customPaths`, `archiveFolder`, `fallbackAiToolkitFolders`): they stay as they are, are not looked at on the disk, and `pathWarnings` says `The archive folder can only be changed on the PC running ComfyUI.` (or the same for the custom model folders or the ai-toolkit folders) for each it would have changed. The rest is saved as usual.
+
 A newly added custom path must be an existing absolute folder and not a whole
 drive or the filesystem root. Paths that fail this are left out of the saved
 config; paths already saved are kept as they are.
@@ -1828,6 +1910,30 @@ entry, with the extension the sidecar names (`.safetensors` when it names none).
 also archived carries `alsoArchived` (the archive file's name), and `infoOnly`
 when only its `.civitai.info` is on this drive.
 
+#### `GET /warp-studio/updater/archive-status`
+
+Read-only. Says whether the archive folder answers: `{folder, reachable}`, where
+`folder` is the archive folder set now (`""` when none). The probe runs off the
+event loop with a 3 second limit, past which the folder counts as offline, and a
+probe still running is shared by the requests that come meanwhile. The panel uses
+it to grey out what needs the archive drive (see [The archive drive is
+offline](#the-archive-drive-is-offline)).
+
+#### `GET /warp-studio/updater/release-files`
+
+Read-only. The files of a release the check offers, for **Download**'s list.
+Query: `jobId` (a check job), `modelId` and `versionId` (digits only).
+`400` for a missing or non-numeric id, or a release that is not one of that
+model's; `404` for an unknown job or one that is not a check job; `502` with Civitai's message
+when Civitai can't be asked. Civitai is asked with a 10 second limit and no
+retries. It answers `{files, like}`: each file is `{id, name, short, fp,
+sizeKB, primary, checked, reason, guess}`, in Civitai's order except that the
+guess, the file most like your own file of the model, comes first; `like` is the
+version name of that file (`""` without a guess). `checked` is false, with a
+`reason`, for a file Civitai hasn't hashed or that its scan flagged. Your
+variant comes from your file's hash when the check has it, else its size on
+disk, else the precision its name ends with; a deleted row still counts.
+
 #### `GET /warp-studio/updater/last-check`
 
 Returns `sidecarWarnings` and `data`:
@@ -1900,6 +2006,7 @@ POST /warp-studio/updater/jobs/download-naming-model
 - `rename/status` says whether the renamer can run (a ComfyUI with **Generate Text**, a naming model) and, if not, why. It also carries the id of the last saved dry run.
 - `jobs/rename-dry-run` and `jobs/rename-apply` start jobs like the update jobs, and answer HTTP 409 while another job runs or a rename journal is waiting to be finished or undone. Poll them through `jobs/{job_id}`.
 - `rename/rows` pages the dry run's rows; `rename/decision` saves an edit, a keep or an **Ask again** for one model; `rename/base-code` saves a base code.
+- `jobs/rename-apply`, `rename/recover` and `jobs/download-naming-model` answer only a browser on the PC running ComfyUI.
 - `rename/recover` finishes or undoes an interrupted rename. It, `rename/decision` and the Delete routes answer 409 while a job runs or another of them holds the slot. `jobs/scan` and `jobs/check-updates` answer 409 while an interrupted rename waits.
 - `rename/reveal` and `reveal` show a file in its folder; `local-preview` returns a local preview image to the panel.
 - `jobs/download-naming-model` downloads the default naming model into the first `text_encoders` folder, unless it is already in one.
@@ -1916,11 +2023,11 @@ POST /warp-studio/updater/delete-file
 ```
 
 - `GET downloads` returns `{jobId, requests, canTrash}`: the running download job's id (or `null`) and every request with its state (`waiting`, `downloading`, `done`, `stopped` or `error`), progress and message, and its `kind` (`download` or `move`). A reloaded panel reads it to paint its cards.
-- `POST downloads` takes `{source: "updates", jobId, modelId, versionId, modelPath, replace}` for a release in a check job's results, or `{source: "gallery", name}` for a LoRA that is not on this drive. It answers `{request, jobId}`. A download from Updates takes the name the check stored for the release, when there is one. A release in early access, a file not in the results, or a second Replace of the same file is refused. The panel no longer sends `replace`; the server still honours it. A request made while another kind of job runs is not refused: it waits (its record in `GET downloads` carries `waitingFor`, the job's type) and starts when that job ends. Only a rename that was cut off and still needs recovering answers HTTP 409.
-- `POST moves` takes `{jobId, path, to}`: the `modelPath` of a version row in that check job's results, and `to` is `archive` (Archive, from this drive) or `drive` (Unarchive). The move is queued with the downloads, under the row's `moveKey`, and answers `{request, jobId}` as `POST downloads` does. It is refused, with the reason, for a path the job doesn't list or a file that is gone (404), without `send2trash`, or without an archive folder that is set, reachable and clear of the model folders (409), for a row on the wrong side, an info file alone, a file Civitai did not identify or one in no model folder (400), when a file of that name is already on the other side or the file is being moved (409), and while a rename that was cut off needs recovering (409). A missing `jobId`, `path` or `to` answers 400.
+- `POST downloads` (this PC only) takes `{source: "updates", jobId, modelId, versionId, modelPath, fileId, replace}` for a release in a check job's results, or `{source: "gallery", name}` for a LoRA that is not on this drive. It answers `{request, jobId}`. `fileId` is the file picked in **Download**'s list; it is checked against the release again, and a file Civitai's scan flagged is refused, picked or not. Without it the main file is taken. For a checkpoint or UNet release with several files, the picked file's precision is added to the name. A download from Updates takes the name the check stored for the release, when there is one. A release in early access, a file not in the results, or a second Replace of the same file is refused. The panel no longer sends `replace`; the server still honours it. A request made while another kind of job runs is not refused: it waits (its record in `GET downloads` carries `waitingFor`, the job's type) and starts when that job ends. Only a rename that was cut off and still needs recovering answers HTTP 409.
+- `POST moves` (this PC only) takes `{jobId, path, to}`: the `modelPath` of a version row in that check job's results, and `to` is `archive` (Archive, from this drive) or `drive` (Unarchive). The move is queued with the downloads, under the row's `moveKey`, and answers `{request, jobId}` as `POST downloads` does. It is refused, with the reason, for a path the job doesn't list or a file that is gone (404), without `send2trash`, or without an archive folder that is set, reachable and clear of the model folders (409), for a row on the wrong side, an info file alone, a file Civitai did not identify or one in no model folder (400), when a file of that name is already on the other side or the file is being moved (409), and while a rename that was cut off needs recovering (409). A missing `jobId`, `path` or `to` answers 400.
 - `POST downloads/{request_id}/stop` cancels a waiting request or stops the running one. `404` for an unknown id.
-- `POST delete-model` takes `{name, kind}`: `name` is a model's `id` from the index, and `kind` is one of `loras` (the default), `embeddings`, `checkpoints` or `diffusion_models`; any other `kind` answers 400. It sends the weights and sidecars to the Recycle Bin and answers `{removed, warnings}`. It is refused (409) without `send2trash`, while another kind of job runs, or while that file is waiting to be replaced, and answers 404 when the LoRA is gone.
-- `POST delete-file` takes `{jobId, path}`: the `modelPath` of a version row in that check job's results (an Updates or Issues card). It deletes only a file the job lists, the same way as `delete-model`, and answers `{removed, warnings}`. A path the job doesn't list, or a row with only an info file, answers 404. An archived row's file goes to the archive drive's recycle bin, and only from inside the archive folder set now: a row outside it, or any archived row while no archive folder is set, answers 409 (`That file isn't in the archive folder set now, so it is left alone.`), as does an archive folder that can't be reached, a file being moved, and the `delete-model` refusals. A missing `jobId` or `path` answers 400.
+- `POST delete-model` (this PC only) takes `{name, kind}`: `name` is a model's `id` from the index, and `kind` is one of `loras` (the default), `embeddings`, `checkpoints` or `diffusion_models`; any other `kind` answers 400. It sends the weights and sidecars to the Recycle Bin and answers `{removed, warnings}`. It refuses a file outside the folders it is given. It is refused (409) without `send2trash`, while another kind of job runs, or while that file is waiting to be replaced, and answers 404 when the LoRA is gone.
+- `POST delete-file` (this PC only) takes `{jobId, path}`: the `modelPath` of a version row in that check job's results (an Updates or Issues card). It deletes only a file the job lists, the same way as `delete-model`, and answers `{removed, warnings}`. A path the job doesn't list, or a row with only an info file, answers 404. An archived row's file goes to the archive drive's recycle bin, and only from inside the archive folder set now: a row outside it, or any archived row while no archive folder is set, answers 409 (`That file isn't in the archive folder set now, so it is left alone.`), as does an archive folder that can't be reached, a file being moved, and the `delete-model` refusals. A missing `jobId` or `path` answers 400.
 
 ---
 
@@ -1936,9 +2043,9 @@ __init__.py           starts both halves, or stands down for an old package
 web/
   civitai_updater.js  the Warp Studio sidebar panel
   rename_view.js      its Rename view
-  gallery_view.js     its Gallery view: the cards, the bands, the marks
+  gallery_view.js     its Gallery view: the cards, the Add buttons, the node picker, the bands
   gallery_core.js     the Gallery's search, filters, bands and card data, without markup
-  prompt_target.js    which Prompt + LoRAs node a Gallery click adds to
+  prompt_target.js    which Prompt + LoRAs node a Gallery Add button adds to
   scroll_memory.js    each panel view's own scroll offset
   storage_migration.js  carries the Rename view's saved choices over
   prompt_ui.js        the coloured prompt box, the strip, inline completion
@@ -2149,6 +2256,9 @@ The panel has two layers: a backend service (`comfy_updater/`) and a frontend si
 - `archived_updates.py`: persistent list of hidden releases in `user/warp-studio/updater/archived_updates.json`
 - `naming_phase.py`: the check's last phase, which names new releases with the naming model, one call per model
 - `release_names.py`: the names given to releases, per version id, in `user/warp-studio/updater/release_names.json`
+- `request_guard.py`: the header, `Origin` and `Host` checks every route passes, and `this_pc_rejection`, which keeps the routes that change files to a browser on the PC running ComfyUI
+- `model_files.py`: which files travel with a model when it is moved or deleted (its info, pictures, videos and data files, not a program that shares its name)
+- `release_files.py`: the files of a release for **Download**'s list, and which one is most like your own
 - `model_moves.py`: Archive and Unarchive, a version's files copied, checked and only then sent to the Recycle Bin
 - `base_models.py`: rolls Civitai base-model strings up into families for grouping
 - `constants.py`: API URLs, supported types and extensions, sidecar suffixes, plugin version
@@ -2513,6 +2623,22 @@ usually originate from other custom nodes using old APIs. They are not automatic
 3. Check the path source toggles under **Civitai Path Sources**.
 4. Add custom paths under **Civitai Custom Paths**.
 5. Re-run scan/check.
+
+#### A button answers "Only on the PC running ComfyUI."
+
+Delete, Archive, Unarchive, Download, downloading the naming model, and applying
+or recovering a rename work only in a browser on the PC that runs ComfyUI, with
+ComfyUI opened at `localhost`, an IP address or the PC's own name, not through a
+reverse proxy or tunnel. Open ComfyUI on that PC and do it there. `WARP_STUDIO_TRUSTED_HOSTS`
+does not change this. The same goes for saving a Prompt Writer key and choosing
+the system prompt folder.
+
+#### The archive rows say "Z: offline"
+
+The archive drive didn't answer within 3 seconds. Connect it, or wake it: the
+panel asks again every 10 seconds while it is open, and at once when you press a
+greyed button. Meanwhile **Delete** and **Unarchive** on archived rows, and
+**Archive** on the rows of this drive, are greyed.
 
 #### Many models are counted as `not found`
 
