@@ -3,6 +3,7 @@
 import asyncio
 import importlib.util
 import json
+import os
 import sys
 import types
 from pathlib import Path
@@ -112,9 +113,10 @@ def test_another_device_may_use_the_folder_this_pc_used(tmp_path):
     folder_file = _folder_file(tmp_path)
     pw.prompt_settings({pw.SETTING_DIR: str(tmp_path)}, this_pc=True, folder_file=folder_file)
 
-    # Another spelling of the same folder still counts.
+    # Another spelling of the same folder still counts. The platform's own separator:
+    # a backslash is part of a name on Linux.
     settings = pw.prompt_settings(
-        {pw.SETTING_DIR: str(tmp_path) + "\\"}, this_pc=False, folder_file=folder_file
+        {pw.SETTING_DIR: str(tmp_path) + os.sep}, this_pc=False, folder_file=folder_file
     )
 
     assert pw.handle_system_prompts(settings) == {"names": ["p.txt"]}
