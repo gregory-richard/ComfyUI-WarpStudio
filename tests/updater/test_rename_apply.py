@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from comfy_updater import path_identity
+from comfy_updater.path_identity import path_key
 from comfy_updater import rename_apply
 from comfy_updater.rename_apply import (
     apply_steps,
@@ -31,7 +33,7 @@ def _make(folder: Path, stem: str, suffixes=SIDECARS) -> None:
 
 def _row(folder: Path, old: str, new: str, status: str = "change", **extra) -> dict:
     row = {
-        "key": str(folder / (old + ".safetensors")).lower(),
+        "key": path_key(str(folder / (old + ".safetensors"))),
         "folder": str(folder),
         "oldStem": old,
         "newStem": new,
@@ -93,7 +95,7 @@ class ApplyTests(unittest.TestCase):
         _make(self.folder, old)
         result = self._run([_row(self.folder, old, new)])
         self.assertEqual({new + s for s in SIDECARS}, _names(self.folder))
-        self.assertEqual([str(self.folder / (old + ".safetensors")).lower()], result["done"])
+        self.assertEqual([path_key(str(self.folder / (old + ".safetensors")))], result["done"])
         self.assertEqual([], result["skipped"])
         self.assertIsNone(self.journal.pending())
         self.assertFalse((self.data_dir / "rename_journal.json").exists())
@@ -111,11 +113,12 @@ class ApplyTests(unittest.TestCase):
 
     def test_weights_step_comes_first(self) -> None:
         _make(self.folder, "a", (".civitai.info", ".preview.png", ".safetensors"))
-        steps = plan_steps([_row(self.folder, "a", "b")], {str(self.folder / "a.safetensors").lower()}, set())
+        steps = plan_steps([_row(self.folder, "a", "b")], {path_key(str(self.folder / "a.safetensors"))}, set())
         self.assertEqual(3, len(steps))
         self.assertEqual("a.safetensors", Path(steps[0]["from"]).name)
         self.assertEqual({"rename"}, {s["kind"] for s in steps})
 
+    @mock.patch.object(path_identity, "CASE_SENSITIVE", False)  # Windows and macOS volumes
     def test_case_only_rename(self) -> None:
         old, new = "BustlineXL - v1 (sdxl)", "bustlinexl - v1 (sdxl)"
         _make(self.folder, old)
@@ -277,11 +280,13 @@ class ApplyTests(unittest.TestCase):
         os.rename(self.folder / (old + ".safetensors"), tmp)
         return old, new
 
+    @mock.patch.object(path_identity, "CASE_SENSITIVE", False)  # Windows and macOS volumes
     def test_finish_completes_a_stranded_case_only_rename(self) -> None:
         _old, new = self._strand_case_only_rename()
         recover(RenameJournal(self.data_dir), "finish")
         self.assertEqual({new + ".safetensors"}, _names(self.folder))
 
+    @mock.patch.object(path_identity, "CASE_SENSITIVE", False)  # Windows and macOS volumes
     def test_undo_restores_a_stranded_case_only_rename(self) -> None:
         old, _new = self._strand_case_only_rename()
         recover(RenameJournal(self.data_dir), "undo")
@@ -490,6 +495,7 @@ class ApplyTests(unittest.TestCase):
         self.assertIn("send2trash", result["skipped"][0]["reason"])
         self.assertTrue((self.folder / "copy.safetensors").exists())
 
+    @mock.patch.object(path_identity, "CASE_SENSITIVE", False)  # Windows and macOS volumes
     def test_stranded_temp_file_keeps_the_journal(self) -> None:
         old, new = "BustlineXL - v1 (sdxl)", "bustlinexl - v1 (sdxl)"
         _make(self.folder, "good", (".safetensors", ".civitai.info"))
@@ -556,7 +562,7 @@ class ApplyTests(unittest.TestCase):
                 (self.folder / "keep.ckpt").write_text("copy", encoding="utf-8")
                 survivor = _row(self.folder, "keep", "keep2")
                 dup = {
-                    "key": str(self.folder / "keep.ckpt").lower(),
+                    "key": path_key(str(self.folder / "keep.ckpt")),
                     "folder": str(self.folder),
                     "oldStem": "keep",
                     "newStem": "keep",
@@ -622,7 +628,7 @@ class ApplyTests(unittest.TestCase):
             path.write_text(path.name, encoding="utf-8")
         survivor = _row(self.folder, "keep", "keep", status="unchanged", modelPath=str(self.folder / "keep.safetensors"))
         dup = _row(self.folder, "copy", "copy", status="duplicate", survivorKey=survivor["key"],
-                   key=str(info).lower(), modelPath=str(info))
+                   key=path_key(str(info)), modelPath=str(info))
         trashed = []
         result = self._run([survivor, dup], selected=set(), remove={dup["key"]}, trash=_bin(trashed))
         self.assertEqual(sorted([str(info), str(preview)]), sorted(trashed))
@@ -702,7 +708,7 @@ class ApplyTests(unittest.TestCase):
 
     def test_metadata_only_copy_is_removed_without_hashing(self) -> None:
         survivor, dup = self._copy_and_survivor(b"", b"weights", copy_suffixes=(".civitai.info", ".preview.png"))
-        dup["key"] = str(self.folder / "copy.civitai.info").lower()
+        dup["key"] = path_key(str(self.folder / "copy.civitai.info"))
         trashed = []
         with mock.patch.object(rename_apply, "sha256_file", side_effect=AssertionError("hashed")):
             result = self._run([survivor, dup], selected=set(), remove={dup["key"]}, trash=_bin(trashed))
@@ -811,7 +817,7 @@ class ApplyTests(unittest.TestCase):
         (self.folder / "keep.ckpt").write_text("copy", encoding="utf-8")
         survivor = _row(self.folder, "keep", "keep2")
         dup = {
-            "key": str(self.folder / "keep.ckpt").lower(),
+            "key": path_key(str(self.folder / "keep.ckpt")),
             "folder": str(self.folder),
             "oldStem": "keep",
             "newStem": "keep",
@@ -1045,6 +1051,7 @@ class ApplyTests(unittest.TestCase):
         row = _row(self.folder, "a", "maker - title - v1.5 (sdxl)", flags=["maker-unknown", "invented:v1.5"])
         self.assertEqual(3, len(plan([row], {row["key"]}, set())[0]))
 
+    @mock.patch.object(path_identity, "CASE_SENSITIVE", False)  # Windows and macOS volumes
     def test_update_saved_paths(self) -> None:
         old = str(self.folder / "Old.safetensors")
         new = str(self.folder / "new.safetensors")

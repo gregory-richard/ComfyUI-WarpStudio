@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from comfy_updater.path_identity import path_key
 from comfy_updater.civitai_client import CivitaiRequestError
 from comfy_updater.config_store import ConfigStore
 from comfy_updater.jobs import JobControl
@@ -283,7 +284,7 @@ class UpdaterServiceErrorTests(unittest.TestCase):
             )
             service = UpdaterService(store)
 
-            self.assertEqual({str(info_path).lower()}, service.list_current_file_paths())
+            self.assertEqual({path_key(str(info_path))}, service.list_current_file_paths())
 
             write_json(info_path, {"modelId": 123})
             self.assertEqual(set(), service.list_current_file_paths())

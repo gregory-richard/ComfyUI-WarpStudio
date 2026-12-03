@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from comfy_updater.path_identity import path_key
 from comfy_updater.naming_check import base_conflict
 from comfy_updater.rename_apply import plan
 from comfy_updater.rename_folders import home_folders, plan_moves, recheck_folder_flags
@@ -18,7 +19,7 @@ def row(name: str, where: str, base: str, *, status: str = "change", old_base: s
     old = f"maker - {name} ({old_base or base})"
     new = f"maker - {name} ({base})"
     return {
-        "key": os.path.join(folder(where), old + ".safetensors").lower(),
+        "key": path_key(os.path.join(folder(where), old + ".safetensors")),
         "modelPath": os.path.join(folder(where), old + ".safetensors"),
         "folder": folder(where),
         "oldStem": old,
@@ -99,8 +100,8 @@ class FolderFlagTests(unittest.TestCase):
         stray = row("stray", "ill", "pony", old_base="ill")
         rows = library(stray)
         plan_moves(rows)
-        listing = {folder("pony").lower(): {"maker - stray (pony)"}, folder("ill").lower(): {"maker - stray (ill)"}}
-        recheck_folder_flags(rows, {folder("pony").lower(), folder("ill").lower()}, listing)
+        listing = {path_key(folder("pony")): {"maker - stray (pony)"}, path_key(folder("ill")): {"maker - stray (ill)"}}
+        recheck_folder_flags(rows, {path_key(folder("pony")), path_key(folder("ill"))}, listing)
         self.assertIn("exists", stray["flags"])
         self.assertFalse(stray["selected"])
 
@@ -109,7 +110,7 @@ class FolderFlagTests(unittest.TestCase):
         b = dict(row("same", "ill", "pony", old_base="ill"), key="other", oldStem="maker - same copy (ill)")
         rows = library(a, b)
         plan_moves(rows)
-        recheck_folder_flags(rows, {folder("pony").lower(), folder("ill").lower()}, {})
+        recheck_folder_flags(rows, {path_key(folder("pony")), path_key(folder("ill"))}, {})
         self.assertIn("collision", a["flags"])
         self.assertIn("collision", b["flags"])
 
@@ -150,7 +151,7 @@ class ApplyMoveTests(unittest.TestCase):
                 (ill / (stem + suffix)).write_text("x", encoding="utf-8")
             own = ill / (stem + ".safetensors")
             moving = {
-                "key": str(own).lower(), "modelPath": str(own), "folder": str(ill), "newFolder": str(pony),
+                "key": path_key(str(own)), "modelPath": str(own), "folder": str(ill), "newFolder": str(pony),
                 "oldStem": stem, "newStem": stem, "status": "change", "flags": [],
             }
             steps, skipped = plan([moving], {moving["key"]}, set())
@@ -170,7 +171,7 @@ class DeleteTests(unittest.TestCase):
                 (folder / (stem + suffix)).write_text("x", encoding="utf-8")
             own = folder / (stem + ".safetensors")
             row = {
-                "key": str(own).lower(), "modelPath": str(own), "folder": str(folder),
+                "key": path_key(str(own)), "modelPath": str(own), "folder": str(folder),
                 "oldStem": stem, "newStem": "maker - wanted (pony)", "status": "change", "flags": [],
             }
             steps, skipped = plan([row], {row["key"]}, set(), {row["key"]})

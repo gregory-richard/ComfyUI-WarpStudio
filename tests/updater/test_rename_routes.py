@@ -6,6 +6,8 @@ import threading
 import unittest
 from pathlib import Path
 
+from comfy_updater import path_identity
+from comfy_updater.path_identity import path_key
 from comfy_updater.config_store import ConfigStore
 from unittest import mock
 
@@ -45,7 +47,7 @@ from comfy_updater.routes import (
 def _row(folder, old, new, *, model_id="1", version_id="10", file_key=None, parts=None, flags=None, status=None, **extra):
     parts = parts or {"creator": "maker", "title": "title", "version": "v1", "precision": "", "base": "sdxl"}
     row = {
-        "key": str(Path(folder) / (old + ".safetensors")).lower(),
+        "key": path_key(str(Path(folder) / (old + ".safetensors"))),
         "modelId": model_id,
         "versionId": version_id,
         "fileKey": file_key or f"file:{version_id}",
@@ -194,7 +196,7 @@ class RenameRouteHelperTests(unittest.TestCase):
         )
         rows = [a, b, other]
         self.decisions.set_model("1", title="Better")
-        listing = {str(self.folder).lower(): {"old a", "old b", "old c"}}
+        listing = {path_key(str(self.folder)): {"old a", "old b", "old c"}}
         result = reassemble_rows(rows, self.decisions, self.base_codes, listing, model_id="1")
         # The other model's row changed too (collision), so it comes back with the model's rows.
         self.assertEqual([a, b, other], result)
@@ -264,7 +266,7 @@ class RenameRouteHelperTests(unittest.TestCase):
         ]
         moving = _row(pony, "maker - title - v1 (sdxl)", "maker - title - v1 (sdxl)")
         rows = library + [moving]
-        listing = {str(pony).lower(): {"maker - title - v1 (sdxl)"}, str(target).lower(): set()}
+        listing = {path_key(str(pony)): {"maker - title - v1 (sdxl)"}, path_key(str(target)): set()}
         reassemble_rows(rows, self.decisions, self.base_codes, listing, model_id="1")
         # The name stays, the folder changes: still something to apply.
         self.assertEqual("change", moving["status"])
@@ -446,7 +448,7 @@ class RenameRouteHelperTests(unittest.TestCase):
     def test_exists_flag_for_a_file_outside_the_rename_set(self) -> None:
         a = _row(self.folder, "old a", "maker - title - v1 (sdxl)")
         self.decisions.set_model("1", title="taken")
-        listing = {str(self.folder).lower(): {"old a", "maker - taken - v1 (sdxl)"}}
+        listing = {path_key(str(self.folder)): {"old a", "maker - taken - v1 (sdxl)"}}
         reassemble_rows([a], self.decisions, self.base_codes, listing, model_id="1")
         self.assertIn("exists", a["flags"])
         self.assertFalse(a["selected"])
@@ -716,7 +718,7 @@ class RenameRouteHelperTests(unittest.TestCase):
         manager = JobManager()
         job = restore_last_dry_run(manager, store, set())
         self.decisions.set_model("1", title="Better")
-        reassemble_rows(job.items, self.decisions, self.base_codes, {str(self.folder).lower(): {"old a"}}, model_id="1")
+        reassemble_rows(job.items, self.decisions, self.base_codes, {path_key(str(self.folder)): {"old a"}}, model_id="1")
         write = dry_run_rows_writer(store, job.id, job.items)
         # The writer holds a copy: rows edited after it was made are not what it writes.
         job.items[0]["newStem"] = "edited later"
@@ -733,6 +735,7 @@ class RenameRouteHelperTests(unittest.TestCase):
         dry_run_rows_writer(store, "run-1", [{"key": "old"}])()
         self.assertEqual([{"key": "new"}], DryRunStore(self.data_dir).load()["rows"])
 
+    @mock.patch.object(path_identity, "CASE_SENSITIVE", False)  # Windows and macOS volumes
     def test_check_jobs_in_memory_get_the_new_paths(self) -> None:
         old, new = str(self.folder / "Old.safetensors"), str(self.folder / "new.safetensors")
         cached = JobRecord(id="cached", type="check-updates", status="completed",
@@ -929,10 +932,10 @@ class RevealRouteTests(unittest.TestCase):
         self.copy = self.folder / "copy.civitai.info"
         for path in (self.keep, self.copy):
             path.write_text("{}", encoding="utf-8")
-        survivor = {"key": str(self.keep).lower(), "modelPath": str(self.keep), "status": "unchanged"}
+        survivor = {"key": path_key(str(self.keep)), "modelPath": str(self.keep), "status": "unchanged"}
         dup = {
-            "key": str(self.copy).lower(), "modelPath": str(self.copy), "status": "duplicate",
-            "survivorKey": str(self.keep).lower(), "survivorPath": str(self.keep),
+            "key": path_key(str(self.copy)), "modelPath": str(self.copy), "status": "duplicate",
+            "survivorKey": path_key(str(self.keep)), "survivorPath": str(self.keep),
         }
         self.job = JobRecord(id="dry", type=RENAME_DRY_RUN_JOB, status="completed", items=[survivor, dup])
         self.launched: list = []
@@ -947,21 +950,21 @@ class RevealRouteTests(unittest.TestCase):
         return response.status, json.loads(response.text)
 
     def test_reveals_a_row_of_the_job(self) -> None:
-        status, body = self.reveal({"jobId": "dry", "key": str(self.copy).lower()})
+        status, body = self.reveal({"jobId": "dry", "key": path_key(str(self.copy))})
         self.assertEqual(200, status, body)
         self.assertEqual([["explorer", "/select,", str(self.copy)]], self.launched)
 
     def test_reveals_the_survivor_of_a_duplicate_row(self) -> None:
-        status, _body = self.reveal({"jobId": "dry", "key": str(self.copy).lower(), "survivor": True})
+        status, _body = self.reveal({"jobId": "dry", "key": path_key(str(self.copy)), "survivor": True})
         self.assertEqual(200, status)
         self.assertEqual([["explorer", "/select,", str(self.keep)]], self.launched)
 
     def test_a_path_in_the_request_is_never_used(self) -> None:
         elsewhere = Path(self._tmp.name) / "secret.txt"
         elsewhere.write_text("x", encoding="utf-8")
-        status, _body = self.reveal({"jobId": "dry", "key": str(elsewhere).lower(), "path": str(elsewhere)})
+        status, _body = self.reveal({"jobId": "dry", "key": path_key(str(elsewhere)), "path": str(elsewhere)})
         self.assertEqual(400, status)
-        status, _body = self.reveal({"jobId": "dry", "key": str(self.keep).lower(), "survivor": True})
+        status, _body = self.reveal({"jobId": "dry", "key": path_key(str(self.keep)), "survivor": True})
         self.assertEqual(400, status)  # not a duplicate row: it has no survivor
         self.assertEqual([], self.launched)
 
@@ -1025,22 +1028,22 @@ class RevealRouteTests(unittest.TestCase):
         self.assertEqual([["explorer", "/select,", str(info)]], self.launched)
 
     def test_unknown_job_and_missing_fields(self) -> None:
-        self.assertEqual(404, self.reveal({"jobId": "other", "key": str(self.copy).lower()})[0])
+        self.assertEqual(404, self.reveal({"jobId": "other", "key": path_key(str(self.copy))})[0])
         self.assertEqual(400, self.reveal({"jobId": "dry"})[0])
         self.assertEqual([], self.launched)
 
     def test_only_from_the_same_machine(self) -> None:
         for remote in ("::1", "::ffff:127.0.0.1", "127.0.0.2"):
-            self.assertEqual(200, self.reveal({"jobId": "dry", "key": str(self.copy).lower()}, remote=remote)[0], remote)
+            self.assertEqual(200, self.reveal({"jobId": "dry", "key": path_key(str(self.copy))}, remote=remote)[0], remote)
         for remote in ("192.168.1.20", None, "not an address"):
-            status, body = self.reveal({"jobId": "dry", "key": str(self.copy).lower()}, remote=remote)
+            status, body = self.reveal({"jobId": "dry", "key": path_key(str(self.copy))}, remote=remote)
             self.assertEqual(403, status)
             self.assertEqual({"error": "Show in folder works only on the computer ComfyUI runs on."}, body)
         self.assertEqual(3, len(self.launched))
 
     def test_missing_file(self) -> None:
         self.copy.unlink()
-        status, body = self.reveal({"jobId": "dry", "key": str(self.copy).lower()})
+        status, body = self.reveal({"jobId": "dry", "key": path_key(str(self.copy))})
         self.assertEqual(404, status)
         self.assertIn("copy.civitai.info", body["error"])
         self.assertEqual([], self.launched)
@@ -1059,7 +1062,7 @@ class RevealRouteTests(unittest.TestCase):
 
         response = asyncio.run(
             reveal_response(
-                _RevealRequest({"jobId": "dry", "key": str(self.copy).lower()}),
+                _RevealRequest({"jobId": "dry", "key": path_key(str(self.copy))}),
                 lambda job_id: self.job, launch=fail, platform="win32",
             )
         )

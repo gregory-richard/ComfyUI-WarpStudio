@@ -4,8 +4,10 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
+from comfy_updater import path_identity
 from comfy_updater import path_resolver
 from comfy_updater.model_files import (
     folder_roots,
@@ -56,6 +58,7 @@ class ModelFilesTests(unittest.TestCase):
 
         self.assertTrue(missing_loras([self.root])[0]["id"].endswith(".ckpt"))
 
+    @mock.patch.object(path_identity, "CASE_SENSITIVE", False)  # Windows and macOS volumes
     def test_weights_in_another_case_count_as_on_disk(self):
         _info(self.root / "a.civitai.info")
         (self.root / "A.SafeTensors").write_bytes(b"w")

@@ -10,6 +10,7 @@ import time
 import unittest
 from unittest import mock
 
+from comfy_updater.path_identity import path_key
 from comfy_updater.civitai_client import CivitaiRequestError
 from comfy_updater.comfy_queue import NamingModelError
 from comfy_updater.naming_ai import GROUP_INTRO
@@ -188,7 +189,7 @@ class NamingTests(unittest.TestCase):
         self.assertEqual(row["baseModel"], "Krea 2")
         self.assertEqual(row["liveTitle"], LUMEGRID)
         self.assertFalse(row["metadataOnly"])
-        self.assertEqual(row["key"], str(self.lora / "tidemint - lumegrid (krea2).safetensors").lower())
+        self.assertEqual(row["key"], path_key(str(self.lora / "tidemint - lumegrid (krea2).safetensors")))
         self.assertEqual(summary["entries"], 1)
         self.assertEqual(summary["change"], 1)
         self.assertEqual(summary["flagged"], 0)

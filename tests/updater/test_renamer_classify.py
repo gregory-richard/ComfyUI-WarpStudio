@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from comfy_updater.path_identity import path_key
 from comfy_updater.civitai_client import CivitaiRequestError
 from comfy_updater.rename_store import DecisionStore
 from comfy_updater.renamer import (
@@ -174,7 +175,7 @@ class ClassifyTests(unittest.TestCase):
         row = rows[0]
         self.assertEqual(row["status"], "duplicate")
         self.assertEqual(row["oldStem"], "fotomax - nikra hyperreal - v1.0 (flux2k9b)")
-        self.assertEqual(row["survivorKey"], str(first).lower())
+        self.assertEqual(row["survivorKey"], path_key(str(first)))
         self.assertNotEqual(row["key"], row["survivorKey"])
 
     def test_weights_copy_survives_even_when_it_sorts_later(self) -> None:
@@ -185,7 +186,7 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual([p.entry.stem for p in groups[0].placed], ["fotomax - nikra hyperreal - v1.0 (flux2k9b)"])
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["oldStem"], "fotomax - nikora hyperreal - 1.0 (flux2k9b)")
-        self.assertEqual(rows[0]["survivorKey"], str(weights).lower())
+        self.assertEqual(rows[0]["survivorKey"], path_key(str(weights)))
 
     def test_two_weights_copies_and_a_sidecar_only_copy_keep_a_weights_copy(self) -> None:
         write_entry(self.lora, "a copy", 6, 61, "f00d", weights=False)
@@ -418,7 +419,7 @@ class DuplicateSurvivorTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual(("duplicate", "artmaker - pink rabbit (ill)"), (row["status"], row["oldStem"]))
-        self.assertEqual(str(right).lower(), row["survivorKey"])
+        self.assertEqual(path_key(str(right)), row["survivorKey"])
         self.assertEqual(str(right), row["survivorPath"])
         self.assertEqual("Lemon Tea / Drinking from Cup | Sunny Art", row["liveTitle"])
         self.assertEqual("SunnyArt", row["uploader"])
@@ -475,7 +476,7 @@ class DuplicateSurvivorTests(unittest.TestCase):
         write_entry(self.lora, "sunnyart - lemon tea drinking from cup (ill)", 6, 61, "f00d", weights=False)
         groups, rows = self.run_classify(self.lemon_tea())
         self.assertEqual([p.entry.stem for p in groups[0].placed], ["artmaker - pink rabbit (ill)"])
-        self.assertEqual(str(weights).lower(), rows[0]["survivorKey"])
+        self.assertEqual(path_key(str(weights)), rows[0]["survivorKey"])
         self.assertTrue(rows[0]["metadataOnly"])
         self.assertTrue(rows[0]["nameMatchesInfo"])
 

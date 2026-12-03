@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from comfy_updater.path_identity import path_key
 from comfy_updater import check_records, jobs as jobs_module
 from comfy_updater import routes as routes_module
 from comfy_updater.config_store import ConfigStore
@@ -291,7 +292,7 @@ class DecisionAgainstApplyTests(_RouteCase):
         folder = self.root / "loras"
         folder.mkdir()
         self.row = {
-            "key": str(folder / "old.safetensors").lower(),
+            "key": path_key(str(folder / "old.safetensors")),
             "modelId": "1",
             "versionId": "10",
             "fileKey": "file:10",
