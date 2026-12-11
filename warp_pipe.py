@@ -16,11 +16,11 @@ from typing import Any, ClassVar, Optional
 try:
     from .comfy_updater import model_files
     from .comfy_updater.constants import SUPPORTED_MODEL_EXTENSIONS
-    from .comfy_updater.request_guard import guarded, this_pc_rejection
+    from .comfy_updater.request_guard import guarded, picture_rejection, this_pc_rejection
 except ImportError:
     from comfy_updater import model_files
     from comfy_updater.constants import SUPPORTED_MODEL_EXTENSIONS
-    from comfy_updater.request_guard import guarded, this_pc_rejection
+    from comfy_updater.request_guard import guarded, picture_rejection, this_pc_rejection
 
 logger = logging.getLogger("WarpPipe")
 
@@ -2432,7 +2432,7 @@ def _register_routes() -> None:
         return
 
     # Every JSON route needs the panel's header (see request_guard). The
-    # thumbnail route cannot ask for it, since an <img> sends none.
+    # thumbnail route cannot ask for it, since an <img> sends none; it has its own check.
     @routes.get("/warp-studio/loras")
     @guarded
     async def _loras(request):
@@ -2465,14 +2465,11 @@ def _register_routes() -> None:
 
     @routes.get("/warp-studio/lora/thumbnail")
     async def _thumbnail(request):
-        # An <img> sends no guard header, but it does say where it was asked from:
-        # the panel's own pictures are same-origin, so another site can't even
-        # learn whether a file exists.
-        if (request.headers.get("Sec-Fetch-Site") or "").strip().lower() in (
-            "cross-site",
-            "same-site",
-        ):
-            return web.Response(status=403, text="Cross-site requests are not allowed.")
+        # An <img> sends no guard header, so picture_rejection checks the Host (DNS
+        # rebinding) and where the browser says it was asked from instead.
+        reason = picture_rejection(request.headers, request.host)
+        if reason:
+            return web.Response(status=403, text=reason)
         name = request.query.get("name", "")
         kind = request.query.get("kind", "loras")
         if kind not in {"loras", "embeddings", "checkpoints", "diffusion_models", "missing"}:

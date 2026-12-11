@@ -8,12 +8,15 @@ import {
   collectSends,
   markBefore,
   outputImages,
+  remember,
+  resultKey,
   resultRoles,
   SAVE_IMAGE_ID,
   settleBefore,
   sortedNames,
   stateColors,
   validateRoute,
+  workflowKeyOf,
 } from "./warp_route.js";
 import { addCompareWidget, forwardToCanvas, imageRefs } from "./compare_widget.js";
 
@@ -381,19 +384,55 @@ function addCompare(node, labels) {
   return node._warpCompare;
 }
 
-// Send name -> {promptId, before, final} image refs of its last run. Kept for
-// this page only: the temp files are gone after a ComfyUI restart anyway, and
-// a result is not an edit, so it must not mark the workflow modified or add an
-// undo step. A renamed Send shows whatever its new name last produced.
+// Workflow tab + Send name -> {promptId, before, final} image refs of its last
+// run. Two tabs often hold Sends of the same name (one template, a duplicate),
+// so the name alone would show one tab's result in the other. Kept for this
+// page only: the temp files are gone after a ComfyUI restart anyway, and a
+// result is not an edit, so it must not mark the workflow modified or add an
+// undo step. A renamed Send shows whatever its new name last produced there.
 const results = new Map();
+const MAX_RESULTS = 64;
+
+// While a workflow loads, the canvas already holds the new tab's nodes but the
+// frontend only makes that tab the active one at the end of the load, so the
+// key would still name the old tab: nothing is shown until the load is over.
+let graphLoads = 0;
+
+/** The key of the workflow tab on screen; see workflowKeyOf. */
+function workflowKey() {
+  const workflow =
+    app.extensionManager?.workflow?.activeWorkflow ?? app.workflowManager?.activeWorkflow;
+  return workflowKeyOf(workflow, rootGraph());
+}
 
 /** Show the last result for the Send's current name, or "no result yet". */
 function showResult(node) {
   const compare = node?._warpCompare;
-  if (!compare) return;
-  const result = results.get(widgetNamed(node, "name")?.value);
+  if (!compare || graphLoads > 0) return;
+  const result = results.get(resultKey(workflowKey(), widgetNamed(node, "name")?.value));
   if (result) compare.setPairs(result.before, result.final);
   else compare.setPairs([], []);
+}
+
+function showAllResults() {
+  const root = rootGraph();
+  if (!root) return;
+  for (const s of collectSends(root)) showResult(s.node);
+}
+
+/** Note when a workflow load runs, and show the loaded tab's results after it. */
+function setupLoadWatch() {
+  const original = app.loadGraphData;
+  if (typeof original !== "function") return;
+  app.loadGraphData = async function (...args) {
+    graphLoads++;
+    try {
+      return await original.apply(this, args);
+    } finally {
+      graphLoads--;
+      if (graphLoads === 0) showAllResults();
+    }
+  };
 }
 
 /** Show `img` full size in the Send's compare widget until the next result, or clear it. */
@@ -405,11 +444,12 @@ function drawPreviewInto(sendNode, img) {
 
 // --- Live sampling preview and results -------------------------------------------
 
-// prompt id -> {name, roles, before} of that prompt, taken when it was
-// submitted: the name of the Send that was active (null without a Select or an
-// active Send), execution id -> "final" | "before", and the before images once
-// they came. No node is kept: switching workflow tabs builds new nodes, so the
-// Send that gets a frame or a result is looked up by name in the graph shown now.
+// prompt id -> {workflow, name, roles, before} of that prompt, taken when it
+// was submitted: the key of the workflow tab it came from, the name of the
+// Send that was active (null without a Select or an active Send), execution id
+// -> "final" | "before", and the before images once they came. No node is
+// kept: switching workflow tabs builds new nodes, so the Send that gets a frame
+// or a result is looked up by name, and only while its own tab is on screen.
 const trackedPrompts = new Map();
 const MAX_TRACKED = 32;
 let decodeTicket = 0;
@@ -422,7 +462,12 @@ function currentRun() {
   if (!root) return null;
   const hub = nodesOfType(root, SELECT_ID).length > 0;
   const active = hub ? collectSends(root).find((s) => s.active) : null;
-  return { name: active?.name ?? null, roles: resultRoles(root), before: [] };
+  return {
+    workflow: workflowKey(),
+    name: active?.name ?? null,
+    roles: resultRoles(root),
+    before: [],
+  };
 }
 
 /** What a Save node saved in a run, against the before image of the same run. */
@@ -454,19 +499,16 @@ function hideOwnPreview(node) {
   }
 }
 
-/** The Send of that name in the graph shown now, or null. */
-function sendNamed(name) {
+/** The run's Send, when the tab it was queued from is the one shown and loaded; else null. */
+function sendOf(run) {
   const root = rootGraph();
-  if (!root) return null;
-  return collectSends(root).find((s) => s.name === name)?.node ?? null;
+  if (!root || run?.name == null || graphLoads > 0 || run.workflow !== workflowKey()) return null;
+  return collectSends(root).find((s) => s.name === run.name)?.node ?? null;
 }
 
 function track(promptId, run) {
   if (!promptId || !run) return;
-  trackedPrompts.set(promptId, run);
-  while (trackedPrompts.size > MAX_TRACKED) {
-    trackedPrompts.delete(trackedPrompts.keys().next().value);
-  }
+  remember(trackedPrompts, promptId, run, MAX_TRACKED);
 }
 
 function clearPreview(send) {
@@ -487,7 +529,7 @@ async function showFrame(promptId, blob) {
     return;
   }
   const run = trackedPrompts.get(promptId);
-  const send = run ? sendNamed(run.name) : null;
+  const send = run ? sendOf(run) : null;
   if (ticket !== decodeTicket || !send) {
     bitmap.close?.();
     return;
@@ -504,7 +546,7 @@ function endPrompt(promptId) {
   if (!run) return;
   trackedPrompts.delete(promptId);
   decodeTicket++;
-  clearPreview(sendNamed(run.name));
+  clearPreview(sendOf(run));
 }
 
 /** A tracked prompt's Save Image (final) or marked node (before) has run. */
@@ -523,13 +565,14 @@ function takeResult(detail) {
     }
   }
   if (run.name == null) return;
-  let entry = results.get(run.name);
+  const key = resultKey(run.workflow, run.name);
+  let entry = results.get(key);
   // A new run starts blank: a side it does not produce stays empty.
   if (!entry || entry.promptId !== promptId) entry = { promptId, before: [], final: [] };
   entry[role] = images;
-  results.set(run.name, entry);
-  // No Send of that name here (another tab is shown): it shows when its tab returns.
-  const send = sendNamed(run.name);
+  remember(results, key, entry, MAX_RESULTS);
+  // Its tab is not the one shown (or no Send has that name): it shows when its tab returns.
+  const send = sendOf(run);
   if (!send) return;
   if (role === "final") clearPreview(send);
   showResult(send);
@@ -793,6 +836,7 @@ app.registerExtension({
     };
 
     setupPreviewMirror();
+    setupLoadWatch();
   },
 
   // An output node (Preview Image, say) gives the before image; only one

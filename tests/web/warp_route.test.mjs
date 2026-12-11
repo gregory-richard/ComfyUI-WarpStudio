@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { activate, collectSends, sortedNames, validateRoute } from "../../web/warp_route.js";
+import {
+  activate,
+  collectSends,
+  remember,
+  resultKey,
+  SHARED_WORKFLOW,
+  sortedNames,
+  validateRoute,
+  workflowKeyOf,
+} from "../../web/warp_route.js";
 
 function send(name, index, opts = {}) {
   return {
@@ -122,4 +131,77 @@ test("activate clears others", () => {
 test("sortedNames orders by index", () => {
   const sends = infos(send("Krea 2", 7), send("Flux 2", 1));
   assert.deepEqual(sortedNames(sends), ["Flux 2", "Krea 2"]);
+});
+
+// --- Which workflow tab a run belongs to ---------------------------------------
+
+const GRAPH_ID = "6f1c2d3e-0000-4000-8000-000000000001";
+
+test("workflowKeyOf: the tab's instance id comes first", () => {
+  const tab = { instanceId: "abc", path: "workflows/a.json" };
+  assert.equal(workflowKeyOf(tab, { id: GRAPH_ID }), "tab:abc");
+});
+
+test("workflowKeyOf: two tabs with the same content still differ", () => {
+  const a = { instanceId: "one", path: "workflows/a.json" };
+  const b = { instanceId: "two", path: "workflows/a (2).json" };
+  const graph = { id: GRAPH_ID };
+  assert.notEqual(workflowKeyOf(a, graph), workflowKeyOf(b, graph));
+});
+
+test("workflowKeyOf: a renamed tab keeps its key when it has an instance id", () => {
+  const tab = { instanceId: "abc", path: "workflows/a.json" };
+  const before = workflowKeyOf(tab, null);
+  tab.path = "workflows/b.json";
+  assert.equal(workflowKeyOf(tab, null), before);
+});
+
+test("workflowKeyOf: falls back to the path, then the graph id, then one shared key", () => {
+  assert.equal(
+    workflowKeyOf({ path: "workflows/a.json" }, { id: GRAPH_ID }),
+    "path:workflows/a.json"
+  );
+  assert.equal(workflowKeyOf(null, { id: GRAPH_ID }), `graph:${GRAPH_ID}`);
+  assert.equal(workflowKeyOf({}, { id: GRAPH_ID }), `graph:${GRAPH_ID}`);
+  assert.equal(workflowKeyOf(undefined, undefined), SHARED_WORKFLOW);
+  assert.equal(workflowKeyOf(null, {}), SHARED_WORKFLOW);
+});
+
+test("workflowKeyOf: the all-zero graph id is no id", () => {
+  const zero = { id: "00000000-0000-0000-0000-000000000000" };
+  assert.equal(workflowKeyOf(null, zero), SHARED_WORKFLOW);
+});
+
+test("resultKey: same name in two workflows, two keys; no clash through the separator", () => {
+  assert.notEqual(resultKey("tab:a", "Flux"), resultKey("tab:b", "Flux"));
+  assert.equal(resultKey("tab:a", "Flux"), resultKey("tab:a", "Flux"));
+  assert.notEqual(resultKey("a", "b|c"), resultKey("a|b", "c"));
+  assert.notEqual(resultKey("a", null), resultKey("a", "null"));
+});
+
+test("remember keeps the newest entries up to the bound", () => {
+  const map = new Map();
+  for (const key of ["a", "b", "c"]) remember(map, key, key.toUpperCase(), 2);
+  assert.deepEqual(
+    [...map.entries()],
+    [
+      ["b", "B"],
+      ["c", "C"],
+    ]
+  );
+});
+
+test("remember: writing a key again makes it the newest", () => {
+  const map = new Map();
+  remember(map, "a", 1, 2);
+  remember(map, "b", 2, 2);
+  remember(map, "a", 3, 2);
+  remember(map, "c", 4, 2);
+  assert.deepEqual(
+    [...map.entries()],
+    [
+      ["a", 3],
+      ["c", 4],
+    ]
+  );
 });

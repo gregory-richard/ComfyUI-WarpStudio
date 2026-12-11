@@ -83,6 +83,41 @@ export function sortedNames(sends) {
   return [...sends].sort((a, b) => a.index - b.index).map((s) => s.name);
 }
 
+// --- Which workflow tab a run belongs to ----------------------------------------
+
+/** The key used when the frontend tells nothing about the workflow: one for all tabs. */
+export const SHARED_WORKFLOW = "shared";
+// A graph that never had an id carries this one, so it names no workflow.
+const NO_GRAPH_ID = "00000000-0000-0000-0000-000000000000";
+
+/**
+ * A key for the open workflow tab, the same each time the tab comes back.
+ * The tab's instance id is per open tab and survives a rename; the path also
+ * differs between tabs but changes on a rename; the graph id is stored in the
+ * file, so two tabs of one file share it. This is the order ComfyUI's own
+ * execution store uses to tell which tab a job belongs to.
+ */
+export function workflowKeyOf(workflow, rootGraph) {
+  if (workflow?.instanceId) return `tab:${workflow.instanceId}`;
+  if (workflow?.path) return `path:${workflow.path}`;
+  const id = rootGraph?.id;
+  if (id && id !== NO_GRAPH_ID) return `graph:${id}`;
+  return SHARED_WORKFLOW;
+}
+
+/** The key of a Send's last result: its workflow and its name. */
+export function resultKey(workflow, name) {
+  return JSON.stringify([workflow, name]);
+}
+
+/** Set `key` as the newest entry of `map` and drop the oldest past `max`. */
+export function remember(map, key, value, max) {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > max) map.delete(map.keys().next().value);
+  return map;
+}
+
 // --- Results, the before mark and colours ------------------------------------
 
 export const SAVE_IMAGE_ID = "Save Image Civitai";

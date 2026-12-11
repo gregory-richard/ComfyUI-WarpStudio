@@ -121,8 +121,10 @@ function otherRows(row, rows, match) {
   return rows.filter((other) => other && other !== row && other.key !== row.key && NAMED.has(other.status) && match(other));
 }
 
-function collisionPeers(row, rows) {
-  return otherRows(row, rows, (other) => lower(other.folder) === lower(row.folder) && lower(other.newStem) === lower(row.newStem));
+/* Same file name as the server judges it: exact on Linux, ignoring case on Windows and macOS (and when the server did not say). */
+function collisionPeers(row, rows, caseSensitive) {
+  const same = caseSensitive === true ? (a, b) => String(a ?? "") === String(b ?? "") : (a, b) => lower(a) === lower(b);
+  return otherRows(row, rows, (other) => same(other.folder, row.folder) && same(other.newStem, row.newStem));
 }
 
 function titleClashTitles(row, rows) {
@@ -141,8 +143,9 @@ function versionClashPeers(row, rows) {
 
 /* One flag code in plain words: {text, level, action?}. level is "block"
    (the name cannot be applied as it is), "warn" (check it) or "info".
-   rows (the whole dry run, optional) lets a clash name the other file or model. */
-export function flagInfo(flag, row, rows) {
+   rows (the whole dry run, optional) lets a clash name the other file or model;
+   caseSensitive (the status's word for this PC) decides which names are the same. */
+export function flagInfo(flag, row, rows, caseSensitive) {
   const [kind, arg] = flagParts(flag);
   const parts = (row && row.parts) || {};
   const uploader = String(row?.uploader || "");
@@ -218,7 +221,7 @@ export function flagInfo(flag, row, rows) {
         action: /^https:\/\//i.test(String(row?.foundUrl || "")) ? "found-link" : undefined,
       };
     case "collision": {
-      const peers = collisionPeers(row, rows);
+      const peers = collisionPeers(row, rows, caseSensitive);
       if (!peers.length) return { level: "block", text: "Another file in this folder would get the same name" };
       const names = quoted(peers.map((other) => other.oldStem));
       return {
@@ -257,8 +260,8 @@ export function flagInfo(flag, row, rows) {
   }
 }
 
-export function flagMessage(flag, row, rows) {
-  return flagInfo(flag, row, rows).text;
+export function flagMessage(flag, row, rows, caseSensitive) {
+  return flagInfo(flag, row, rows, caseSensitive).text;
 }
 
 /* Why a kept, duplicate or error row is not renamed, in words. A duplicate's
@@ -572,7 +575,7 @@ export function parseSelection(text, jobId) {
     const removeDup = Array.isArray(data.removeDup) ? data.removeDup.filter((key) => typeof key === "string") : [];
     const deleted = Array.isArray(data.delete) ? data.delete.filter((key) => typeof key === "string") : [];
     return { overrides, removeDup, delete: deleted };
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -616,7 +619,7 @@ function plural(n, one, many) {
 function readLastJob() {
   try {
     return window.localStorage.getItem(LAST_JOB_KEY) || null;
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -625,7 +628,7 @@ function writeLastJob(jobId) {
   try {
     if (jobId) window.localStorage.setItem(LAST_JOB_KEY, jobId);
     else window.localStorage.removeItem(LAST_JOB_KEY);
-  } catch (_) {
+  } catch {
     // per-browser convenience only
   }
 }
@@ -634,7 +637,7 @@ function readUnticked() {
   try {
     const list = JSON.parse(window.localStorage.getItem(UNTICKED_KEY) || "[]");
     return new Set(Array.isArray(list) ? list.filter((key) => typeof key === "string") : []);
-  } catch (_) {
+  } catch {
     return new Set();
   }
 }
@@ -643,7 +646,7 @@ function writeUnticked(set) {
   try {
     if (set.size) window.localStorage.setItem(UNTICKED_KEY, JSON.stringify([...set]));
     else window.localStorage.removeItem(UNTICKED_KEY);
-  } catch (_) {
+  } catch {
     // per-browser convenience only
   }
 }
@@ -662,7 +665,7 @@ function rememberTick(row, on) {
 function readSelection(jobId) {
   try {
     return parseSelection(window.localStorage.getItem(SELECTION_KEY), jobId);
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -675,7 +678,7 @@ function writeSelection(jobId, state) {
     } else {
       window.localStorage.removeItem(SELECTION_KEY);
     }
-  } catch (_) {
+  } catch {
     // per-browser convenience only
   }
 }
@@ -1447,7 +1450,7 @@ export function renderRenameView(container, deps) {
   }
 
   function flagHtml(flag, row, isLocked) {
-    const info = flagInfo(flag, row, store.rows);
+    const info = flagInfo(flag, row, store.rows, store.status?.caseSensitive);
     let action = "";
     if (info.action === "use-maker" && row.parts?.creator) {
       action = ` <button class="cu-inline-btn" data-rn-action="use-maker"${disabledIf(isLocked)}>Use ${esc(row.parts.creator)}</button>`;

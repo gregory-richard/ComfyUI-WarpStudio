@@ -1,5 +1,4 @@
 import unittest
-from pathlib import Path
 
 from comfy_updater.naming_ai import Slot
 from comfy_updater.naming_check import (

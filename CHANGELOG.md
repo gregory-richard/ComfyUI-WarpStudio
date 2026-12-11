@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Security
+
+- **The Gallery's pictures are refused under the wrong host name too**, like every other Warp Studio route, while ComfyUI listens only on this computer. Before, a web page that pointed its own name at your computer (DNS rebinding) could load a model's preview picture and learn which model files you have
+
+### Fixed
+
+- **A Warp Send shows only its own workflow's run**: with two workflow tabs that each hold a Send of the same name, a run queued in one tab showed its live preview and its result in the other tab's Send as well. Each tab keeps its own
+- **On Linux, a rename clash names only the files that really clash**: the panel compared file names without regard to capitals, so it could name a file that differs only in them. It compares names the way the PC's disks do
+- **A base model code is not saved while a job runs**: saving one during a dry run or an apply could change names under the running job. The panel says "A job is already running." and keeps what you typed
+- **Two saves of one data file at the same time no longer share a temporary file**, which could leave the file half-written
+
 ## [1.2.0] - 2026-12-05
 
 ### Security

@@ -56,7 +56,6 @@ addopts = ["--import-mode=importlib"]
 [tool.ruff]
 target-version = "py39"
 line-length = 100
-extend-exclude = ["comfy_updater", "tools", "tests/updater"]
 
 [tool.ruff.lint]
 # Rules are selected explicitly so lint results are a property of this repo
@@ -77,6 +76,17 @@ ignore = [
     "RUF001",
     "RUF003",
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# The Civitai Updater code keeps the style it was written in: only the rules
+# that find mistakes (E4, E7, E9, F) apply to it.
+"comfy_updater/**" = ["I", "RUF", "UP"]
+"tools/**" = ["I", "RUF", "UP"]
+"tests/updater/**" = ["I", "RUF", "UP"]
+
+[tool.ruff.format]
+exclude = ["comfy_updater/**", "tools/**", "tests/updater/**"]
+
 [tool.comfy]
 PublisherId = "gregrichrd"
 DisplayName = "Warp Studio"

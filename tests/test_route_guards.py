@@ -133,6 +133,27 @@ def test_another_site_cannot_ask_for_a_thumbnail(warp_pipe, monkeypatch, tmp_pat
     assert response.status == 403
 
 
+def test_a_thumbnail_asked_for_by_a_rebinding_name_is_refused(warp_pipe, monkeypatch, tmp_path):
+    from comfy_updater import request_guard
+
+    monkeypatch.setattr(request_guard, "_comfy_listen", lambda: "127.0.0.1")
+    monkeypatch.delenv("WARP_STUDIO_TRUSTED_HOSTS", raising=False)
+    handlers = _register(warp_pipe, monkeypatch, tmp_path)
+    url = "/warp-studio/lora/thumbnail?name=none.safetensors&kind=loras"
+
+    refused = _call(
+        handlers[("GET", "/warp-studio/lora/thumbnail")],
+        "GET",
+        url,
+        {"Host": "attacker.example:8188"},
+    )
+    allowed = _call(handlers[("GET", "/warp-studio/lora/thumbnail")], "GET", url, {"Host": HOST})
+
+    assert refused.status == 403
+    assert "attacker.example" in refused.text
+    assert allowed.status == 404
+
+
 def test_a_thumbnail_name_must_be_a_model_file(warp_pipe, monkeypatch, tmp_path):
     root = tmp_path / "loras"
     root.mkdir()

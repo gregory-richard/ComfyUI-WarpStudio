@@ -20,7 +20,7 @@ from .constants import INFO_SIDECAR_SUFFIX, PREVIEW_SIDECAR_SUFFIX, SUPPORTED_MO
 from .naming_scheme import _has_forbidden, stem_problems, target_path
 from .path_identity import path_key
 from .rename_store import RenameJournal, RenameLog
-from .sidecar import read_data_file, read_json, write_json
+from .sidecar import read_json, write_json
 
 TMP_MARKER = ".cu-tmp-"
 SAVED_PATH_FILES = ("last_check.json", "progress.json")
@@ -1115,22 +1115,6 @@ def rewrite_paths(value: Any, mapping: dict[str, str]) -> bool:
     """Point every ``...Path`` value in ``value`` (in place) that names an old path at its new one."""
     lookup = {_norm(old): new for old, new in mapping.items()}
     return bool(lookup) and _rewrite_paths(value, lookup, False)
-
-
-def update_saved_paths(data_dir: Path, mapping: dict[str, str]) -> None:
-    """Point every saved ``…Path`` value that names an old path at its new path."""
-    lookup = {_norm(old): new for old, new in mapping.items()}
-    if not lookup:
-        return
-    for name in SAVED_PATH_FILES:
-        path = Path(data_dir) / name
-        if not path.is_file():
-            continue
-        payload = read_data_file(path)
-        if payload is None:
-            continue  # Unreadable or corrupt: leave it for its owner to handle.
-        if _rewrite_paths(payload, lookup, False):
-            write_json(path, payload)
 
 
 def _rewrite_paths(value: Any, lookup: dict[str, str], under_path_key: bool) -> bool:
