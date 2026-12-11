@@ -1513,8 +1513,9 @@ end in a model extension) in one of ComfyUI's model folders. A `name` with a
 drive, a leading slash or a `..` step finds nothing.
 
 While ComfyUI listens only on this computer (the default, without `--listen`),
-every guarded route also checks the request's `Host`. It must be `localhost`, a
-`*.localhost` name, an IP address, or a name listed in the environment variable
+every guarded route and the thumbnail route also check the request's `Host`.
+It must be `localhost`, a `*.localhost` name, an IP address, or a name listed
+in the environment variable
 `WARP_STUDIO_TRUSTED_HOSTS` (comma-separated, no `https://`). Any other name is
 refused with 403 and a message that names it. This stops DNS rebinding, where a
 web page points its own name at your computer. If you reach a loopback-bound

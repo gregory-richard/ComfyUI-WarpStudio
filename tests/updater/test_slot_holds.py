@@ -337,6 +337,66 @@ class DecisionAgainstApplyTests(_RouteCase):
         self.assertIsNone(self.jobs.held_by())
 
 
+class BaseCodeHoldsTheSlotTests(_RouteCase):
+    PATH = "/warp-studio/updater/rename/base-code"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.base_codes = BaseCodeStore(self.data_dir)
+        _register_rename_routes(
+            self.routes,
+            self.config_store,
+            self.jobs,
+            DecisionStore(self.data_dir),
+            self.base_codes,
+            AnswerCache(self.data_dir),
+            self.journal,
+        )
+
+    def saved_code(self):
+        return BaseCodeStore(self.data_dir).code("SDXL 1.0")
+
+    def test_a_base_code_is_busy_and_not_saved_while_a_job_runs(self) -> None:
+        _hold_job(self.jobs, routes_module.RENAME_APPLY_JOB, self)
+        status, body = self.call("POST", self.PATH, {"baseModel": "SDXL 1.0", "code": "sdxl"})
+        self.assertEqual((409, JOB_RUNNING_ERROR), (status, body["error"]))
+        self.assertIsNone(self.base_codes.code("SDXL 1.0"))
+        self.assertIsNone(self.saved_code())
+
+    def test_a_base_code_is_busy_and_not_saved_while_another_holds_the_slot(self) -> None:
+        hold = self.jobs.hold(routes_module.RENAME_DECISION_HOLD)
+        self.addCleanup(hold.release)
+        status, body = self.call("POST", self.PATH, {"baseModel": "SDXL 1.0", "code": "sdxl"})
+        self.assertEqual((409, JOB_RUNNING_ERROR), (status, body["error"]))
+        self.assertIsNone(self.base_codes.code("SDXL 1.0"))
+        self.assertIsNone(self.saved_code())
+        self.assertEqual(routes_module.RENAME_DECISION_HOLD, self.jobs.held_by())
+
+    def test_a_base_code_saves_holding_the_slot_and_frees_it_after(self) -> None:
+        seen = {}
+        real_set = BaseCodeStore.set
+
+        def set_code(store, base_model, code):
+            seen["held"] = self.jobs.held_by()
+            seen["start"] = self.jobs.start("check-updates", lambda *_: ({}, []))
+            return real_set(store, base_model, code)
+
+        with mock.patch.object(BaseCodeStore, "set", set_code):
+            status, body = self.call("POST", self.PATH, {"baseModel": "SDXL 1.0", "code": "sdxl"})
+        self.assertEqual(200, status, body)
+        self.assertEqual({"SDXL 1.0": "sdxl"}, body["baseCodes"])
+        self.assertEqual("sdxl", self.saved_code())
+        self.assertEqual(routes_module.RENAME_BASE_CODE_HOLD, seen["held"])
+        self.assertIsNone(seen["start"])
+        self.assertIsNone(self.jobs.held_by())
+
+    def test_a_failed_base_code_write_frees_the_slot(self) -> None:
+        with mock.patch.object(BaseCodeStore, "set", side_effect=OSError("locked")):
+            with self.assertRaises(OSError):
+                self.call("POST", self.PATH, {"baseModel": "SDXL 1.0", "code": "sdxl"})
+        self.assertIsNone(self.jobs.held_by())
+
+
 class DeleteHoldsTheSlotTests(_RouteCase):
     def setUp(self) -> None:
         super().setUp()

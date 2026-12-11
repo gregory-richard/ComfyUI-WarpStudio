@@ -118,6 +118,12 @@ class RenameRouteHelperTests(unittest.TestCase):
         self.assertEqual({"pending": True, "steps": 1}, status["journal"])
         self.assertEqual({"SDXL 1.0": "sdxl"}, status["baseCodes"])
 
+    def test_status_tells_the_panel_whether_file_names_are_case_sensitive(self) -> None:
+        for case_sensitive in (True, False):
+            with mock.patch.object(path_identity, "CASE_SENSITIVE", case_sensitive):
+                status = rename_status({}, True, [], RenameJournal(self.data_dir))
+            self.assertIs(case_sensitive, status["caseSensitive"])
+
     def test_status_matches_the_model_regardless_of_slash_and_case(self) -> None:
         status = rename_status({"namingModel": "LLM/Q.safetensors"}, True, ["llm\\q.safetensors"], RenameJournal(self.data_dir))
         self.assertTrue(status["available"])

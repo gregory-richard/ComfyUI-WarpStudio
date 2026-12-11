@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import unittest
 
 from comfy_updater.jobs import JobManager, move_key

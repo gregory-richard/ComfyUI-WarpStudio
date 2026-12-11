@@ -12,6 +12,9 @@ route reads its body or touches the disk:
   ``attacker.example`` can re-resolve its own name to 127.0.0.1 (DNS
   rebinding); its requests are then same-origin and pass every other check, but
   they still name ``attacker.example`` in ``Host``;
+* the thumbnail route, which an ``<img>`` loads, cannot send that header: it gets the
+  same ``Host`` check and refuses ``cross-site`` and ``same-site`` requests instead
+  (``picture_rejection``);
 * when the browser names the request's origin (``Origin``) or reports it as
   cross-site (``Sec-Fetch-Site``), it must be the ComfyUI page itself;
 * a POST body must be sent as ``application/json``. aiohttp's ``request.json()``
@@ -55,14 +58,9 @@ def request_rejection(
     if headers.get(GUARD_HEADER) != GUARD_VALUE:
         return f"Missing {GUARD_HEADER} header."
 
-    if listen is _FROM_COMFY:
-        listen = _comfy_listen()
-    if trusted_hosts is None:
-        trusted_hosts = os.environ.get(TRUSTED_HOSTS_ENV, "")
-    if listens_only_on_loopback(listen):
-        refused = host_rejection(host, parse_trusted_hosts(trusted_hosts))
-        if refused:
-            return refused
+    refused = _loopback_host_rejection(host, listen, trusted_hosts)
+    if refused:
+        return refused
 
     fetch_site = (headers.get("Sec-Fetch-Site") or "").strip().lower()
     if fetch_site == "cross-site":
@@ -80,11 +78,45 @@ def request_rejection(
     return None
 
 
+def picture_rejection(
+    headers,
+    host: str,
+    *,
+    listen=_FROM_COMFY,
+    trusted_hosts: Optional[str] = None,
+) -> str | None:
+    """Return why a request for a picture is refused, or None when it may proceed.
+
+    For a route an ``<img>`` loads, which sends no guard header and no body. It gets
+    the same ``Host`` check as ``request_rejection``, and a browser that reports the
+    request as ``cross-site`` or ``same-site`` is refused: the panel's own pictures
+    are same-origin, so another site cannot even learn whether a file exists.
+    """
+    refused = _loopback_host_rejection(host, listen, trusted_hosts)
+    if refused:
+        return refused
+    if (headers.get("Sec-Fetch-Site") or "").strip().lower() in ("cross-site", "same-site"):
+        return "Cross-site requests are not allowed."
+    return None
+
+
+def _loopback_host_rejection(host: str, listen, trusted_hosts: Optional[str]) -> str | None:
+    """The ``Host`` check, which applies only while ComfyUI listens on this computer alone."""
+    if listen is _FROM_COMFY:
+        listen = _comfy_listen()
+    if trusted_hosts is None:
+        trusted_hosts = os.environ.get(TRUSTED_HOSTS_ENV, "")
+    if listens_only_on_loopback(listen):
+        return host_rejection(host, parse_trusted_hosts(trusted_hosts))
+    return None
+
+
 def guarded(handler):
     """Wrap an aiohttp route handler so a request ``request_rejection`` refuses gets a 403.
 
     Every JSON route of the package uses it: the updater's, the Gallery's and the
-    Prompt Writer's. The thumbnail route cannot, because an ``<img>`` sends no header.
+    Prompt Writer's. The thumbnail route cannot, because an ``<img>`` sends no header;
+    it uses ``picture_rejection``.
     """
 
     @functools.wraps(handler)

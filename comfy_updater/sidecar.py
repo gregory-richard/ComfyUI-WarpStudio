@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -145,7 +146,8 @@ def quarantine_corrupt_file(path: Path) -> Path:
 def write_json(path: Path, payload: dict, *, compact: bool = False, durable: bool = False) -> None:
     """Write through a temporary file. ``compact`` drops the indent; ``durable`` syncs it to disk first."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(f"{path.suffix}.tmp")
+    # A name of its own, so two writers of one path never share a temporary file.
+    tmp_path = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     text = json.dumps(payload, separators=(",", ":")) if compact else json.dumps(payload, indent=2)
     try:
         with open(tmp_path, "w", encoding="utf-8") as handle:

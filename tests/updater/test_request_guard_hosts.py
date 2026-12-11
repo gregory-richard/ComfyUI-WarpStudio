@@ -18,6 +18,7 @@ from comfy_updater.request_guard import (
     host_rejection,
     listens_only_on_loopback,
     parse_trusted_hosts,
+    picture_rejection,
     request_rejection,
 )
 
@@ -96,6 +97,44 @@ class TrustedHostsEnvTests(unittest.TestCase):
             self.assertIsNone(request_rejection("GET", PANEL, "tunnel.example", listen="127.0.0.1"))
         with patch.dict("os.environ", {TRUSTED_HOSTS_ENV: ""}):
             self.assertIsNotNone(request_rejection("GET", PANEL, "tunnel.example", listen="127.0.0.1"))
+
+
+class PictureRejectionTests(unittest.TestCase):
+    def test_a_rebinding_host_is_refused_on_a_loopback_only_comfy(self) -> None:
+        reason = picture_rejection({}, "attacker.example:8188", listen="127.0.0.1", trusted_hosts="")
+        self.assertIn('"attacker.example"', reason)
+
+    def test_localhost_an_ip_literal_and_a_trusted_host_are_allowed(self) -> None:
+        for host in ("localhost:8188", "127.0.0.1:8188", "[::1]:8188", "comfy.example.net"):
+            self.assertIsNone(
+                picture_rejection({}, host, listen="127.0.0.1", trusted_hosts="comfy.example.net"), host
+            )
+
+    def test_the_host_is_not_checked_when_comfy_listens_on_the_network(self) -> None:
+        for listen in ("0.0.0.0", "::", "192.168.1.20", None):
+            self.assertIsNone(picture_rejection({}, "attacker.example", listen=listen, trusted_hosts=""), listen)
+
+    def test_another_site_is_refused(self) -> None:
+        for site in ("cross-site", "same-site", " Cross-Site "):
+            headers = CIMultiDict({"Sec-Fetch-Site": site})
+            self.assertEqual(
+                "Cross-site requests are not allowed.",
+                picture_rejection(headers, "127.0.0.1:8188", listen="127.0.0.1", trusted_hosts=""),
+                site,
+            )
+
+    def test_the_pages_own_picture_needs_no_guard_header(self) -> None:
+        for site in ("same-origin", "none"):
+            headers = CIMultiDict({"Sec-Fetch-Site": site})
+            self.assertIsNone(picture_rejection(headers, "127.0.0.1:8188", listen="127.0.0.1", trusted_hosts=""))
+        self.assertIsNone(picture_rejection(CIMultiDict(), "localhost:8188", listen="127.0.0.1", trusted_hosts=""))
+
+    def test_the_host_is_read_from_the_environment_and_comfy_by_default(self) -> None:
+        with patch.object(request_guard, "_comfy_listen", return_value="127.0.0.1"):
+            with patch.dict("os.environ", {TRUSTED_HOSTS_ENV: "tunnel.example"}):
+                self.assertIsNone(picture_rejection({}, "tunnel.example"))
+            with patch.dict("os.environ", {TRUSTED_HOSTS_ENV: ""}):
+                self.assertIsNotNone(picture_rejection({}, "tunnel.example"))
 
 
 class ListenTests(unittest.TestCase):

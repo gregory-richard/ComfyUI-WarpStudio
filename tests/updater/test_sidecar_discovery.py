@@ -207,5 +207,41 @@ class SidecarDiscoveryTests(unittest.TestCase):
             )
 
 
+class WriteJsonTemporaryFileTests(unittest.TestCase):
+    def test_a_write_leaves_no_temporary_file_beside_the_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir) / "a.civitai.info"
+            write_json(target, {"id": 1})
+            self.assertEqual(["a.civitai.info"], sorted(path.name for path in Path(tmpdir).iterdir()))
+
+    def test_a_failed_write_leaves_no_temporary_file_and_keeps_the_old_content(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir) / "a.civitai.info"
+            write_json(target, {"id": 1})
+            with patch.object(Path, "replace", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    write_json(target, {"id": 2})
+            self.assertEqual(["a.civitai.info"], sorted(path.name for path in Path(tmpdir).iterdir()))
+            self.assertEqual({"id": 1}, read_json(target))
+
+    def test_two_writes_to_one_path_do_not_share_a_temporary_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir) / "a.civitai.info"
+            opened: list[str] = []
+            real_open = open
+
+            def recording_open(file, *args, **kwargs):
+                opened.append(Path(file).name)
+                return real_open(file, *args, **kwargs)
+
+            with patch("comfy_updater.sidecar.open", recording_open, create=True):
+                write_json(target, {"id": 1})
+                write_json(target, {"id": 2})
+
+            self.assertEqual(2, len(opened))
+            self.assertEqual(2, len(set(opened)))
+            self.assertTrue(all(name != "a.civitai.info" and name.endswith(".tmp") for name in opened))
+
+
 if __name__ == "__main__":
     unittest.main()

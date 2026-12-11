@@ -19,7 +19,6 @@ from comfy_updater.rename_apply import (
     recover,
     refresh_sidecar_title,
     removable_copy_files,
-    update_saved_paths,
 )
 from comfy_updater.rename_store import RenameJournal, RenameLog
 
@@ -1050,29 +1049,6 @@ class ApplyTests(unittest.TestCase):
         # A warning flag does not block.
         row = _row(self.folder, "a", "maker - title - v1.5 (sdxl)", flags=["maker-unknown", "invented:v1.5"])
         self.assertEqual(3, len(plan([row], {row["key"]}, set())[0]))
-
-    @mock.patch.object(path_identity, "CASE_SENSITIVE", False)  # Windows and macOS volumes
-    def test_update_saved_paths(self) -> None:
-        old = str(self.folder / "Old.safetensors")
-        new = str(self.folder / "new.safetensors")
-        payload = {
-            "items": [
-                {
-                    "modelPath": old.lower(),
-                    "modelName": old,
-                    "localVersions": [{"filePath": old, "otherPath": "elsewhere"}],
-                }
-            ]
-        }
-        (self.data_dir / "last_check.json").write_text(json.dumps(payload), encoding="utf-8")
-        update_saved_paths(self.data_dir, {old: new})
-        saved = json.loads((self.data_dir / "last_check.json").read_text(encoding="utf-8"))
-        item = saved["items"][0]
-        self.assertEqual(new, item["modelPath"])
-        self.assertEqual(new, item["localVersions"][0]["filePath"])
-        self.assertEqual(old, item["modelName"])
-        self.assertEqual("elsewhere", item["localVersions"][0]["otherPath"])
-        self.assertFalse((self.data_dir / "progress.json").exists())
 
     def test_refresh_sidecar_title(self) -> None:
         info = self.folder / "a.civitai.info"

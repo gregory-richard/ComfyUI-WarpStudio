@@ -111,7 +111,7 @@ function readGalleryArrange() {
       groupBy: GALLERY_GROUPS.some((o) => o.value === saved?.groupBy) ? saved.groupBy : fallback.groupBy,
       sort: GALLERY_SORTS.some((o) => o.value === saved?.sort) ? saved.sort : fallback.sort,
     };
-  } catch (_) {
+  } catch {
     return fallback;
   }
 }
@@ -119,7 +119,7 @@ function readGalleryArrange() {
 function writeGalleryArrange(value) {
   try {
     globalThis.localStorage?.setItem(GALLERY_ARRANGE_KEY, JSON.stringify(value));
-  } catch (_) {
+  } catch {
     // not remembered; the Gallery works the same
   }
 }
@@ -619,7 +619,7 @@ async function loadCachedResults() {
     state.checkFacets = { modelTypes: [], baseModels: [] };
     applyFacets(mergedFacets());
     await loadResultPage(true);
-  } catch (_) {
+  } catch {
     // cache load is best-effort
   } finally {
     state.startupLoading = false;
@@ -2002,7 +2002,7 @@ const rowAskTimers = new Map();
 function parseSlot(acts) {
   try {
     return JSON.parse(acts?.dataset.slot || "null");
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -2407,7 +2407,7 @@ async function loadModelStats() {
     state.modelStats = next;
     // Every card shows the numbers, and the categories come with them.
     if (state.galleryLoaded) state.galleryView?.rerender();
-  } catch (_) {
+  } catch {
     // no numbers; the sorts fall back to name
   }
 }
@@ -2566,7 +2566,7 @@ function watchDownloads() {
       } else if ([...state.downloads.values()].some((r) => r.state === "done" && !wasDone.has(r.id))) {
         await refreshAfterAction();
       }
-    } catch (error) {
+    } catch {
       // A missed tick is not an error; the next one reads again.
     } finally {
       inFlight = false;
@@ -2946,7 +2946,7 @@ async function loadModeCounts() {
       applyFacets(mergedFacets());
       renderFilters();
     }
-  } catch (_) {
+  } catch {
     // the counts stay as they were
   }
   renderViewSwitch();
@@ -3416,7 +3416,7 @@ function shortDate(isoString) {
     const m = String(d.getMonth() + 1).padStart(2, "0");
     const day = String(d.getDate()).padStart(2, "0");
     return `${y}-${m}-${day}`;
-  } catch (_) {
+  } catch {
     return "";
   }
 }
@@ -3449,7 +3449,7 @@ async function copyToClipboard(text) {
     try {
       await navigator.clipboard.writeText(text);
       return true;
-    } catch (_) {
+    } catch {
       // fall through to the legacy path
     }
   }
@@ -3464,7 +3464,7 @@ async function copyToClipboard(text) {
     const copied = document.execCommand("copy");
     scratch.remove();
     return copied;
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -3671,7 +3671,7 @@ function fetchLocalPreview(path, urls = state.localPreviewUrls) {
       }
       urls.add(url);
       return url;
-    } catch (error) {
+    } catch {
       return null;
     }
   })();
@@ -3683,7 +3683,7 @@ async function errorMessage(response) {
   try {
     const data = await response.json();
     if (data && typeof data.error === "string" && data.error) return data.error;
-  } catch (_) {
+  } catch {
     // fall through to the generic status message
   }
   return `HTTP ${response.status}`;

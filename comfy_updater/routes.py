@@ -87,6 +87,7 @@ from .naming_ai import SYSTEM_PROMPT
 from .naming_phase import NamingDeps, PhaseControl, naming_tasks, run_naming
 from .naming_check import base_named_by, base_vocabulary, name_check_flags, needs_review, users_own_words, xl_is_base
 from .naming_scheme import NameParts, assemble, format_part, parse_stem
+from . import path_identity
 from .path_identity import path_key
 from .release_files import owned_file, release_files
 from .path_resolver import custom_path_problem, normalize_model_types, resolve_model_roots
@@ -1092,6 +1093,7 @@ JOB_RUNNING_ERROR = "A job is already running."
 # What holds the job slot, for the short file-changing routes that are not jobs (JobManager.hold).
 RENAME_RECOVERY_HOLD = "rename-recovery"
 RENAME_DECISION_HOLD = "rename-decision"
+RENAME_BASE_CODE_HOLD = "rename-base-code"
 DELETE_HOLD = "delete"
 CHECK_JOB = "check-updates"
 DOWNLOAD_PAUSE_ERROR = "The naming model download cannot be paused. Stop it to cancel; it then starts over."
@@ -1292,7 +1294,14 @@ def _register_rename_routes(
         problem = _base_code_problem(code)
         if problem:
             return web.json_response({"error": problem}, status=400)
-        base_codes.set(base_model, code)
+        # An apply reads and writes the codes while it runs, and a dry run builds names from them.
+        hold = job_manager.hold(RENAME_BASE_CODE_HOLD)
+        if hold is None:
+            return busy()
+        try:
+            await in_held_thread(hold, lambda: base_codes.set(base_model, code))
+        finally:
+            hold.release()
         return web.json_response({"baseCodes": base_codes.all()})
 
     @routes.post("/warp-studio/updater/jobs/rename-apply")
@@ -2683,6 +2692,8 @@ def rename_status(config: dict, has_textgen: bool, models: list[str], journal, *
         "journal": _journal_status(journal),
         "baseCodes": base_codes.all() if base_codes is not None else {},
         "canRemoveDuplicates": send2trash_available(),
+        # The panel's collision check compares names the way this PC's disks do.
+        "caseSensitive": path_identity.CASE_SENSITIVE,
     }
 
 
