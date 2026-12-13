@@ -9,7 +9,7 @@ Every step that completes is appended to the rename log (``RenameLog``), if one 
 A file moving to another folder makes that folder when it is missing; a folder the
 files moved out of goes once nothing but empty folders is left in it, unless it is a
 model root or above one. Finishing an interrupted run does the same; undoing it makes
-the old folders again and removes the new ones it empties.
+the old folders again and removes the new ones it empties, if the run made them.
 """
 
 from __future__ import annotations
@@ -668,6 +668,11 @@ def apply_steps(
     # Removals run first so the names they free are free when a survivor is renamed.
     steps = trash_steps + [step for _entry, entry_steps in ordered for step in entry_steps]
     made = _missing(_moved_folders(steps, "to"))
+    # Journaled: undo removes only a folder the run made, never one the user had.
+    made_keys = {_norm(folder) for folder in made}
+    for step in steps:
+        if step.get("kind") == "rename" and _norm(Path(step["to"]).parent) in made_keys:
+            step["madeFolder"] = True
     run_id = journal.begin(steps, dry_run_job_id)
     record = _recorder(log, run_id, dry_run_job_id)
     groups = _group(steps)
@@ -1011,7 +1016,8 @@ def recover(
     undone (a locked file), and any file still under a temporary name, so the
     same action can be tried again. A folder the files moved out of goes once
     only empty folders are left in it, as does a folder made for files that then
-    could not move; ``roots`` (the model roots) never go.
+    could not move; ``roots`` (the model roots) never go. Undo removes a new folder
+    only when the journal marks it as made by the run (``madeFolder``).
     """
     if action not in ("finish", "undo"):
         raise ValueError(f"unknown recovery action {action!r}")
@@ -1031,7 +1037,8 @@ def recover(
     put_back: set = set()
     if action == "undo":
         done, skipped, retry, put_back = _undo_run(steps, run_id, record)
-        left = _moved_folders([steps[index] for index in sorted(put_back)], "to")
+        # Of the folders the files went back out of, only those the run made; one the user had stays.
+        left = _moved_folders([steps[index] for index in sorted(put_back) if steps[index].get("madeFolder")], "to")
     finished: list[dict] = []
     finishing = _group(steps) if action == "finish" else []
     for entry, indices in finishing:

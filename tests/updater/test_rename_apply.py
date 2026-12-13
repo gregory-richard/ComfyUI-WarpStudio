@@ -1383,6 +1383,22 @@ class FolderTests(unittest.TestCase):
         self.assertEqual([], result["skipped"])
         self.assertIsNone(RenameJournal(self.data_dir).pending())
 
+    def test_undo_keeps_a_folder_that_was_there_before_the_run(self) -> None:
+        self.new.mkdir()  # made by the user, empty, before the run
+        other = self.root / "flux"
+        other.mkdir()
+        _make(other, "c")
+        rows = self._moving("maker - a") + [self._along("my own training"), _row(other, "c", "c2")]
+        self._crash_after(rows, 2)
+        self.assertFalse(self.old.exists())
+
+        result = recover(RenameJournal(self.data_dir), "undo", roots=[self.root])
+        self.assertEqual(self._files("maker - a (zit)", "my own training"), _names(self.old))
+        self.assertTrue(self.new.is_dir(), "not made by the run: undo leaves it, emptied")
+        self.assertEqual(set(), _names(self.new))
+        self.assertEqual({rows[0]["key"], rows[1]["key"]}, set(result["done"]))
+        self.assertIsNone(RenameJournal(self.data_dir).pending())
+
     def test_undo_leaves_a_folder_that_holds_other_files(self) -> None:
         self.new.mkdir()
         _make(self.new, "other - c (z-image-turbo)")

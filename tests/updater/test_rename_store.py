@@ -268,6 +268,21 @@ class RenameStoreTests(unittest.TestCase):
             # Absent fields stay absent.
             self.assertEqual({"kind", "from", "to", "entry", "done"}, set(steps[2]))
 
+    def test_journal_keeps_the_mark_of_a_folder_the_run_makes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            journal = RenameJournal(data_dir)
+            journal.begin([
+                {"kind": "rename", "from": "a/b.safetensors", "to": "c/b.safetensors", "entry": "b", "madeFolder": True},
+                {"kind": "rename", "from": "a/d.safetensors", "to": "a/e.safetensors", "entry": "d"},
+            ])
+            steps = RenameJournal(data_dir).pending()["steps"]
+            self.assertIs(True, steps[0]["madeFolder"])
+            self.assertNotIn("madeFolder", steps[1])
+            # Still there for a second recovery attempt.
+            journal.keep_only([0])
+            self.assertIs(True, RenameJournal(data_dir).pending()["steps"][0]["madeFolder"])
+
     def test_marking_steps_done_is_synced(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             journal = RenameJournal(Path(tmpdir))

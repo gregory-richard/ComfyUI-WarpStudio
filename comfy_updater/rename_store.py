@@ -374,9 +374,10 @@ class AnswerCache(_JsonStore):
 
 def _journal_step(step: dict) -> dict:
     """The fields recovery reads. A deletion's ``delete`` (no kept copy to compare
-    with) and a rename's ``suffix`` (its temporary name) go along when present."""
+    with), a rename's ``suffix`` (its temporary name) and ``madeFolder`` (its folder
+    did not exist before the run: undo may remove it) go along when present."""
     saved = {"kind": step.get("kind"), "from": step.get("from"), "to": step.get("to"), "entry": step.get("entry")}
-    for name in ("delete", "suffix"):
+    for name in ("delete", "suffix", "madeFolder"):
         if name in step:
             saved[name] = step[name]
     saved["done"] = False
