@@ -171,6 +171,14 @@ class NamingTests(unittest.TestCase):
         self.assertEqual(len(matches), 1, rows)
         return matches[0]
 
+    def test_the_folder_moves_know_the_model_roots(self) -> None:
+        # A tag folder never moves a model root, nor goes outside them all (rename_folders.plan_moves).
+        models = self.lumegrid()
+        generator = FakeGenerator({LUMEGRID: "title: lumegrid realism\noriginal:\nversion 1: zest preview fix"})
+        with mock.patch.object(renamer, "plan_moves") as plan_moves:
+            self.dry_run(models, generator)
+        self.assertEqual([str(self.lora), str(self.unet)], plan_moves.call_args.kwargs["roots"])
+
     def test_lumegrid_row(self) -> None:
         models = self.lumegrid()
         generator = FakeGenerator({LUMEGRID: "title: lumegrid realism\noriginal:\nversion 1: zest preview fix"})

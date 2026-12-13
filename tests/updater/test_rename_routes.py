@@ -241,6 +241,25 @@ class RenameRouteHelperTests(unittest.TestCase):
         self.decisions.set_version("10", "v4")
         self.assertEqual([a, b], reassemble_rows(rows, self.decisions, self.base_codes, listing, model_id="1"))
 
+    def test_a_recheck_never_moves_a_model_root(self) -> None:
+        zit, anima = self.root / "zit", self.root / "anima"
+        parts = {"creator": "maker", "title": "t", "version": "", "precision": "", "base": "z-image-turbo"}
+        rows = [
+            _row(zit, f"maker - t{n} (zit)", f"maker - t{n} (z-image-turbo)", model_id="2", version_id=f"2{n}",
+                 parts=dict(parts, title=f"t{n}"))
+            for n in range(5)
+        ]
+        rows += [
+            _row(anima, f"maker - a{n} (anima)", f"maker - a{n} (anima)", model_id="3", version_id=f"3{n}",
+                 parts=dict(parts, title=f"a{n}", base="anima"))
+            for n in range(3)
+        ]
+        # Each tag folder a model root of its own: z-image-turbo beside zit is outside them all.
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="9", roots=[zit, anima])
+        self.assertFalse(any(row.get("newFolder") for row in rows))
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="9", roots=[self.root])
+        self.assertEqual({str(self.root / "z-image-turbo")}, {row.get("newFolder") for row in rows[:5]})
+
     def test_a_recheck_gives_clashing_versions_the_users_own_names(self) -> None:
         parts = {"creator": "maker", "title": "speed", "version": "v2.2", "precision": "", "base": "sdxl"}
         high = _row(self.folder, "maker - speed - 4steps - high (sdxl)", "maker - speed - v2.2 (sdxl)", version_id="10",

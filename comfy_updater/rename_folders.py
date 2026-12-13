@@ -52,6 +52,21 @@ def _name(folder: str) -> str:
     return os.path.basename(os.path.normpath(str(folder))).lower()
 
 
+def _root_keys(roots: Iterable) -> Set[str]:
+    return {path_key(_norm(str(root))) for root in roots if str(root)}
+
+
+def _may_leave(folder: str, target: str, roots: Set[str]) -> bool:
+    """Whether a tag folder's files may go from ``folder`` to the new ``target`` folder: never out of a
+    model root itself, never to a folder outside every root. Anything goes when no roots are known."""
+    if not roots:
+        return True
+    if path_key(_norm(folder)) in roots:
+        return False
+    here = path_key(_norm(target))
+    return any(here == top or here.startswith(top.rstrip(os.sep) + os.sep) for top in roots)
+
+
 def _code(row: dict) -> str:
     """The base code a row ends up with: the new name's, or its current name's when it keeps it."""
     if row.get("status") in NAMED:
@@ -114,7 +129,7 @@ def tag_libraries(homes: dict, rows: List[dict]) -> Set[str]:
     return {parent for parent, folders in named.items() if 2 * sum(folders.values()) >= len(folders)}
 
 
-def _folder_moves(homes: dict, libraries: Set[str]) -> Dict[str, str]:
+def _folder_moves(homes: dict, libraries: Set[str], roots: Set[str]) -> Dict[str, str]:
     codes: Dict[str, List[str]] = {}
     paths: Dict[str, str] = {}
     for (parent, code), home in homes.items():
@@ -127,22 +142,27 @@ def _folder_moves(homes: dict, libraries: Set[str]) -> Dict[str, str]:
             continue  # the home of two tags evenly: neither names it
         code = found[0]
         home = os.path.normpath(paths[key])
-        if _name(home) != code.lower() and bare_name(code):
-            moves[key] = os.path.join(os.path.dirname(home), code)
+        target = os.path.join(os.path.dirname(home), code)
+        if _name(home) != code.lower() and bare_name(code) and _may_leave(home, target, roots):
+            moves[key] = target
     return moves
 
 
-def tag_folder_moves(rows: List[dict]) -> Dict[str, str]:
+def tag_folder_moves(rows: List[dict], *, roots: Iterable = ()) -> Dict[str, str]:
     """{normalised home folder: the folder it moves to} for the homes in a tag library not named after their tag.
 
     The new folder is the one named after the tag beside the home; a tag that
-    is no plain folder name (``bare_name``) moves nothing.
+    is no plain folder name (``bare_name``) moves nothing. With the model
+    ``roots`` given, a home that is a root itself, or whose new folder would be
+    outside every root, moves nothing.
     """
     homes = home_folders(rows)
-    return _folder_moves(homes, tag_libraries(homes, rows))
+    return _folder_moves(homes, tag_libraries(homes, rows), _root_keys(roots))
 
 
-def _named_target(row: dict, folder: str, homes: dict, libraries: Set[str], moving: Dict[str, str]) -> str:
+def _named_target(
+    row: dict, folder: str, homes: dict, libraries: Set[str], moving: Dict[str, str], roots: Set[str]
+) -> str:
     """Where a named row in a home goes: its tag's home, or the folder that home moves to; else, in a
     tag library, the folder named after its tag beside its own (a split). "" when it has none."""
     code = _code(row)
@@ -153,7 +173,8 @@ def _named_target(row: dict, folder: str, homes: dict, libraries: Set[str], movi
     if home:
         return moving.get(_norm(home), home)
     if parent in libraries and bare_name(code) and _name(folder) != code.lower():
-        return os.path.join(os.path.dirname(os.path.normpath(folder)), code)
+        target = os.path.join(os.path.dirname(os.path.normpath(folder)), code)
+        return target if _may_leave(folder, target, roots) else ""
     return ""
 
 
@@ -191,7 +212,7 @@ def _move_with_folder(row: dict, target: str, folder_flags: List[str]) -> None:
     )
 
 
-def plan_moves(rows: List[dict], *, skip_flags: Iterable[str] = ("base-conflict",)) -> None:
+def plan_moves(rows: List[dict], *, skip_flags: Iterable[str] = ("base-conflict",), roots: Iterable = ()) -> None:
     """Set ``newFolder`` on the rows that move (and drop it elsewhere).
 
     A named row in a home moves to its tag's home when that is another folder;
@@ -201,9 +222,12 @@ def plan_moves(rows: List[dict], *, skip_flags: Iterable[str] = ("base-conflict"
     does not name, under their own names; not a duplicate, which is offered
     for the Recycle Bin instead. A row that only moves becomes a "change". A
     row whose base Civitai may have wrong (a ``base-conflict`` flag) stays where
-    it is. Planning again first restores the unnamed rows an earlier plan moved.
+    it is. With the model ``roots`` given, no file leaves a root for a tag folder
+    (a root is never a home that moves, nor split) and no tag folder is outside
+    every root. Planning again first restores the unnamed rows an earlier plan moved.
     """
     skip = set(skip_flags)
+    tops = _root_keys(roots)
     earlier: Dict[int, Tuple[str, List[str]]] = {}
     for row in rows:
         restored = _restore_unnamed(row)
@@ -211,7 +235,7 @@ def plan_moves(rows: List[dict], *, skip_flags: Iterable[str] = ("base-conflict"
             earlier[id(row)] = restored
     homes = home_folders(rows)
     libraries = tag_libraries(homes, rows)
-    moving = _folder_moves(homes, libraries)
+    moving = _folder_moves(homes, libraries, tops)
     base_homes = {_norm(folder) for folder in homes.values()}
     for row in rows:
         moved = bool(row.pop("newFolder", None))
@@ -225,7 +249,9 @@ def plan_moves(rows: List[dict], *, skip_flags: Iterable[str] = ("base-conflict"
                 same = bool(old_target) and _norm(old_target) == _norm(moving[here])
                 _move_with_folder(row, moving[here], found if same else [])
             continue
-        target = "" if doubtful or here not in base_homes else _named_target(row, folder, homes, libraries, moving)
+        target = (
+            "" if doubtful or here not in base_homes else _named_target(row, folder, homes, libraries, moving, tops)
+        )
         if target and _norm(target) != here:
             row["newFolder"] = target
             if row.get("status") == "unchanged":

@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from aiohttp import web
 
@@ -107,6 +107,7 @@ from .renamer import (
     _mark_version_clashes,
     _names_from_files,
     _parts_flags,
+    renamed_roots,
     run_dry_run,
     title_clash_models,
 )
@@ -1270,8 +1271,14 @@ def _register_rename_routes(
         listing = await in_held_thread(
             hold, lambda: {path_key(folder): _disk_stems(Path(folder)) for folder in folders}
         )
+        # The model roots as the dry run finds them: a tag folder never moves one.
+        config = config_store.get()
+        roots = await in_held_thread(
+            hold,
+            lambda: renamed_roots(resolve_model_roots(config, list(RENAME_TYPES), include_custom_paths=True)),
+        )
         result = reassemble_rows(
-            rows, decisions, base_codes, listing, model_id=model_id, asked_again=asked_again
+            rows, decisions, base_codes, listing, model_id=model_id, asked_again=asked_again, roots=roots
         )
         if dry_runs is not None and dry_runs.job_id() == job.id:
             # Copied here, before the next request can edit the rows; written off the loop.
@@ -2763,12 +2770,14 @@ def reassemble_rows(
     *,
     model_id: str,
     asked_again: bool = False,
+    roots: Iterable = (),
 ) -> list[dict]:
     """Rebuild one model's rows from their parts and the saved decisions; no AI.
 
     ``rows`` is the whole dry run (its dicts are updated in place, so the job keeps
     the result); ``folder_listing`` maps each lowercased folder of the model to the
-    lowercased stems on disk there. Collisions and existing names are rechecked for
+    lowercased stems on disk there; ``roots`` are the model roots, which no tag
+    folder moves or leaves (``plan_moves``). Collisions and existing names are rechecked for
     every row in those folders, version clashes for the model's rows, and title
     clashes for every row. Returns the model's rows plus every other row whose
     name, flags or selection changed (other models' rows in the same folders, or
@@ -2796,7 +2805,7 @@ def reassemble_rows(
     # Versions still alike: the user's own names, as on the dry run.
     _names_from_files(mine, decided)
     # A base that changed (the version's own name, a new code) moves the file as on the dry run.
-    plan_moves(rows)
+    plan_moves(rows, roots=[str(root) for root in roots])
     for row in mine:
         target = str(row.get("newFolder") or "")
         if target:

@@ -146,6 +146,11 @@ def _found_identity(info: dict, found: dict, sha256: str, path: Path) -> Optiona
     return model_id, version_id
 
 
+def renamed_roots(roots: Dict[str, List[Path]]) -> List[Path]:
+    """The model roots of the renamed types, in one list."""
+    return [root for model_type, paths in roots.items() if model_type in RENAME_TYPES for root in paths]
+
+
 def collect_entries(roots: Dict[str, List[Path]]) -> List[Entry]:
     """Every entry with a Civitai identity, or with info the preview fallback found, in the renamed
     folders, weights or metadata-only."""
@@ -1649,10 +1654,11 @@ def name_groups(
         namer.flag_title_clashes()
 
 
-def place_moves(rows: List[dict]) -> None:
+def place_moves(rows: List[dict], roots: Iterable[Path] = ()) -> None:
     """Files filed under another base's folder move to their base's folder; the names
-    are then checked against what is already in the folders they move into."""
-    plan_moves(rows)
+    are then checked against what is already in the folders they move into. ``roots``
+    are the model roots: a tag folder never moves one, nor goes outside them all."""
+    plan_moves(rows, roots=[str(root) for root in roots])
     moving = [row for row in rows if row.get("newFolder")]
     if not moving:
         return
@@ -1820,7 +1826,7 @@ def run_dry_run(
         with lock:
             # Whenever naming ends (done, stopped or failed), before the run's rows are final.
             namer.flag_title_clashes()
-            place_moves(rows)
+            place_moves(rows, renamed_roots(roots))
             stop.set()
         # A cancelled fetch ends within a request. After a NamingModelError or a fetch error
         # one Civitai request may still be in flight and outlive the run: the client's

@@ -239,6 +239,30 @@ class TagFolderTests(unittest.TestCase):
         self.assertEqual({_norm(ROOT)}, tag_libraries(home_folders(rows), rows))
         self.assertEqual({_norm(folder("zit")): folder("z-image-turbo")}, tag_folder_moves(rows))
 
+    def test_a_home_that_is_a_model_root_never_moves(self) -> None:
+        # Each tag folder registered as a model root of its own (extra_model_paths): a folder
+        # beside one is outside every root, so neither the home nor a split leaves it.
+        own = kept_row("me - my training (zit)", "zit")
+        base = row("klein base", "zit", "flux.2-klein-9b-base", old_base="zit")
+        rows = zit_library(own, base)
+        roots = [folder("zit"), folder("anima")]
+        self.assertEqual({}, tag_folder_moves(rows, roots=roots))
+        plan_moves(rows, roots=roots)
+        self.assertFalse(any("newFolder" in r for r in rows))
+        self.assertTrue(all(r["folder"] == folder("zit") for r in rows[:5] + [own, base]))
+        self.assertEqual("kept", own["status"])
+
+    def test_a_tag_home_under_a_model_root_still_moves(self) -> None:
+        base = row("klein base", "zit", "flux.2-klein-9b-base", old_base="zit")
+        rows = zit_library(base)
+        plan_moves(rows, roots=[ROOT.upper()])  # the root in another case: one folder on Windows and macOS
+        if path_key("A") == path_key("a"):
+            self.assertEqual({folder("z-image-turbo")}, {r["newFolder"] for r in rows[:5]})
+            self.assertEqual(folder("flux.2-klein-9b-base"), base["newFolder"])
+        plan_moves(rows, roots=[ROOT])
+        self.assertEqual({folder("z-image-turbo")}, {r["newFolder"] for r in rows[:5]})
+        self.assertEqual(folder("flux.2-klein-9b-base"), base["newFolder"])
+
     def test_a_named_file_follows_its_home_to_its_new_folder(self) -> None:
         stray = row("stray", "anima", "z-image-turbo", old_base="anima")
         plan_moves(zit_library(stray))
