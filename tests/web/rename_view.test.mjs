@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { canEditName, flagInfo, folderMoves } from "../../web/rename_view.js";
+import { canEditName, flagInfo, folderMoves, reasonText } from "../../web/rename_view.js";
 
 const row = (key, folder, oldStem, newStem) => ({
   key,
@@ -84,4 +84,8 @@ test("folderMoves ignores rows without a newFolder or not marked change", () => 
 test("canEditName is false for a row that only moves with its folder", () => {
   assert.equal(canEditName({ status: "change" }), true);
   assert.equal(canEditName({ status: "change", beforeMove: { newStem: "a" } }), false);
+});
+
+test("reasonText names a file listed only because its folder moves", () => {
+  assert.equal(reasonText({ status: "kept", reason: "no-civitai-info" }), "No Civitai info");
 });

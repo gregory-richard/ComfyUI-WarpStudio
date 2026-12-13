@@ -1428,6 +1428,48 @@ class FolderTests(unittest.TestCase):
         self.assertFalse(self.old.exists())
         self.assertIsNone(RenameJournal(self.data_dir).pending())
 
+    def _stop_before_the_first_move(self, rows) -> None:
+        """ComfyUI stops just after the run made the new folder, before any file went in."""
+        with mock.patch("os.rename", side_effect=RuntimeError("ComfyUI stopped")):
+            with self.assertRaises(RuntimeError):
+                self._apply(rows)
+        self.assertTrue(self.new.is_dir(), "made by the run")
+        self.assertEqual(set(), _names(self.new))
+
+    def test_undo_removes_an_empty_folder_the_run_made_before_its_first_move(self) -> None:
+        rows = self._moving("maker - a")
+        self._stop_before_the_first_move(rows)
+        result = recover(RenameJournal(self.data_dir), "undo", roots=[self.root])
+        self.assertEqual([], result["skipped"])
+        self.assertFalse(self.new.exists(), "the run made it, and nothing is in it")
+        self.assertEqual(self._files("maker - a (zit)"), _names(self.old))
+        self.assertIsNone(RenameJournal(self.data_dir).pending())
+
+    def test_a_failed_finish_removes_an_empty_folder_the_run_made(self) -> None:
+        rows = self._moving("maker - a")
+        self._stop_before_the_first_move(rows)
+        real_rename = os.rename
+
+        def locked(src, dst):
+            if Path(src).name == "maker - a (zit).safetensors":
+                raise PermissionError("in use")
+            return real_rename(src, dst)
+
+        with mock.patch("os.rename", side_effect=locked):
+            result = recover(RenameJournal(self.data_dir), "finish", roots=[self.root])
+        self.assertEqual([rows[0]["key"]], [problem["entry"] for problem in result["skipped"]])
+        self.assertFalse(self.new.exists(), "made by the run, left empty by the failed finish")
+        self.assertEqual(self._files("maker - a (zit)"), _names(self.old))
+
+    def test_undo_keeps_an_empty_folder_the_user_had(self) -> None:
+        self.new.mkdir()
+        rows = self._moving("maker - a")
+        with mock.patch("os.rename", side_effect=RuntimeError("ComfyUI stopped")):
+            with self.assertRaises(RuntimeError):
+                self._apply(rows)
+        recover(RenameJournal(self.data_dir), "undo", roots=[self.root])
+        self.assertTrue(self.new.is_dir(), "not made by the run")
+
     def test_finish_removes_a_folder_its_run_emptied_before_the_crash(self) -> None:
         other = self.root / "flux"
         other.mkdir()

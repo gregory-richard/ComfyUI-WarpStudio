@@ -15,6 +15,14 @@ lists in it, the files the renamer does not name included, and a file whose tag
 has no home gets a folder of its tag beside its home (a split). Such a folder
 may not exist yet; the apply creates it. Elsewhere the user's own folder names
 are never changed.
+
+A re-sort that only partly happened (rows left unticked, a locked file, a
+stopped apply, an old folder an unarchive made again) is finished by the next
+plan, though the old folder may be no home any more: in a tag library, a folder
+named after an old tag of its files (the tag their current names end in, or the
+learned code of their base) sends them where their new tag's files are, and
+the files the renamer does not name follow. The rule goes by the folder's name,
+so a folder the user named (``GR``) holding files of an old tag stays.
 """
 
 from __future__ import annotations
@@ -30,6 +38,9 @@ from .path_identity import path_key
 
 NAMED = ("change", "unchanged")
 FOLDER_FLAGS = {"exists", "collision"}
+# The reason of a model file listed only because its folder moves (no Civitai info: the dry run
+# does not cover it otherwise). Such rows go along with their folder but never say where a home is.
+UNTRACKED = "no-civitai-info"
 
 # A base's home holds at least this many of its files, and this share of them;
 # the base is at least this share of what the folder holds.
@@ -138,6 +149,9 @@ class _Layout(NamedTuple):
     live_keys: Set[str]  # the home folders holding a named row of their tag (see _live), normalised
     moving: Dict[str, str]  # tag_folder_moves
     roots: Set[str]  # the model roots, by _root_keys
+    learned: Dict[str, str]  # {base model: its learned code}, the code its files had before the table
+    following: Dict[str, str]  # {normalised folder named after an old tag: where its files go} (see _following)
+    paths: Dict[str, str]  # {normalised folder: the folder as the rows spell it}
 
 
 def _live(homes: dict, rows: List[dict]) -> Set[Tuple[str, str]]:
@@ -150,14 +164,92 @@ def _live(homes: dict, rows: List[dict]) -> Set[Tuple[str, str]]:
     return {(_norm(home), code) for (_parent, code), home in homes.items() if (_norm(home), code) in named}
 
 
-def _layout(rows: List[dict], roots: Iterable) -> _Layout:
-    homes = home_folders(rows)
-    libraries = tag_libraries(homes, rows)
-    live = _live(homes, rows)
+def _as_listed(row: dict) -> dict:
+    """A row as the dry run listed it: one an earlier plan moved with its folder, as it was (a copy)."""
+    before = row.get(BEFORE_MOVE)
+    if not isinstance(before, dict):
+        return row
+    listed = {key: value for key, value in row.items() if key not in _UNNAMED_FIELDS and key != "newFolder"}
+    listed.update(before)
+    return listed
+
+
+def _layout(rows: List[dict], roots: Iterable, learned: Optional[Dict[str, str]] = None) -> _Layout:
+    # The files listed only because their folder moves say nothing about where the homes are.
+    tracked = [_as_listed(row) for row in rows if row.get("reason") != UNTRACKED]
+    homes = home_folders(tracked)
+    libraries = tag_libraries(homes, tracked)
+    live = _live(homes, tracked)
     home_keys = {_norm(home) for home in homes.values()}
     tops = _root_keys(roots)
     moving = _folder_moves(homes, libraries, home_keys, live, tops)
-    return _Layout(homes, libraries, home_keys, {key for key, _tag in live}, moving, tops)
+    paths: Dict[str, str] = {}
+    for row in rows:
+        folder = str(row.get("folder") or "")
+        if folder:
+            paths.setdefault(_norm(folder), folder)
+    layout = _Layout(
+        homes, libraries, home_keys, {key for key, _tag in live}, moving, tops, dict(learned or {}), {}, paths
+    )
+    return layout._replace(following=_following(tracked, layout))
+
+
+def _old_tags_of(row: dict, learned: Dict[str, str]) -> Set[str]:
+    """The tags a row's file was filed under, lowercased: the one its current name ends in, and the
+    learned code of its base (the tag its files carried before the table gave it a new one)."""
+    tags = (parse_stem(str(row.get("oldStem") or "")).base, str(learned.get(str(row.get("baseModel") or "")) or ""))
+    return {tag.lower() for tag in tags if tag}
+
+
+def _renamed_tags(rows: List[dict], learned: Dict[str, str]) -> Dict[str, Dict[str, str]]:
+    """{normalised parent folder: {old tag: new tag}} from the named rows there; an old tag that
+    became two new tags (two bases that shared it) names none."""
+    found: Dict[str, Dict[str, Set[str]]] = {}
+    for row in rows:
+        code = _code(row) if row.get("status") in NAMED else ""
+        folder = str(row.get("folder") or "")
+        if not code or not folder:
+            continue
+        parent = _norm(os.path.dirname(folder))
+        for old in _old_tags_of(row, learned):
+            if old != code.lower():
+                found.setdefault(parent, {}).setdefault(old, set()).add(code)
+    return {
+        parent: {old: next(iter(new)) for old, new in tags.items() if len(new) == 1} for parent, tags in found.items()
+    }
+
+
+def _tag_target(folder: str, code: str, layout: _Layout) -> str:
+    """Where the files of tag ``code`` in ``folder`` go: the tag's home (or the folder that home moves to),
+    else the folder named after the tag beside ``folder``. "" when that is ``folder`` itself or may not be used."""
+    parent = _norm(os.path.dirname(folder))
+    home = layout.homes.get((parent, code))
+    if home:
+        target = layout.moving.get(_norm(home), home)
+        if _norm(target) == _norm(folder) or not _may_leave(folder, target, layout.roots):
+            return ""
+        return target
+    if not bare_name(code) or _name(folder) == code.lower():
+        return ""
+    target = os.path.join(os.path.dirname(os.path.normpath(folder)), code)
+    return target if _free_target(folder, target, layout.home_keys, layout.roots) else ""
+
+
+def _following(rows: List[dict], layout: _Layout) -> Dict[str, str]:
+    """{normalised folder: where it goes} for the folders in a tag library named after an old tag that
+    became one new tag there, and that are no live home (``_live``): what the renamer does not name in
+    them goes where that tag's files go. A folder that moves anyway (``tag_folder_moves``) is not listed."""
+    renamed = _renamed_tags(rows, layout.learned)
+    following: Dict[str, str] = {}
+    for key, folder in layout.paths.items():
+        parent = _norm(os.path.dirname(folder))
+        if key in layout.moving or key in layout.live_keys or parent not in layout.libraries:
+            continue
+        code = renamed.get(parent, {}).get(_name(folder))
+        target = _tag_target(folder, code, layout) if code else ""
+        if target:
+            following[key] = target
+    return following
 
 
 def _free_target(folder: str, target: str, home_keys: Set[str], roots: Set[str]) -> bool:
@@ -199,6 +291,40 @@ def tag_folder_moves(rows: List[dict], *, roots: Iterable = ()) -> Dict[str, str
     root itself, or whose new folder would be outside every root, moves nothing.
     """
     return _layout(rows, roots).moving
+
+
+def folder_moves(rows: List[dict], *, roots: Iterable = (), learned: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """{folder, as the rows spell it: where it goes} for every folder whose files go along as a whole.
+
+    The homes that move (``tag_folder_moves``), and the folders named after an
+    old tag whose files follow their new tag (see ``plan_moves``). ``learned``
+    is {base model: its learned code}, as for ``plan_moves``.
+    """
+    layout = _layout(rows, roots, learned)
+    moves = {**layout.moving, **layout.following}
+    return {layout.paths[key]: target for key, target in moves.items() if key in layout.paths}
+
+
+def _old_tag_target(row: dict, folder: str, layout: _Layout) -> str:
+    """Where a named row in a tag library goes from a folder named after one of its old tags (see
+    ``_old_tags_of``): where its new tag's files are or will be. "" anywhere else."""
+    code = _code(row)
+    parent = _norm(os.path.dirname(folder))
+    if not code or parent not in layout.libraries or _name(folder) not in _old_tags_of(row, layout.learned):
+        return ""
+    return _tag_target(folder, code, layout)
+
+
+def _row_target(row: dict, folder: str, layout: _Layout) -> str:
+    """Where a named row's files go, or "" (or its own folder) where they stay."""
+    here = _norm(folder)
+    target = ""
+    if here in layout.home_keys or here in layout.following:
+        target = _named_target(row, folder, layout)
+    if not target and here not in layout.live_keys:
+        # A re-sort that only partly happened: the old tag's folder is no (live) home any more.
+        target = _old_tag_target(row, folder, layout)
+    return target
 
 
 def _named_target(row: dict, folder: str, layout: _Layout) -> str:
@@ -274,6 +400,7 @@ def plan_moves(
     *,
     skip_flags: Iterable[str] = ("base-conflict",),
     roots: Iterable = (),
+    learned: Optional[Dict[str, str]] = None,
     earlier: Optional[Dict[int, Tuple[str, List[str]]]] = None,
 ) -> None:
     """Set ``newFolder`` on the rows that move (and drop it elsewhere).
@@ -290,25 +417,31 @@ def plan_moves(
     every root. Planning again first restores the unnamed rows an earlier plan
     moved (``restore_moved_rows``; ``earlier`` is its result when the caller
     restored them already).
+
+    In a tag library, a folder named after an old tag of a named row's file
+    (the tag its current name ends in, or ``learned[row["baseModel"]]``, the
+    code its base had before the table) is no live home: the row goes where its
+    new tag's files are, and the unnamed rows there follow when that old tag
+    became one new tag. So a re-sort that only partly happened is finished.
     """
     skip = set(skip_flags)
     earlier = dict(earlier or {})
     earlier.update(restore_moved_rows(rows))
-    layout = _layout(rows, roots)
-    moving = layout.moving
+    layout = _layout(rows, roots, learned)
     for row in rows:
         moved = bool(row.pop("newFolder", None))
         folder = str(row.get("folder") or "")
         here = _norm(folder)
         doubtful = any(str(flag).split(":", 1)[0] in skip for flag in row.get("flags") or [])
         if row.get("status") not in NAMED:
-            if here in moving and not doubtful and row.get("status") != "duplicate":
+            along = layout.moving.get(here) or layout.following.get(here)
+            if along and not doubtful and row.get("status") != "duplicate":
                 old_target, found = earlier.get(id(row), ("", []))
                 # Folder flags found for this very move still hold; for another target they do not apply.
-                same = bool(old_target) and _norm(old_target) == _norm(moving[here])
-                _move_with_folder(row, moving[here], found if same else [])
+                same = bool(old_target) and _norm(old_target) == _norm(along)
+                _move_with_folder(row, along, found if same else [])
             continue
-        target = "" if doubtful or here not in layout.home_keys else _named_target(row, folder, layout)
+        target = "" if doubtful else _row_target(row, folder, layout)
         if target and _norm(target) != here:
             row["newFolder"] = target
             if row.get("status") == "unchanged":

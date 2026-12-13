@@ -57,7 +57,7 @@ from .naming_scheme import (
 from .path_identity import path_key
 from .path_resolver import list_model_files
 from .rename_apply import assign_siblings, file_identity, removable_copy_files
-from .rename_folders import plan_moves, recheck_folder_flags
+from .rename_folders import UNTRACKED, folder_moves, plan_moves, recheck_folder_flags
 from .updater_service import _first_preview
 from .rename_store import AnswerCache, BaseCodeStore, DecisionStore
 from .sidecar import read_json
@@ -1654,14 +1654,55 @@ def name_groups(
         namer.flag_title_clashes()
 
 
-def place_moves(rows: List[dict], roots: Iterable[Path] = ()) -> None:
+def _untracked_rows(rows: List[dict], moves: Dict[str, str], listed: Iterable[Path]) -> List[dict]:
+    """A kept row for each model file in a folder that moves which the dry run does not cover
+    (``listed`` are the files it does): a file without Civitai info, such as one's own training."""
+    known = {path_key(str(path)) for path in listed}
+    known.update(path_key(str(row.get("modelPath") or "")) for row in rows)
+    types: Dict[str, str] = {}
+    for row in rows:
+        types.setdefault(path_key(str(row.get("folder") or "")), str(row.get("modelType") or ""))
+    added: List[dict] = []
+    for folder in sorted(moves, key=str.casefold):
+        try:
+            files = sorted((path for path in Path(folder).iterdir() if path.is_file()), key=lambda p: p.name.casefold())
+        except OSError:
+            continue
+        for path in files:
+            if path.suffix.lower() not in SUPPORTED_MODEL_EXTENSIONS or path_key(str(path)) in known:
+                continue
+            entry = Entry(
+                path=path, folder=Path(folder), stem=path.name[: -len(path.suffix)],
+                model_type=types.get(path_key(folder), ""), metadata_only=False, info={}, model_id="",
+                version_id="", sha256="", has_weights=True, identity=_identity(path),
+            )
+            added.append(_finished_row(entry, path_file_key(path), "kept", UNTRACKED))
+    return added
+
+
+def place_moves(
+    rows: List[dict],
+    roots: Iterable[Path] = (),
+    *,
+    learned: Optional[Dict[str, str]] = None,
+    listed: Iterable[Path] = (),
+) -> List[dict]:
     """Files filed under another base's folder move to their base's folder; the names
     are then checked against what is already in the folders they move into. ``roots``
-    are the model roots: a tag folder never moves one, nor goes outside them all."""
-    plan_moves(rows, roots=[str(root) for root in roots])
+    are the model roots: a tag folder never moves one, nor goes outside them all.
+    ``learned`` is {base model: its learned code} (``BaseCodeStore.raw_codes``).
+
+    A folder whose files go along as a whole takes its model files without Civitai
+    info too (files not in ``listed``, the files the dry run covers): they are
+    added to ``rows`` as kept rows that move with it, and returned.
+    """
+    tops = [str(root) for root in roots]
+    added = _untracked_rows(rows, folder_moves(rows, roots=tops, learned=learned), listed)
+    rows.extend(added)
+    plan_moves(rows, roots=tops, learned=learned)
     moving = [row for row in rows if row.get("newFolder")]
     if not moving:
-        return
+        return added
     paths: Dict[str, str] = {}
     for row in moving:
         for folder in (str(row["folder"]), str(row["newFolder"])):
@@ -1669,6 +1710,7 @@ def place_moves(rows: List[dict], roots: Iterable[Path] = ()) -> None:
 
     listing = {key: _disk_stems(Path(path)) for key, path in paths.items()}
     recheck_folder_flags(rows, set(paths), listing)
+    return added
 
 
 def _summary(entries: List[Entry], rows: List[dict]) -> dict:
@@ -1826,7 +1868,10 @@ def run_dry_run(
         with lock:
             # Whenever naming ends (done, stopped or failed), before the run's rows are final.
             namer.flag_title_clashes()
-            place_moves(rows, renamed_roots(roots))
+            learned = base_codes.raw_codes()
+            listed = [entry.path for entry in entries]
+            for row in place_moves(rows, renamed_roots(roots), learned=learned, listed=listed):
+                emit(row)  # a file without Civitai info, listed because its folder moves
             stop.set()
         # A cancelled fetch ends within a request. After a NamingModelError or a fetch error
         # one Civitai request may still be in flight and outlive the run: the client's

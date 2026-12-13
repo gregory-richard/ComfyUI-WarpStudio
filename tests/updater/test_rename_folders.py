@@ -7,8 +7,9 @@ from pathlib import Path
 from comfy_updater.path_identity import path_key
 from comfy_updater.naming_check import base_conflict
 from comfy_updater.naming_scheme import bare_name, parse_stem
-from comfy_updater.rename_apply import plan
+from comfy_updater.rename_apply import apply_steps, plan
 from comfy_updater.rename_folders import (
+    UNTRACKED,
     _norm,
     home_folders,
     plan_moves,
@@ -16,6 +17,8 @@ from comfy_updater.rename_folders import (
     tag_folder_moves,
     tag_libraries,
 )
+from comfy_updater.rename_store import RenameJournal
+from comfy_updater.renamer import place_moves
 
 ROOT = os.path.join("D:" + os.sep, "models", "loras")
 
@@ -333,6 +336,105 @@ class TagFolderTests(unittest.TestCase):
         self.assertEqual(kept_row("me - my training (zit)", "zit"), own)
 
 
+class PartlySortedTests(unittest.TestCase):
+    """A re-sort that only partly happened: the next plan finishes it. ``zit`` is no home any more,
+    but it is named after the old tag of the files still in it."""
+
+    @staticmethod
+    def library(*extra) -> list:
+        rows = [row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(3)]
+        return rows + list(extra)
+
+    @staticmethod
+    def sorted_rows(count: int) -> list:
+        """Files the earlier apply already moved and renamed."""
+        return [row(f"done {n}", "z-image-turbo", "z-image-turbo", status="unchanged") for n in range(count)]
+
+    @staticmethod
+    def left_rows(count: int) -> list:
+        """Files the earlier apply left in zit, still named "(zit)"."""
+        return [row(f"left {n}", "zit", "z-image-turbo", old_base="zit") for n in range(count)]
+
+    def test_rows_left_unticked_move_on_the_next_plan(self) -> None:
+        # Rows that needed a look started unticked; the clean ones were applied first.
+        left = self.left_rows(2)
+        rows = self.library(*self.sorted_rows(6), *left)
+        self.assertNotIn(_norm(folder("zit")), {_norm(home) for home in home_folders(rows).values()})
+        plan_moves(rows)
+        self.assertEqual({folder("z-image-turbo")}, {r.get("newFolder") for r in left})
+        self.assertTrue(all("folder" in r["changed"] for r in left))
+        self.assertFalse(any(r.get("newFolder") for r in rows if r not in left))
+
+    def test_an_apply_stopped_halfway_finishes_on_the_next_plan(self) -> None:
+        # Neither folder holds 60% of the tag's files, so neither is its home.
+        left = self.left_rows(5)
+        own = kept_row("me - my training (zit)", "zit")
+        rows = self.library(*self.sorted_rows(4), *left, own)
+        self.assertNotIn("z-image-turbo", {code for (_parent, code) in home_folders(rows)})
+        plan_moves(rows)
+        self.assertEqual({folder("z-image-turbo")}, {r.get("newFolder") for r in left})
+        # The rest of the folder goes along, under its own name.
+        self.assertEqual(folder("z-image-turbo"), own["newFolder"])
+        self.assertEqual(["folder"], own["changed"])
+        self.assertEqual(own["oldStem"], own["newStem"])
+
+    def test_an_old_folder_made_again_after_the_move_is_sorted_again(self) -> None:
+        # An unarchive recreated Lora\zit with a few files of the old tag.
+        back = self.left_rows(2)
+        own = kept_row("me - my training (zit)", "zit")
+        rows = self.library(*self.sorted_rows(8), *back, own)
+        plan_moves(rows)
+        self.assertEqual({folder("z-image-turbo")}, {r.get("newFolder") for r in back + [own]})
+
+    def test_the_old_tag_is_also_the_bases_learned_code(self) -> None:
+        # A file never named "(zit)", in the folder named after its base's learned code.
+        bare = dict(row("bare", "zit", "z-image-turbo"), oldStem="some download", baseModel="ZImageTurbo")
+        rows = self.library(*self.sorted_rows(6), bare)
+        plan_moves(rows)
+        self.assertNotIn("newFolder", bare)
+        plan_moves(rows, learned={"ZImageTurbo": "zit"})
+        self.assertEqual(folder("z-image-turbo"), bare["newFolder"])
+
+    def test_files_the_renamer_does_not_name_follow_once_the_rest_has_gone(self) -> None:
+        # Only unnamed files are left in zit; the named ones carry the base's learned code.
+        done = [dict(r, baseModel="ZImageTurbo") for r in self.sorted_rows(6)]
+        own = [kept_row(f"me - my training {n} (zit)", "zit") for n in range(3)]
+        rows = self.library(*done, *own)
+        plan_moves(rows)
+        self.assertFalse(any(r.get("newFolder") for r in own))
+        plan_moves(rows, learned={"ZImageTurbo": "zit"})
+        self.assertEqual({folder("z-image-turbo")}, {r.get("newFolder") for r in own})
+
+    def test_a_folder_of_the_old_tag_needs_a_tag_library(self) -> None:
+        left = [row(f"left {n}", "zit", "z-image-turbo", old_base="zit") for n in range(2)]
+        rows = [row(f"done {n}", "Turbo stuff", "z-image-turbo", status="unchanged") for n in range(6)]
+        rows += [row(f"anima {n}", "My anime", "anima", status="unchanged") for n in range(3)]
+        plan_moves(rows + left)
+        self.assertFalse(any(r.get("newFolder") for r in left))
+
+    def test_a_live_home_never_follows_the_old_tag_of_another_base(self) -> None:
+        # NoobAI files used to be tagged "pony" too; the pony folder is still Pony's home.
+        pony = [dict(r, baseModel="Pony") for r in (row(f"pony {n}", "pony", "pony", status="unchanged") for n in range(4))]
+        noob = [dict(r, baseModel="NoobAI") for r in (row(f"noob {n}", "noobai", "noobai", status="unchanged") for n in range(3))]
+        own = kept_row("me - my pony training (pony)", "pony")
+        rows = pony + noob + [own]
+        plan_moves(rows, learned={"Pony": "pony", "NoobAI": "pony"})
+        self.assertFalse(any(r.get("newFolder") for r in rows))
+
+    def test_a_named_stray_in_an_old_tag_folder_goes_to_its_own_home(self) -> None:
+        stray = row("stray", "zit", "anima", old_base="anima")
+        rows = self.library(*self.sorted_rows(6), *self.left_rows(2), stray)
+        plan_moves(rows)
+        self.assertEqual(folder("anima"), stray["newFolder"])
+
+    def test_a_folder_of_the_old_tag_that_is_a_model_root_stays(self) -> None:
+        left = self.left_rows(2)
+        own = kept_row("me - my training (zit)", "zit")
+        rows = self.library(*self.sorted_rows(6), *left, own)
+        plan_moves(rows, roots=[folder("zit"), folder("z-image-turbo"), folder("anima")])
+        self.assertFalse(any(r.get("newFolder") for r in left + [own]))
+
+
 class FolderFlagTests(unittest.TestCase):
     def test_a_name_taken_in_the_target_folder_is_flagged(self) -> None:
         stray = row("stray", "ill", "pony", old_base="ill")
@@ -398,6 +500,77 @@ class ApplyMoveTests(unittest.TestCase):
                 sorted(str(pony / (stem + s)) for s in (".safetensors", ".civitai.info", ".preview.png")),
                 sorted(step["to"] for step in steps),
             )
+
+
+class UntrackedFileTests(unittest.TestCase):
+    """A model file the dry run does not cover (no Civitai info) goes along with a home that moves."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "loras"
+        self.zit, self.anima, self.new = self.root / "zit", self.root / "anima", self.root / "z-image-turbo"
+        self.zit.mkdir(parents=True)
+        self.anima.mkdir()
+        self.journal = RenameJournal(Path(self._tmp.name))
+        self.rows = [self._named(self.zit, f"zit {n}", "z-image-turbo", "zit") for n in range(3)]
+        self.rows += [self._named(self.anima, f"anima {n}", "anima", "anima") for n in range(3)]
+
+    def _named(self, where: Path, title: str, base: str, old_base: str) -> dict:
+        old, new = f"maker - {title} ({old_base})", f"maker - {title} ({base})"
+        for suffix in (".safetensors", ".civitai.info"):
+            (where / (old + suffix)).write_text("x", encoding="utf-8")
+        path = str(where / (old + ".safetensors"))
+        return {
+            "key": path_key(path), "modelId": "1", "modelPath": path, "folder": str(where), "modelType": "lora",
+            "oldStem": old, "newStem": new, "status": "change" if old != new else "unchanged",
+            "parts": {"creator": "maker", "title": title, "version": "", "precision": "", "base": base},
+            "changed": ["base"] if old != new else [], "flags": [], "selected": old != new,
+        }
+
+    def _listed(self) -> list:
+        return [Path(row["modelPath"]) for row in self.rows]
+
+    def test_a_file_without_info_moves_with_its_folder_and_the_old_folder_goes(self) -> None:
+        for name in ("my training.safetensors", "my training.preview.png"):
+            (self.zit / name).write_text("mine", encoding="utf-8")
+        added = place_moves(self.rows, [self.root], listed=self._listed())
+        self.assertEqual(1, len(added))
+        own = added[0]
+        self.assertIn(own, self.rows)
+        self.assertEqual(("change", UNTRACKED), (own["status"], own["reason"]))
+        self.assertEqual(("my training", "my training"), (own["oldStem"], own["newStem"]))
+        self.assertEqual(str(self.new), own["newFolder"])
+        self.assertEqual(["folder"], own["changed"])
+        self.assertEqual("lora", own["modelType"])
+        self.assertTrue(own["selected"])
+
+        selected = {row["key"] for row in self.rows if row.get("selected")}
+        steps, skipped = plan(self.rows, selected, set())
+        self.assertEqual([], skipped)
+        result = apply_steps(steps, self.journal, roots=[self.root])
+        self.assertEqual([], result["skipped"])
+        self.assertFalse(self.zit.exists(), "nothing the dry run does not list is left in it")
+        self.assertTrue({"my training.safetensors", "my training.preview.png"} <= {p.name for p in self.new.iterdir()})
+
+    def test_a_file_without_info_in_a_folder_that_stays_is_not_listed(self) -> None:
+        (self.anima / "my training.safetensors").write_text("mine", encoding="utf-8")
+        self.assertEqual([], place_moves(self.rows, [self.root], listed=self._listed()))
+        self.assertEqual(6, len(self.rows))
+
+    def test_a_file_the_dry_run_lists_is_never_listed_again(self) -> None:
+        # A stopped dry run: this entry has no row yet, but it is not a file without Civitai info.
+        (self.zit / "maker - later (zit).safetensors").write_text("x", encoding="utf-8")
+        listed = self._listed() + [self.zit / "maker - later (zit).safetensors"]
+        self.assertEqual([], place_moves(self.rows, [self.root], listed=listed))
+
+    def test_a_file_without_info_never_says_where_a_home_is(self) -> None:
+        # Many untracked "(zit)" files would make zit the home of the old tag, not of z-image-turbo.
+        for n in range(8):
+            (self.zit / f"old {n} (zit).safetensors").write_text("x", encoding="utf-8")
+        added = place_moves(self.rows, [self.root], listed=self._listed())
+        self.assertEqual(8, len(added))
+        self.assertEqual({str(self.new)}, {row.get("newFolder") for row in self.rows if row["folder"] == str(self.zit)})
 
 
 class DeleteTests(unittest.TestCase):

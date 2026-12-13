@@ -260,6 +260,30 @@ class RenameRouteHelperTests(unittest.TestCase):
         reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="9", roots=[self.root])
         self.assertEqual({str(self.root / "z-image-turbo")}, {row.get("newFolder") for row in rows[:5]})
 
+    def test_a_recheck_finishes_a_re_sort_by_the_learned_code(self) -> None:
+        # A re-sort applied but for one file never named "(zit)", left in zit: zit is no home any more.
+        zit, done, anima = self.root / "zit", self.root / "z-image-turbo", self.root / "anima"
+        self.base_codes.learn("ZImageTurbo", "zit")
+
+        def parts(title, base):
+            return {"creator": "maker", "title": title, "version": "", "precision": "", "base": base}
+
+        rows = [
+            _row(done, f"maker - t{n} (z-image-turbo)", f"maker - t{n} (z-image-turbo)", model_id=f"z{n}",
+                 version_id=f"z{n}v", parts=parts(f"t{n}", "z-image-turbo"), baseModel="ZImageTurbo")
+            for n in range(5)
+        ]
+        rows += [
+            _row(anima, f"maker - a{n} (anima)", f"maker - a{n} (anima)", model_id=f"a{n}", version_id=f"a{n}v",
+                 parts=parts(f"a{n}", "anima"), baseModel="Anima")
+            for n in range(3)
+        ]
+        left = _row(zit, "some download", "maker - left (z-image-turbo)", model_id="l", version_id="lv",
+                    parts=parts("left", "z-image-turbo"), baseModel="ZImageTurbo")
+        rows.append(left)
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="a1", roots=[self.root])
+        self.assertEqual(str(done), left["newFolder"])
+
     def test_keeping_a_file_in_a_moving_folder_can_be_undone(self) -> None:
         zit, anima = self.root / "zit", self.root / "anima"
         moved = str(self.root / "z-image-turbo")

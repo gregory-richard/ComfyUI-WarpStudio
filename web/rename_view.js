@@ -39,6 +39,8 @@ const KEPT_REASONS = {
   "type-mismatch": "Type doesn't fit the folder",
   "kept-by-you": "Current name kept by you",
   "dry-run-again": "Run a new dry run to name it again",
+  // A model file without Civitai info, listed because its folder moves to a new tag folder.
+  "no-civitai-info": "No Civitai info",
 };
 
 /* Where the preview fallback found a file's info (the "found:<source>" flag), as in Updates. */

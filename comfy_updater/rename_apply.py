@@ -1054,7 +1054,9 @@ def recover(
             skipped.append(problem)
             # A removal already done stays out: it cannot be redone or undone.
             retry.update(index for index in indices if steps[index].get("kind") == "rename" or not steps[index].get("done"))
-    remove_emptied_folders(left + _moved_folders(finished, "from") + made, list(roots))
+    # Also a folder the run made and left empty, should it have stopped before the first move.
+    run_made = _moved_folders([step for step in steps if step.get("madeFolder")], "to")
+    remove_emptied_folders(left + _moved_folders(finished, "from") + made + run_made, list(roots))
     open_steps = [index for index, step in enumerate(steps) if step.get("kind") == "rename" and _tmp_key(step, run_id)]
     if open_steps:
         stranded = [str(_find_tmp(Path(steps[index]["to"]), run_id)) for index in open_steps]
