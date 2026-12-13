@@ -1558,27 +1558,98 @@ def test_embeddings_are_indexed_like_loras(warp_pipe, monkeypatch, tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_base_model_normalisation_folds_only_trivial_variants(warp_pipe):
-    assert warp_pipe.normalise_base_model("Flux.2 Klein 9B-base") == "Flux.2 Klein 9B"
-    assert warp_pipe.normalise_base_model("  Krea 2 ") == "Krea 2"
-    # Neighbouring names are genuinely different models and must stay apart.
-    assert warp_pipe.normalise_base_model("Flux.2 Klein 4B") != warp_pipe.normalise_base_model(
-        "Flux.2 Klein 9B"
+def test_an_index_entry_has_its_base_type(warp_pipe, monkeypatch, tmp_path):
+    weights = tmp_path / "maker - glow - v1.safetensors"
+    weights.write_bytes(b"w")
+    (tmp_path / "maker - glow - v1.civitai.info").write_text(
+        json.dumps({"baseModel": "ZImageTurbo"}), encoding="utf-8"
     )
-    assert warp_pipe.normalise_base_model(None) is None
-    assert warp_pipe.normalise_base_model("") is None
+    _index_folder(monkeypatch, {"loras": {weights.name: str(weights)}})
+
+    entry = warp_pipe.lora_index()[0]
+
+    # Civitai's own spelling, no longer folded; the type is what groups.
+    assert entry["base_model"] == "ZImageTurbo"
+    assert entry["base_type"] == "z-image-turbo"
+    assert entry["base_label"] == "Z-Image Turbo"
 
 
-def test_a_turbo_is_the_same_base_as_the_model_it_was_distilled_from(warp_pipe):
-    normalise = warp_pipe.normalise_base_model
-    # Civitai files a Krea 2 Turbo finetune under its own base; its LoRAs are Krea 2.
-    assert normalise("Krea 2 Turbo") == normalise("Krea 2") == "Krea 2"
-    # Written without a separator, and meeting the -base spelling of the same model.
-    assert normalise("ZImageTurbo") == normalise("ZImageBase") == "ZImage"
-    assert normalise("Krea 2 turbo") == "Krea 2"
-    # Only as the last word: anything else is a different name, not a variant.
-    assert normalise("Turbo Diffusion XL") == "Turbo Diffusion XL"
-    assert normalise("Turbo") is None
+def test_a_base_the_table_does_not_know_has_no_type(warp_pipe):
+    entry = warp_pipe._index_entry(
+        "a.safetensors", None, {"baseModel": "  Some   New Base "}, "loras", "loras"
+    )
+
+    assert entry["base_model"] == "Some New Base"
+    assert (entry["base_type"], entry["base_label"]) == (None, None)
+
+
+def test_a_file_with_no_sidecar_takes_its_type_from_its_folder(warp_pipe, monkeypatch, tmp_path):
+    weights = tmp_path / "plain.safetensors"
+    weights.write_bytes(b"w")
+    name = "z-image-turbo/plain.safetensors"
+    _index_folder(monkeypatch, {"loras": {name: str(weights)}})
+
+    entry = warp_pipe.lora_index()[0]
+
+    assert entry["base_model"] is None
+    assert (entry["base_type"], entry["base_label"]) == ("z-image-turbo", "Z-Image Turbo")
+
+
+def test_a_sidecar_base_beats_the_folder(warp_pipe):
+    entry = warp_pipe._index_entry(
+        "krea-2/a.safetensors", None, {"baseModel": "Pony"}, "loras", "loras"
+    )
+
+    assert entry["base_type"] == "pony"
+
+
+def test_a_folder_that_is_not_a_tag_gives_no_type(warp_pipe):
+    entry = warp_pipe._index_entry("misc/a.safetensors", None, {}, "loras", "loras")
+
+    assert (entry["base_type"], entry["base_label"]) == (None, None)
+
+
+def test_the_base_route_answers_with_the_type(warp_pipe, monkeypatch, tmp_path):
+    weights = tmp_path / "glow.safetensors"
+    weights.write_bytes(b"w")
+    (tmp_path / "glow.civitai.info").write_text(
+        json.dumps({"baseModel": "Krea 2 Turbo"}), encoding="utf-8"
+    )
+    _index_folder(monkeypatch, {"loras": {"glow.safetensors": str(weights)}})
+
+    answer = warp_pipe.model_base_info("glow.safetensors")
+
+    assert answer["found"] is True
+    assert answer["base_model"] == "Krea 2 Turbo"
+    assert answer["base_type"]["tag"] == "krea-2"
+    assert answer["base_type"]["label"] == "Krea 2"
+    assert isinstance(answer["base_type"]["loraFrom"], list)
+    assert answer["from_folder"] is False
+
+
+def test_the_base_route_reads_a_type_from_the_folder(warp_pipe, monkeypatch, tmp_path):
+    weights = tmp_path / "x.safetensors"
+    weights.write_bytes(b"w")
+    name = "z-image-turbo/x.safetensors"
+    _index_folder(monkeypatch, {"diffusion_models": {name: str(weights)}})
+
+    answer = warp_pipe.model_base_info(name)
+
+    assert answer["base_model"] is None
+    assert answer["base_type"]["tag"] == "z-image-turbo"
+    assert answer["from_folder"] is True
+
+
+def test_the_base_route_for_an_unknown_file(warp_pipe, monkeypatch):
+    _index_folder(monkeypatch, {})
+
+    assert warp_pipe.model_base_info("nope.safetensors") == {
+        "name": "nope.safetensors",
+        "found": False,
+        "base_model": None,
+        "base_type": None,
+        "from_folder": False,
+    }
 
 
 def test_a_filename_without_the_convention_keeps_its_whole_name(warp_pipe):

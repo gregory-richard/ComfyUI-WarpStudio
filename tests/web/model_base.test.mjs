@@ -10,6 +10,7 @@ import {
   fitsBase,
   fittingFamilies,
   folderBase,
+  groupOf,
   normaliseBase,
   sameBase,
 } from "../../web/model_base.js";
@@ -23,8 +24,12 @@ const lora = (folder, base_model = null) => ({ folder, base_model });
 const KROMOSS = "moss\\kromoss - v1.0 int8 (moss).safetensors";
 
 test("a checkpoint with no sidecar is known by its folder, and says so", () => {
-  assert.deepEqual(folderBase(KROMOSS), { name: "moss", fromFolder: true });
-  assert.deepEqual(folderBase("moss/sub/file.safetensors"), { name: "moss", fromFolder: true });
+  assert.deepEqual(folderBase(KROMOSS), { name: "moss", fromFolder: true, type: null });
+  assert.deepEqual(folderBase("moss/sub/file.safetensors"), {
+    name: "moss",
+    fromFolder: true,
+    type: null,
+  });
   assert.equal(folderBase("loose file.safetensors"), null);
   assert.equal(folderBase(""), null);
 });
@@ -91,8 +96,8 @@ test("the warning names a folder as a folder", () => {
   assert.equal(describeBase({ name: "Krea 2", fromFolder: false }), "Krea 2");
 });
 
-// The same rules as warp_pipe.normalise_base_model, on its own examples.
-test("normaliseBase folds only trivial variants, like the server", () => {
+// The gallery's saved filters still go through these rules.
+test("normaliseBase folds only trivial variants", () => {
   assert.equal(normaliseBase("Flux.2 Klein 9B-base"), "Flux.2 Klein 9B");
   assert.equal(normaliseBase("  Krea 2 "), "Krea 2");
   assert.notEqual(normaliseBase("Flux.2 Klein 4B"), normaliseBase("Flux.2 Klein 9B"));
@@ -121,15 +126,23 @@ test("a failed base lookup falls back to the folder without being remembered", a
   try {
     forgetBases();
     globalThis.fetch = reply(false, { error: "restarting" });
-    assert.deepEqual(await connectedBase(node), { name: "moss", fromFolder: true });
+    assert.deepEqual(await connectedBase(node), { name: "moss", fromFolder: true, type: null });
 
     // The server is back: the folder guess was not kept, so it is asked again.
     globalThis.fetch = reply(true, { base_model: "MOSS Image" });
-    assert.deepEqual(await connectedBase(node), { name: "MOSS Image", fromFolder: false });
+    assert.deepEqual(await connectedBase(node), {
+      name: "MOSS Image",
+      fromFolder: false,
+      type: null,
+    });
 
     // A good answer is kept.
     globalThis.fetch = reply(false, {});
-    assert.deepEqual(await connectedBase(node), { name: "MOSS Image", fromFolder: false });
+    assert.deepEqual(await connectedBase(node), {
+      name: "MOSS Image",
+      fromFolder: false,
+      type: null,
+    });
   } finally {
     globalThis.fetch = realFetch;
     forgetBases();
@@ -179,7 +192,7 @@ test("the base lookup goes through the api, so a URL prefix applies", async () =
   try {
     forgetBases();
     useApi(prefixed(calls));
-    assert.deepEqual(await connectedBase(node), { name: "SDXL", fromFolder: false });
+    assert.deepEqual(await connectedBase(node), { name: "SDXL", fromFolder: false, type: null });
     assert.equal(calls[0][1], "/warp-studio/model/base?name=sdxl%2Fa.safetensors");
     assert.equal(calls[0][2].headers["X-Civitai-Updater"], "1");
   } finally {
@@ -200,5 +213,83 @@ test("library thumbnails are given the URL prefix, other entries are untouched",
   } finally {
     useApi(null);
     forget();
+  }
+});
+
+// What the server sends for a type (type_payload) and for an index entry.
+const ZIT = { tag: "z-image-turbo", label: "Z-Image Turbo", loraFrom: ["z-image-base"] };
+const ZIB = { tag: "z-image-base", label: "Z-Image Base", loraFrom: [] };
+const KREA = { tag: "krea-2", label: "Krea 2", loraFrom: [] };
+const typed = (tag, label, base_model = null, folder = "") => ({
+  folder,
+  base_model,
+  base_type: tag,
+  base_label: label,
+});
+const model = (type) => ({ name: type.label, fromFolder: false, type });
+
+test("a LoRA is filed under its type's label, else its base, else its folder", () => {
+  assert.equal(groupOf(typed("z-image-turbo", "Z-Image Turbo", "ZImageTurbo")), "Z-Image Turbo");
+  assert.equal(groupOf({ base_model: "Some New Base", folder: "x" }), "Some New Base");
+  assert.equal(groupOf({ base_model: null, folder: "misc" }), "misc");
+  assert.equal(groupOf({}), "Unsorted");
+});
+
+test("a LoRA of the same type fits, whatever Civitai called its base", () => {
+  const entry = typed("krea-2", "Krea 2", "Krea 2 Turbo");
+  assert.equal(fitsBase(entry, model(KREA)), true);
+});
+
+test("a crossover fits when the model takes that type's LoRAs", () => {
+  const entry = typed("z-image-base", "Z-Image Base", "ZImageBase");
+  assert.equal(fitsBase(entry, model(ZIT)), true);
+});
+
+test("another type does not fit, even when the names are alike", () => {
+  const entry = typed("z-image-turbo", "Z-Image Turbo", "ZImageTurbo");
+  assert.equal(fitsBase(entry, model(ZIB)), false);
+  assert.equal(fitsBase(entry, model(KREA)), false);
+});
+
+test("an unknown type falls back to comparing names", () => {
+  const unknown = { name: "Some New Base", fromFolder: false, type: null };
+  assert.equal(fitsBase({ base_model: "some new  base", base_type: null }, unknown), true);
+  assert.equal(fitsBase({ base_model: "Other", base_type: null }, unknown), false);
+  // One side typed, the other not: names decide, as they did.
+  assert.equal(fitsBase({ base_model: "Krea 2", base_type: null }, model(KREA)), true);
+  assert.equal(fitsBase({ base_model: "Other", base_type: null }, model(KREA)), false);
+  // The old Turbo and Base folding still holds between names.
+  assert.equal(
+    fitsBase({ base_model: "Mystery Turbo", base_type: null }, { name: "Mystery", type: null }),
+    true
+  );
+});
+
+test("the warning names the type's label", () => {
+  assert.equal(describeBase(model(ZIT)), "Z-Image Turbo");
+  assert.equal(
+    describeBase({ name: "Z-Image Turbo", fromFolder: true, type: ZIT }),
+    "Z-Image Turbo"
+  );
+});
+
+test("the connected base carries the server's type, named by its label", async () => {
+  const realFetch = globalThis.fetch;
+  const node = { id: 1, widgets: [{ name: "unet_name", value: "z-image-turbo/a.safetensors" }] };
+  try {
+    forgetBases();
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ base_model: null, base_type: ZIT, from_folder: true }),
+    });
+    assert.deepEqual(await connectedBase(node), {
+      name: "Z-Image Turbo",
+      fromFolder: true,
+      type: ZIT,
+    });
+  } finally {
+    globalThis.fetch = realFetch;
+    forgetBases();
   }
 });

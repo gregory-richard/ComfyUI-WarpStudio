@@ -515,3 +515,16 @@ test("cardModel: a model whose only base is its own has no more bases", () => {
   const card = cardModel(a, { downloads: 1, bases: ["Pony"] });
   assert.equal(card.moreBases, 0);
 });
+
+test("filterEntries: a type's label groups its spellings, and the check's spelling finds it", () => {
+  const zit = {
+    id: "a.safetensors",
+    folder: "",
+    name: "a",
+    base_model: "ZImageTurbo",
+    base_label: "Z-Image Turbo",
+  };
+  assert.equal(galleryFacets([zit]).baseModels[0], "Z-Image Turbo");
+  assert.deepEqual(filterEntries([zit], { bases: ["Z-Image Turbo"] }), [zit]);
+  assert.deepEqual(filterEntries([zit], { bases: ["ZImageTurbo"] }), [zit]);
+});
