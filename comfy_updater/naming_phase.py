@@ -121,6 +121,9 @@ class PhaseCodes:
     def all(self) -> dict[str, str]:
         return {**self._base_codes.all(), **self._learned}
 
+    def met(self) -> dict[str, str]:
+        return {**self._base_codes.met(), **self._learned}
+
     def learn(self, base_model: str, code: str) -> None:
         if base_model and code:
             self._learned.setdefault(base_model, code)

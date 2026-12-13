@@ -132,8 +132,8 @@ class FoundCase(unittest.TestCase):
         self.roots = {"lora": [self.lora], "unet": [self.unet]}
         self.decisions = DecisionStore(self.data)
         self.base_codes = BaseCodeStore(self.data)
-        self.base_codes.set("Krea 2", "krea2")
-        self.base_codes.set("ZImageTurbo", "zit")
+        self.base_codes.override("Krea 2", "krea2")
+        self.base_codes.override("ZImageTurbo", "zit")
         self.cache = AnswerCache(self.data)
 
     def dry_run(self, generator, client=None):

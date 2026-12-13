@@ -13,6 +13,7 @@ import threading
 from typing import Any, Iterable, Optional
 import uuid
 
+from .base_types import all_types, type_of
 from .sidecar import quarantine_corrupt_file, write_json
 
 DECISIONS_FILENAME = "rename_decisions.json"
@@ -21,6 +22,9 @@ NAMING_CACHE_FILENAME = "naming_cache.json"
 RENAME_JOURNAL_FILENAME = "rename_journal.json"
 LAST_DRY_RUN_FILENAME = "last_dry_run.json"
 RENAME_LOG_FILENAME = "rename_log.jsonl"
+
+BASE_CODES_BACKUP_FILENAME = "base_codes.before-types.json"
+BASE_CODES_VERSION = 2
 
 _TRAILING_TAG = re.compile(r"\(([^()]*)\)\s*$")
 
@@ -65,6 +69,10 @@ class _JsonStore:
 
 def _as_dict(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
+
+
+def _code_map(value: Any) -> dict[str, str]:
+    return {str(base): code for base, code in _as_dict(value).items() if isinstance(code, str) and code}
 
 
 def _clean(value: Any) -> str:
@@ -213,34 +221,78 @@ def _file_record(record: Any) -> dict:
 
 
 class BaseCodeStore(_JsonStore):
-    """One fixed short code per Civitai baseModel, e.g. "Krea 2" -> "krea2"."""
+    """The tag each Civitai baseModel carries in file names, e.g. "Krea 2" -> "krea-2".
+
+    A tag comes from a hand-typed override first, then the base type table, then
+    what was learned earlier (the AI's accepted code or a seeded one).
+    """
 
     def __init__(self, data_dir: Path) -> None:
         super().__init__(data_dir / BASE_CODES_FILENAME, "base-model codes")
         payload = _as_dict(self._read())
-        self._codes: dict[str, str] = {
-            str(base): code
-            for base, code in _as_dict(payload.get("codes")).items()
-            if isinstance(code, str) and code
-        }
+        self._codes = _code_map(payload.get("codes"))
+        self._overrides = _code_map(payload.get("overrides"))
         self._seeded = payload.get("seeded") is True
+        if payload and "version" not in payload:
+            self._back_up_legacy_file()
         self._save()
 
+    def _back_up_legacy_file(self) -> None:
+        backup = self.path.with_name(BASE_CODES_BACKUP_FILENAME)
+        if backup.exists():
+            return
+        try:
+            backup.write_bytes(self.path.read_bytes())
+        except OSError as exc:
+            print(f"Civitai updater: could not back up {self.path} ({exc})")
+
     def _save(self) -> None:
-        self._write({"codes": dict(sorted(self._codes.items())), "seeded": self._seeded})
+        self._write(
+            {
+                "version": BASE_CODES_VERSION,
+                "codes": dict(sorted(self._codes.items())),
+                "overrides": dict(sorted(self._overrides.items())),
+                "seeded": self._seeded,
+            }
+        )
+
+    def _resolve(self, base_model: str) -> Optional[str]:
+        override = self._overrides.get(base_model)
+        if override:
+            return override
+        base_type = type_of(base_model)
+        if base_type is not None:
+            return base_type.tag
+        return self._codes.get(base_model)
 
     def code(self, base_model: str) -> Optional[str]:
         with self._lock:
-            return self._codes.get(base_model)
+            return self._resolve(base_model)
 
-    def set(self, base_model: str, code: str) -> None:
+    def learn(self, base_model: str, code: str) -> None:
+        """Keep a tag the AI proposed and the user accepted, or a seeded one."""
         with self._lock:
             self._codes[base_model] = code
             self._save()
 
-    def all(self) -> dict[str, str]:
+    def override(self, base_model: str, code: str) -> None:
+        """Keep a tag typed by hand; it beats the table."""
         with self._lock:
-            return dict(self._codes)
+            self._overrides[base_model] = code
+            self._save()
+
+    def all(self) -> dict[str, str]:
+        """The tag of every base in the table, learned or overridden."""
+        with self._lock:
+            bases = {name for base_type in all_types() for name in base_type.bases}
+            bases.update(self._codes)
+            bases.update(self._overrides)
+            return {base: self._resolve(base) for base in sorted(bases)}
+
+    def met(self) -> dict[str, str]:
+        """The tags of the bases this library has met: learned or overridden ones only."""
+        with self._lock:
+            return {base: self._resolve(base) for base in sorted({*self._codes, *self._overrides})}
 
     def seed(self, pairs: list[tuple[str, str]]) -> None:
         """Once only: take each base's most common trailing "(tag)" from the current file stems."""

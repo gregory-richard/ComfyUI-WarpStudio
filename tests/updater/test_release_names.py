@@ -24,7 +24,7 @@ class ReleaseNameStoreTests(unittest.TestCase):
         self.store = ReleaseNameStore(self.data, self.base_codes)
 
     def test_names_survive_a_new_store(self) -> None:
-        self.base_codes.set("Illustrious", "ill")
+        self.base_codes.override("Illustrious", "ill")
         self.store.put("101", {"202": glow(), "203": glow()})
         again = ReleaseNameStore(self.data, self.base_codes)
         self.assertTrue(again.has("202"))
@@ -34,12 +34,12 @@ class ReleaseNameStoreTests(unittest.TestCase):
         self.assertEqual("Illustrious", saved["names"]["202"]["baseModel"])
 
     def test_labels_give_the_rows_text_and_the_whole_stem(self) -> None:
-        self.base_codes.set("Illustrious", "ill")
+        self.base_codes.override("Illustrious", "ill")
         self.store.put("101", {"202": glow()})
         self.assertEqual({"202": {"stem": "moss - glow - v2 (ill)", "label": "v2 (ill)"}}, self.store.labels())
 
     def test_precision_is_part_of_the_label(self) -> None:
-        self.base_codes.set("SDXL 1.0", "sdxl")
+        self.base_codes.override("SDXL 1.0", "sdxl")
         named = NamedRelease(NameParts("moss", "glow", "v2", "fp16", "sdxl"), "SDXL 1.0", "")
         self.store.put("101", {"202": named})
         self.assertEqual("v2 fp16 (sdxl)", self.store.labels()["202"]["label"])
@@ -47,7 +47,7 @@ class ReleaseNameStoreTests(unittest.TestCase):
     def test_a_code_learned_later_wins_over_the_stored_one(self) -> None:
         self.store.put("101", {"202": NamedRelease(NameParts("moss", "glow", "v2", "", "illx"), "Illustrious X", "Illustrious X")})
         self.assertEqual(AiName("moss - glow - v2 (illx)", "illx", "Illustrious X"), self.store.get("202"))
-        self.base_codes.set("Illustrious X", "ilx")
+        self.base_codes.override("Illustrious X", "ilx")
         self.assertEqual(AiName("moss - glow - v2 (ilx)", "ilx", ""), self.store.get("202"))
         self.assertEqual("v2 (ilx)", self.store.labels()["202"]["label"])
 
@@ -56,7 +56,7 @@ class ReleaseNameStoreTests(unittest.TestCase):
         self.assertFalse(self.store.has("999"))
 
     def test_putting_again_replaces_a_releases_name(self) -> None:
-        self.base_codes.set("Illustrious", "ill")
+        self.base_codes.override("Illustrious", "ill")
         self.store.put("101", {"202": glow()})
         self.store.put("101", {"202": NamedRelease(NameParts("moss", "glow lite", "v2", "", "ill"), "Illustrious", "")})
         self.assertEqual("moss - glow lite - v2 (ill)", self.store.get("202").stem)

@@ -137,8 +137,8 @@ class NamingTests(unittest.TestCase):
         self.roots = {"lora": [self.lora], "unet": [self.unet]}
         self.decisions = DecisionStore(self.data)
         self.base_codes = BaseCodeStore(self.data)
-        self.base_codes.set("Krea 2", "krea2")
-        self.base_codes.set("SDXL 1.0", "sdxl")
+        self.base_codes.override("Krea 2", "krea2")
+        self.base_codes.override("SDXL 1.0", "sdxl")
         self.cache = AnswerCache(self.data)
         self.emitted: list = []
 
@@ -431,7 +431,8 @@ class NamingTests(unittest.TestCase):
         _summary, rows = self.dry_run(models, FakeGenerator({AURA: answer}))
         self.assertEqual(self.row(rows, "aura v4")["newStem"], "calm_ridge - aura - v4 expanded (krea2)")
 
-    def test_new_base_code_from_the_answer(self) -> None:
+    @mock.patch("comfy_updater.rename_store.type_of", return_value=None)
+    def test_new_base_code_from_the_answer(self, _type_of) -> None:
         write_entry(self.lora, "x", 600, 6001, "gg")
         models = {600: live_model(600, "Glow", "maker", "LORA", [live_version(6001, "v1", "Flux.2 Klein 9B", [live_file(1, "gg")])])}
         generator = FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1: v1\nbase Flux.2 Klein 9B: flux2k9b"})
@@ -458,11 +459,11 @@ class NamingTests(unittest.TestCase):
         }
         generator = FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1: v1\nversion 2: v2"})
         _summary, rows = self.dry_run(models, generator)
-        self.assertEqual(base_codes.code("Illustrious"), "ill")
-        self.assertEqual(base_codes.code("Pony"), "pny")
+        # Seeded from the sidecars' tags, but the table's tag wins for a base it knows.
+        self.assertEqual(base_codes.met(), {"Illustrious": "illustrious", "Pony": "pony"})
         self.assertNotIn("New base models", generator.messages[0])
-        self.assertEqual(self.row(rows, "maker - glow - v1")["status"], "unchanged")
-        self.assertEqual(self.row(rows, "maker - glow - v2")["newStem"], "maker - glow - v2 (pny)")
+        self.assertEqual(self.row(rows, "maker - glow - v1")["newStem"], "maker - glow - v1 (illustrious)")
+        self.assertEqual(self.row(rows, "maker - glow - v2")["newStem"], "maker - glow - v2 (pony)")
 
     def test_unsafe_parts_are_flagged(self) -> None:
         write_entry(self.lora, "x", 700, 7001, "hh")
@@ -622,7 +623,7 @@ class NamingTests(unittest.TestCase):
     # --- base words and version format ------------------------------------
 
     def glide(self, creator="brightfern", stem="brightfern - deep glide - v1 (anima)", description="") -> dict:
-        self.base_codes.set("Anima", "anima")
+        self.base_codes.override("Anima", "anima")
         write_entry(self.lora, stem, 900, 9001, "g9")
         return {900: live_model(900, "Deep Glide", creator, "LORA", [
             live_version(9001, "v1.0 Anima", "Anima", [live_file(1, "g9")]),
@@ -656,7 +657,7 @@ class NamingTests(unittest.TestCase):
 
     def test_xl_is_a_base_word_on_an_sdxl_family_base(self) -> None:
         write_entry(self.lora, "maker - glow xl - v2 (pony)", 910, 9101, "x9")
-        self.base_codes.set("Pony", "pony")
+        self.base_codes.override("Pony", "pony")
         models = {910: live_model(910, "Glow XL", "maker", "LORA", [live_version(9101, "v2", "Pony", [live_file(1, "x9")])])}
         answer = "title: glow xl\noriginal:\nversion 1: v2"
         _summary, rows = self.dry_run(models, FakeGenerator({"Glow XL": [answer, answer]}))
@@ -972,7 +973,7 @@ class PipelineTests(unittest.TestCase):
         self.roots = {"lora": [self.lora]}
         self.decisions = DecisionStore(self.data)
         self.base_codes = BaseCodeStore(self.data)
-        self.base_codes.set("Krea 2", "krea2")
+        self.base_codes.override("Krea 2", "krea2")
         self.cache = AnswerCache(self.data)
         self.emitted: list = []
         self.progress: list = []
@@ -1177,7 +1178,7 @@ class PipelineTests(unittest.TestCase):
         client = GatedClient(models)
         self.run_bounded(client, FakeGenerator({}), control=control)
         self.assertEqual(client.fetched, [])
-        self.assertEqual(base_codes.all(), {})
+        self.assertEqual(base_codes.met(), {})
 
     def test_fetch_thread_error_fails_the_run(self) -> None:
         models = self.models(3)

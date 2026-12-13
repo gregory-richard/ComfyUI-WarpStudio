@@ -76,24 +76,77 @@ class RenameStoreTests(unittest.TestCase):
             store = BaseCodeStore(data_dir)
             store.seed(
                 [
-                    ("Krea 2", "a - b (krea2)"),
-                    ("Krea 2", "c - d (krea2)"),
-                    ("Krea 2", "e - f (kr2)"),
-                    ("Pony", "no tag"),
+                    ("Zork 9", "a - b (zork)"),
+                    ("Zork 9", "c - d (zork)"),
+                    ("Zork 9", "e - f (zk)"),
+                    ("Quux", "no tag"),
                 ]
             )
-            self.assertEqual({"Krea 2": "krea2"}, store.all())
-            self.assertEqual("krea2", store.code("Krea 2"))
-            self.assertIsNone(store.code("Pony"))
+            self.assertEqual({"Zork 9": "zork"}, store.met())
+            self.assertEqual("zork", store.code("Zork 9"))
+            self.assertIsNone(store.code("Quux"))
 
-            store.seed([("Pony", "x - y (pony)")])
-            self.assertEqual({"Krea 2": "krea2"}, store.all())
+            store.seed([("Quux", "x - y (quux)")])
+            self.assertEqual({"Zork 9": "zork"}, store.met())
             reloaded = BaseCodeStore(data_dir)
-            reloaded.seed([("Pony", "x - y (pony)")])
-            self.assertEqual({"Krea 2": "krea2"}, reloaded.all())
+            reloaded.seed([("Quux", "x - y (quux)")])
+            self.assertEqual({"Zork 9": "zork"}, reloaded.met())
 
-            reloaded.set("ZImageTurbo", "zit")
-            self.assertEqual("zit", BaseCodeStore(data_dir).code("ZImageTurbo"))
+            reloaded.learn("Quux", "qx")
+            self.assertEqual("qx", BaseCodeStore(data_dir).code("Quux"))
+
+    def test_the_table_wins_over_a_learned_tag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            store.learn("Krea 2", "krea2")
+            self.assertEqual("krea-2", store.code("Krea 2"))
+
+    def test_a_hand_override_wins_over_the_table(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            store.learn("Krea 2", "krea2")
+            store.override("Krea 2", "kr")
+            self.assertEqual("kr", store.code("Krea 2"))
+            self.assertEqual("kr", BaseCodeStore(Path(tmpdir)).code("Krea 2"))
+
+    def test_an_unknown_base_uses_its_learned_tag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            self.assertIsNone(store.code("Zork 9"))
+            store.learn("Zork 9", "zork")
+            self.assertEqual("zork", store.code("Zork 9"))
+
+    def test_a_legacy_file_keeps_its_codes_and_is_backed_up_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            original = '{"codes": {"Zork 9": "zork"}, "seeded": true}'
+            (data_dir / "base_codes.json").write_text(original, encoding="utf-8")
+            store = BaseCodeStore(data_dir)
+            self.assertEqual("zork", store.code("Zork 9"))
+            backup = data_dir / "base_codes.before-types.json"
+            self.assertEqual(original, backup.read_text(encoding="utf-8"))
+            store.learn("Quux", "qx")
+            BaseCodeStore(data_dir)
+            self.assertEqual(original, backup.read_text(encoding="utf-8"))
+            saved = json.loads((data_dir / "base_codes.json").read_text(encoding="utf-8"))
+            self.assertEqual(2, saved["version"])
+            self.assertEqual({"Zork 9": "zork", "Quux": "qx"}, saved["codes"])
+
+    def test_met_lists_only_bases_this_library_has(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            self.assertEqual({}, store.met())
+            store.learn("Zork 9", "zork")
+            store.override("Pony", "pn")
+            self.assertEqual({"Zork 9": "zork", "Pony": "pn"}, store.met())
+
+    def test_all_includes_the_table(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            store.learn("Zork 9", "zork")
+            everything = store.all()
+            self.assertEqual("krea-2", everything["Krea 2"])
+            self.assertEqual("zork", everything["Zork 9"])
 
     def test_answer_cache_key_is_order_independent_and_drop_model_is_scoped(self) -> None:
         self.assertEqual(AnswerCache.key("5", {"a": 1, "b": 2}), AnswerCache.key("5", {"b": 2, "a": 1}))

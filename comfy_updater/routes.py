@@ -1299,10 +1299,10 @@ def _register_rename_routes(
         if hold is None:
             return busy()
         try:
-            await in_held_thread(hold, lambda: base_codes.set(base_model, code))
+            await in_held_thread(hold, lambda: base_codes.override(base_model, code))
         finally:
             hold.release()
-        return web.json_response({"baseCodes": base_codes.all()})
+        return web.json_response({"baseCodes": base_codes.met()})
 
     @routes.post("/warp-studio/updater/jobs/rename-apply")
     @_guarded
@@ -2690,7 +2690,7 @@ def rename_status(config: dict, has_textgen: bool, models: list[str], journal, *
         "namingModels": list(models),
         "namingModel": naming_model,
         "journal": _journal_status(journal),
-        "baseCodes": base_codes.all() if base_codes is not None else {},
+        "baseCodes": base_codes.met() if base_codes is not None else {},
         "canRemoveDuplicates": send2trash_available(),
         # The panel's collision check compares names the way this PC's disks do.
         "caseSensitive": path_identity.CASE_SENSITIVE,
@@ -2917,7 +2917,7 @@ def _name_check_flags(row: dict, parts: NameParts, base_codes) -> list:
     base_model = str(row.get("baseModel") or "")
     names = [base_model, parts.base]
     names.extend(name for name in row.get("modelBaseModels") or [] if isinstance(name, str))
-    for known, code in base_codes.all().items():
+    for known, code in base_codes.met().items():
         names.extend((known, code))
     return name_check_flags(
         parts.title, parts.version, base_vocabulary(names), xl_base=xl_is_base(base_model), base_model=base_model,
@@ -3019,7 +3019,7 @@ def apply_followups(
             if "new-base-code" in (row.get("flags") or []) and base_model and code and base_codes.code(base_model) is None:
                 attempt(
                     f"The base code for {base_model} was not saved",
-                    lambda b=base_model, c=code: base_codes.set(b, c),
+                    lambda b=base_model, c=code: base_codes.learn(b, c),
                 )
 
     return {

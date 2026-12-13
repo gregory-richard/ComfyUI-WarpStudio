@@ -108,7 +108,7 @@ class RenameRouteHelperTests(unittest.TestCase):
         journal = RenameJournal(self.data_dir)
         journal.begin([{"kind": "rename", "from": "a", "to": "b", "entry": "a"}, {"kind": "rename", "from": "c", "to": "d", "entry": "c"}])
         journal.mark_done(0)
-        self.base_codes.set("SDXL 1.0", "sdxl")
+        self.base_codes.override("SDXL 1.0", "sdxl")
         status = rename_status(
             {"namingModel": "llm\\q.safetensors"}, True, ["llm\\q.safetensors"], journal, base_codes=self.base_codes
         )
@@ -310,8 +310,8 @@ class RenameRouteHelperTests(unittest.TestCase):
         return towel, towel2
 
     def test_a_version_named_for_another_base_takes_that_base_on_a_recheck(self) -> None:
-        self.base_codes.set("Krea 2", "krea2")
-        self.base_codes.set("Flux.1 D", "flux1d")
+        self.base_codes.override("Krea 2", "krea2")
+        self.base_codes.override("Flux.1 D", "flux1d")
         row = _row(self.folder, "maker - swim - v1 (krea2)", "maker - swim - v1 (flux1d)", baseModel="Flux.1 D",
                    flags=["base-conflict:krea2"], selected=False,
                    parts={"creator": "maker", "title": "swim", "version": "v1", "precision": "", "base": "flux1d"})
@@ -506,7 +506,7 @@ class RenameRouteHelperTests(unittest.TestCase):
     def test_words_the_user_types_get_no_wording_hint(self) -> None:
         a = _row(self.folder, "old a", "maker - glow - v2 (sdxl)",
                  parts={"creator": "maker", "title": "glow", "version": "v2", "precision": "", "base": "sdxl"})
-        self.base_codes.set("Krea 2", "krea2")
+        self.base_codes.override("Krea 2", "krea2")
         self.decisions.set_model("1", title="Glow XL")
         self.decisions.set_version("10", "v2 krea2")
         reassemble_rows([a], self.decisions, self.base_codes, {}, model_id="1")
@@ -517,7 +517,7 @@ class RenameRouteHelperTests(unittest.TestCase):
     def test_the_naming_models_version_is_still_checked_after_a_title_edit(self) -> None:
         a = _row(self.folder, "old a", "maker - glow - v2 krea2 (sdxl)",
                  parts={"creator": "maker", "title": "glow", "version": "v2 krea2", "precision": "", "base": "sdxl"})
-        self.base_codes.set("Krea 2", "krea2")
+        self.base_codes.override("Krea 2", "krea2")
         self.decisions.set_model("1", title="Glow XL")
         reassemble_rows([a], self.decisions, self.base_codes, {}, model_id="1")
         # "xl" in the typed title is the user's; "krea2" in the naming model's version is not.
@@ -546,7 +546,7 @@ class RenameRouteHelperTests(unittest.TestCase):
     def test_base_code_from_the_table_replaces_a_new_code(self) -> None:
         a = _row(self.folder, "old a", "maker - title - v1 (sdxlx)", flags=["new-base-code"],
                  parts={"creator": "maker", "title": "title", "version": "v1", "precision": "", "base": "sdxlx"})
-        self.base_codes.set("SDXL 1.0", "sdxl")
+        self.base_codes.override("SDXL 1.0", "sdxl")
         reassemble_rows([a], self.decisions, self.base_codes, {}, model_id="1")
         self.assertEqual("maker - title - v1 (sdxl)", a["newStem"])
         self.assertEqual([], a["flags"])

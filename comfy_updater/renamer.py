@@ -708,7 +708,7 @@ def _prepare(
 
 def _base_names(base_codes: BaseCodeStore, slots: List[Slot]) -> List[str]:
     names: List[str] = []
-    for base_model, code in base_codes.all().items():
+    for base_model, code in base_codes.met().items():
         names.extend((base_model, code))
     names.extend(slot.base_model for slot in slots if slot.base_model)
     return names

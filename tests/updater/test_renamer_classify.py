@@ -342,7 +342,7 @@ class ClassifyTests(unittest.TestCase):
         )
         # The local data is complete however early the run stopped: every base is seeded.
         self.assertEqual(client.calls, [])
-        self.assertEqual({"SDXL 1.0": "sdxl", "Pony": "pony"}, base_codes.all())
+        self.assertEqual({"SDXL 1.0": "sdxl", "Pony": "pony"}, base_codes.met())
 
 
 def named_model(model_id: int, name: str, uploader: str, versions: list[dict]) -> dict:

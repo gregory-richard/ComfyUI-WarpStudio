@@ -117,7 +117,7 @@ class PreviewFieldTests(unittest.TestCase):
     def test_named_rows_carry_the_fields(self) -> None:
         write_entry(self.lora, "maker - thing - v2 (sdxl)", 1, 11, "aa", model_nsfw=True)
         base_codes = BaseCodeStore(self.data)
-        base_codes.set("SDXL 1.0", "sdxl")
+        base_codes.override("SDXL 1.0", "sdxl")
         _summary, rows = run_dry_run(
             self.roots,
             FakeClient({1: live_model(1, [live_version(11, "aa", images=IMG)])}),

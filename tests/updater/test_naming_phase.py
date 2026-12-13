@@ -156,7 +156,7 @@ class RunNamingTests(unittest.TestCase):
         self.data.mkdir()
         self.decisions = DecisionStore(self.data)
         self.base_codes = BaseCodeStore(self.data)
-        self.base_codes.set("Illustrious", "ill")
+        self.base_codes.override("Illustrious", "ill")
         self.cache = AnswerCache(self.data)
         self.store = ReleaseNameStore(self.data, self.base_codes)
         self.reference = self.tmp / "loras" / "ill" / "maker - glow - v1 (ill).safetensors"
@@ -286,12 +286,12 @@ class RunNamingTests(unittest.TestCase):
     def test_a_new_base_gets_one_code_across_models(self) -> None:
         glow = three_release_model()
         glow["modelVersions"] = [v for v in glow["modelVersions"] if v["id"] == 202]
-        glow["modelVersions"][0]["baseModel"] = "Krea 2"
-        client = FakeClient({101: glow, 301: fern_model("Krea 2")})
+        glow["modelVersions"][0]["baseModel"] = "Zork 9"
+        client = FakeClient({101: glow, 301: fern_model("Zork 9")})
         generator = FakeGenerator(
             {
-                "Glow": "title: glow\noriginal:\nversion 1: v2\nbase Krea 2: krea2",
-                "Fern": "title: fern\noriginal:\nversion 1: v2\nbase Krea 2: krea9",
+                "Glow": "title: glow\noriginal:\nversion 1: v2\nbase Zork 9: krea2",
+                "Fern": "title: fern\noriginal:\nversion 1: v2\nbase Zork 9: krea9",
             }
         )
         tasks = [
@@ -301,7 +301,7 @@ class RunNamingTests(unittest.TestCase):
         self.run_naming(generator, tasks=tasks, client=client)
         self.assertEqual(["(krea2)", "(krea2)"], [self.store.get(v).stem[-7:] for v in ("202", "302")])
         # The table is the user's to change: the phase never writes it.
-        self.assertIsNone(self.base_codes.code("Krea 2"))
+        self.assertIsNone(self.base_codes.code("Zork 9"))
 
 
 class PhaseAdaptersTests(unittest.TestCase):
@@ -319,12 +319,13 @@ class PhaseAdaptersTests(unittest.TestCase):
     def test_phase_codes_lay_learned_codes_over_the_table(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             table = BaseCodeStore(Path(tmp))
-            table.set("Pony", "pony")
+            table.override("Pony", "pony")
             codes = PhaseCodes(table)
-            codes.learn("Krea 2", "krea2")
-            self.assertEqual(("pony", "krea2"), (codes.code("Pony"), codes.code("Krea 2")))
-            self.assertEqual({"Pony": "pony", "Krea 2": "krea2"}, codes.all())
-            self.assertIsNone(table.code("Krea 2"))
+            codes.learn("Zork 9", "krea2")
+            self.assertEqual(("pony", "krea2"), (codes.code("Pony"), codes.code("Zork 9")))
+            self.assertEqual("krea2", codes.all()["Zork 9"])
+            self.assertEqual("pony", codes.all()["Pony"])
+            self.assertIsNone(table.code("Zork 9"))
 
 
 class _Control:
