@@ -710,6 +710,7 @@ def _base_names(base_codes: BaseCodeStore, slots: List[Slot]) -> List[str]:
     names: List[str] = []
     for base_model, code in base_codes.met().items():
         names.extend((base_model, code))
+    names.extend(base_codes.raw_codes().values())
     names.extend(slot.base_model for slot in slots if slot.base_model)
     return names
 
@@ -1042,7 +1043,7 @@ def _group_rows(
     decided_keys: Set[str] = set()  # rows whose version the user decided
     model_bases = list(dict.fromkeys(slot.base_model for slot, _members in pending.slot_members if slot.base_model))
     vocabulary = base_vocabulary(pending.base_names + list(answer.bases.values()))
-    known_bases = base_codes.all()
+    known_bases = base_codes.met()
     rows: List[dict] = []
     for slot, members in pending.slot_members:
         version_live = _find_version(group.model, slot.version_id) or {}
@@ -1725,7 +1726,9 @@ def run_dry_run(
     if _stopped(control):
         return _summary(entries, rows), rows
     # Before the first question, so no model is named with a code the AI made up.
-    base_codes.seed(_local_base_pairs(entries))
+    local_pairs = _local_base_pairs(entries)
+    base_codes.meet(base for base, _stem in local_pairs)
+    base_codes.seed(local_pairs)
 
     by_model = _by_model(entries)
     total = len(by_model)

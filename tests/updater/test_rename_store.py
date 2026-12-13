@@ -140,6 +140,26 @@ class RenameStoreTests(unittest.TestCase):
             store.override("Pony", "pn")
             self.assertEqual({"Zork 9": "zork", "Pony": "pn"}, store.met())
 
+    def test_meeting_a_base_lists_it_and_is_remembered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            store = BaseCodeStore(data_dir)
+            store.meet(["Anima"])
+            self.assertEqual({"Anima": "anima"}, store.met())
+            reopened = BaseCodeStore(data_dir)
+            self.assertEqual({"Anima": "anima"}, reopened.met())
+            saved = json.loads((data_dir / "base_codes.json").read_text(encoding="utf-8"))
+            self.assertEqual(["Anima"], saved["seen"])
+
+    def test_raw_codes_keep_learned_and_override_codes_unresolved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            store.learn("ZImageTurbo", "zit")
+            store.learn("Pony", "pny")
+            store.override("Pony", "pn")
+            self.assertEqual({"ZImageTurbo": "zit", "Pony": "pn"}, store.raw_codes())
+            self.assertEqual("z-image-turbo", store.code("ZImageTurbo"))
+
     def test_all_includes_the_table(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             store = BaseCodeStore(Path(tmpdir))

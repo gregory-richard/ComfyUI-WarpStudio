@@ -124,6 +124,9 @@ class PhaseCodes:
     def met(self) -> dict[str, str]:
         return {**self._base_codes.met(), **self._learned}
 
+    def raw_codes(self) -> dict[str, str]:
+        return {**self._base_codes.raw_codes(), **self._learned}
+
     def learn(self, base_model: str, code: str) -> None:
         if base_model and code:
             self._learned.setdefault(base_model, code)

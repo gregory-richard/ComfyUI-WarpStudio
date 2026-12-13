@@ -14,7 +14,8 @@ from comfy_updater.path_identity import path_key
 from comfy_updater.civitai_client import CivitaiRequestError
 from comfy_updater.comfy_queue import NamingModelError
 from comfy_updater.naming_ai import GROUP_INTRO
-from comfy_updater.rename_store import AnswerCache, BaseCodeStore, DecisionStore
+from comfy_updater.rename_store import AnswerCache, BaseCodeStore, DecisionStore, RenameJournal
+from comfy_updater.routes import rename_status
 from comfy_updater import renamer
 from comfy_updater.renamer import classify, collect_entries, name_groups, run_dry_run
 
@@ -442,6 +443,28 @@ class NamingTests(unittest.TestCase):
         self.assertEqual(row["newStem"], "maker - glow - v1 (flux2k9b)")
         self.assertIn("new-base-code", row["flags"])
         self.assertIsNone(self.base_codes.code("Flux.2 Klein 9B"))
+
+    def test_an_ordinary_word_in_a_version_does_not_move_a_file_to_another_base(self) -> None:
+        # "alpha" is a table base word (PixArt a), but this library has only met SDXL.
+        self.base_codes.learn("SDXL 1.0", "sdxl")
+        write_entry(self.lora, "maker - glow - v1 alpha (sdxl)", 600, 6001, "gg")
+        models = {600: live_model(600, "Glow", "maker", "LORA", [live_version(6001, "v1 alpha", "SDXL 1.0", [live_file(1, "gg")])])}
+        generator = FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1: v1 alpha"})
+        _summary, rows = self.dry_run(models, generator)
+        row = self.row(rows, "maker - glow - v1 alpha (sdxl)")
+        self.assertEqual("maker - glow - v1 alpha (sdxl)", row["newStem"])
+        self.assertEqual("SDXL 1.0", row["baseModel"])
+        self.assertNotIn("base-conflict", row["flags"])
+
+    def test_a_dry_run_meets_the_bases_of_the_library(self) -> None:
+        base_codes = BaseCodeStore(self.root / "fresh-met")
+        self.base_codes = base_codes
+        write_entry(self.lora, "maker - glow - v1", 600, 6001, "gg", base="Anima")
+        models = {600: live_model(600, "Glow", "maker", "LORA", [live_version(6001, "v1", "Anima", [live_file(1, "gg")])])}
+        self.dry_run(models, FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1: v1"}))
+        self.assertEqual({"Anima": "anima"}, base_codes.met())
+        status = rename_status({}, True, [], RenameJournal(self.root / "fresh-met"), base_codes=base_codes)
+        self.assertEqual({"Anima": "anima"}, status["baseCodes"])
 
     def test_seed_runs_before_naming(self) -> None:
         base_codes = BaseCodeStore(self.root / "fresh")

@@ -2858,7 +2858,7 @@ def _reassemble_row(row: dict, model_decision: dict, decisions, base_codes) -> N
         kind, _, word = flag.partition(":")
         if kind != "base-conflict":
             continue
-        named = base_named_by(word, base_codes.all(), exclude=str(row.get("baseModel") or ""))
+        named = base_named_by(word, base_codes.met(), exclude=str(row.get("baseModel") or ""))
         if named:
             row["civitaiBaseModel"] = row.get("baseModel")
             row["baseModel"] = named
@@ -2919,6 +2919,7 @@ def _name_check_flags(row: dict, parts: NameParts, base_codes) -> list:
     names.extend(name for name in row.get("modelBaseModels") or [] if isinstance(name, str))
     for known, code in base_codes.met().items():
         names.extend((known, code))
+    names.extend(base_codes.raw_codes().values())
     return name_check_flags(
         parts.title, parts.version, base_vocabulary(names), xl_base=xl_is_base(base_model), base_model=base_model,
         creator=parts.creator,

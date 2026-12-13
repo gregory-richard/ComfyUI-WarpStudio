@@ -21,6 +21,7 @@ from comfy_updater.routes import (
     STALE_DRY_RUN_ERROR,
     _decision_problem,
     _existing_naming_model,
+    _name_check_flags,
     _normalize_apply_payload,
     _normalize_config_payload,
     _normalize_decision_payload,
@@ -98,6 +99,13 @@ class RenameRouteHelperTests(unittest.TestCase):
         self.assertEqual("Choose a naming model in the settings, or download one.", status["reason"])
         self.assertEqual(RENAME_REASON_NO_MODEL, status["reason"])
         self.assertEqual(["q.safetensors"], status["namingModels"])
+
+    def test_a_learned_short_code_still_flags_a_version_named_for_it(self) -> None:
+        from comfy_updater.naming_scheme import NameParts
+        self.base_codes.learn("ZImageTurbo", "zit")
+        row = {"baseModel": "ZImageTurbo"}
+        parts = NameParts(creator="maker", title="glow", version="v1 zit", precision="", base="z-image-turbo")
+        self.assertIn("base-word:zit", _name_check_flags(row, parts, self.base_codes))
 
     def test_status_with_a_missing_naming_model(self) -> None:
         status = rename_status({"namingModel": "llm\\gone.safetensors"}, True, ["q.safetensors"], RenameJournal(self.data_dir))

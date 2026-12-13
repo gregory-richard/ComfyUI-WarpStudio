@@ -233,6 +233,8 @@ class BaseCodeStore(_JsonStore):
         self._codes = _code_map(payload.get("codes"))
         self._overrides = _code_map(payload.get("overrides"))
         self._seeded = payload.get("seeded") is True
+        seen = payload.get("seen")
+        self._seen: set[str] = {base for base in seen if isinstance(base, str) and base} if isinstance(seen, list) else set()
         if payload and "version" not in payload:
             self._back_up_legacy_file()
         self._save()
@@ -252,6 +254,7 @@ class BaseCodeStore(_JsonStore):
                 "version": BASE_CODES_VERSION,
                 "codes": dict(sorted(self._codes.items())),
                 "overrides": dict(sorted(self._overrides.items())),
+                "seen": sorted(self._seen),
                 "seeded": self._seeded,
             }
         )
@@ -290,9 +293,22 @@ class BaseCodeStore(_JsonStore):
             return {base: self._resolve(base) for base in sorted(bases)}
 
     def met(self) -> dict[str, str]:
-        """The tags of the bases this library has met: learned or overridden ones only."""
+        """The tags of the bases this library has met: seen, learned or overridden ones only."""
         with self._lock:
-            return {base: self._resolve(base) for base in sorted({*self._codes, *self._overrides})}
+            return {base: self._resolve(base) for base in sorted({*self._codes, *self._overrides, *self._seen})}
+
+    def raw_codes(self) -> dict[str, str]:
+        """Learned and hand-typed codes as stored, before the table is consulted."""
+        with self._lock:
+            return {**self._codes, **self._overrides}
+
+    def meet(self, bases: Iterable[str]) -> None:
+        """Remember bases this library has files or versions of; saved only when the list grows."""
+        with self._lock:
+            new = {base for base in bases if isinstance(base, str) and base.strip()} - self._seen
+            if new:
+                self._seen.update(new)
+                self._save()
 
     def seed(self, pairs: list[tuple[str, str]]) -> None:
         """Once only: take each base's most common trailing "(tag)" from the current file stems."""
