@@ -17,7 +17,7 @@ from typing import Callable, NamedTuple
 from .constants import INFO_SIDECAR_SUFFIX, PREVIEW_SIDECAR_SUFFIX, SUPPORTED_MODEL_EXTENSIONS
 from .model_download import DownloadError, file_sha256
 from .naming_check import needs_review
-from .naming_scheme import FORBIDDEN_CHARS, RESERVED_STEMS, NameParts, assemble
+from .naming_scheme import NameParts, assemble, bare_name
 from .path_identity import path_key
 from .rename_folders import _norm, home_folders
 from .renamer import RENAME_TYPES, Entry, _sort_model, name_groups
@@ -119,7 +119,7 @@ def _home_beside(homes: dict, reference_folder: Path, code: str) -> Path | None:
 def _new_home(homes: dict, reference_folder: Path, code: str) -> Path | None:
     """A folder named after a base with no home yet, beside the old version's folder when that
     folder is named after its own base (a library kept one folder per base), else None."""
-    if not _bare_name(code):
+    if not bare_name(code):
         return None
     here = _norm(str(reference_folder))
     for (_parent, home_code), home in homes.items():
@@ -311,16 +311,6 @@ def ai_stem(
     return AiName(named.stem, named.parts.base, named.new_base) if named else None
 
 
-def _bare_name(name: str) -> bool:
-    """A plain file name: no folder, no character Windows refuses, not a device name."""
-    if not name or name in (".", "..") or "/" in name or "\\" in name:
-        return False
-    if any(ch in FORBIDDEN_CHARS or ord(ch) < 32 or ord(ch) == 127 for ch in name):
-        return False
-    stem = os.path.splitext(name)[0]
-    return bool(stem.strip()) and stem.split(".")[0].strip().lower() not in RESERVED_STEMS
-
-
 def choose_target(
     file: dict,
     *,
@@ -338,7 +328,7 @@ def choose_target(
     name = file.get("name") if isinstance(file, dict) else None
     name = name if isinstance(name, str) else ""
     civitai_stem, suffix = os.path.splitext(name)
-    if not _bare_name(name) or suffix.lower() not in SUPPORTED_MODEL_EXTENSIONS:
+    if not bare_name(name) or suffix.lower() not in SUPPORTED_MODEL_EXTENSIONS:
         raise DownloadError(f"Civitai's file name can't be used: {name}")
     if not inside_roots(reference_folder, type_roots):
         raise DownloadError(OUTSIDE_ROOTS_MESSAGE)
@@ -352,7 +342,7 @@ def choose_target(
         folder = _home_beside(homes, reference_folder, code) or new_home or folder
     if not inside_roots(folder, type_roots):
         raise DownloadError(OUTSIDE_ROOTS_MESSAGE)
-    if named and _bare_name(named[0] + suffix) and not stem_taken(folder, named[0]):
+    if named and bare_name(named[0] + suffix) and not stem_taken(folder, named[0]):
         return Target(folder, named[0], suffix, True)
     if not stem_taken(folder, civitai_stem):
         return Target(folder, civitai_stem, suffix, False)

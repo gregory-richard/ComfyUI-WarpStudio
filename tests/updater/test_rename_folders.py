@@ -1,12 +1,21 @@
 import os
 import tempfile
 import unittest
+from dataclasses import asdict
 from pathlib import Path
 
 from comfy_updater.path_identity import path_key
 from comfy_updater.naming_check import base_conflict
+from comfy_updater.naming_scheme import bare_name, parse_stem
 from comfy_updater.rename_apply import plan
-from comfy_updater.rename_folders import home_folders, plan_moves, recheck_folder_flags
+from comfy_updater.rename_folders import (
+    _norm,
+    home_folders,
+    plan_moves,
+    recheck_folder_flags,
+    tag_folder_moves,
+    tag_libraries,
+)
 
 ROOT = os.path.join("D:" + os.sep, "models", "loras")
 
@@ -32,9 +41,38 @@ def row(name: str, where: str, base: str, *, status: str = "change", old_base: s
     }
 
 
+def kept_row(stem: str, where: str, *, status: str = "kept", reason: str = "not-on-civitai") -> dict:
+    """A row the renamer does not name, shaped like ``renamer._finished_row``."""
+    path = os.path.join(folder(where), stem + ".safetensors")
+    return {
+        "key": path_key(path),
+        "modelId": "",
+        "versionId": "",
+        "fileKey": path_key(path),
+        "modelPath": path,
+        "folder": folder(where),
+        "oldStem": stem,
+        "newStem": stem,
+        "parts": asdict(parse_stem(stem)),
+        "changed": [],
+        "flags": [],
+        "status": status,
+        "reason": reason,
+        "selected": False,
+        "metadataOnly": False,
+    }
+
+
 def library(*extra) -> list:
     rows = [row(f"pony {n}", "pony", "pony", status="unchanged") for n in range(4)]
     rows += [row(f"ill {n}", "ill", "ill", status="unchanged") for n in range(4)]
+    return rows + list(extra)
+
+
+def zit_library(*extra) -> list:
+    """``zit`` (named after its old tag) whose files take the tag z-image-turbo, beside ``anima``."""
+    rows = [row(f"zit {n}", "zit", "z-image-turbo", old_base="zit") for n in range(5)]
+    rows += [row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(3)]
     return rows + list(extra)
 
 
@@ -72,10 +110,12 @@ class PlanMovesTests(unittest.TestCase):
         plan_moves(rows)
         self.assertNotIn("newFolder", own)
 
-    def test_no_home_no_move(self) -> None:
-        odd = row("odd", "ill", "chroma", old_base="ill")
-        rows = library(odd)
-        plan_moves(rows)
+    def test_no_home_no_move_outside_a_tag_library(self) -> None:
+        # (In a library kept one folder per tag the file gets a folder of its own: see the split test.)
+        odd = row("odd", "Anime stuff", "chroma", old_base="ill")
+        rows = [row(f"pony {n}", "Horses", "pony", status="unchanged") for n in range(4)]
+        rows += [row(f"ill {n}", "Anime stuff", "ill", status="unchanged") for n in range(4)]
+        plan_moves(rows + [odd])
         self.assertNotIn("newFolder", odd)
 
     def test_a_doubtful_base_stays(self) -> None:
@@ -93,6 +133,153 @@ class PlanMovesTests(unittest.TestCase):
         self.assertNotIn("newFolder", stray)
         self.assertEqual("unchanged", stray["status"])
         self.assertNotIn("folder", stray["changed"])
+
+
+class TagFolderTests(unittest.TestCase):
+    """Folders follow tags in a library kept one folder per tag."""
+
+    def test_a_home_named_after_its_old_tag_moves_to_its_new_tag(self) -> None:
+        rows = zit_library()
+        plan_moves(rows)
+        for moved in rows[:5]:
+            self.assertEqual(folder("z-image-turbo"), moved["newFolder"])
+            self.assertIn("folder", moved["changed"])
+            self.assertEqual("change", moved["status"])
+        for anima in rows[5:]:
+            self.assertNotIn("newFolder", anima)
+            self.assertEqual("unchanged", anima["status"])
+
+    def test_a_home_with_another_name_follows_in_a_tag_library(self) -> None:
+        klein = [row(f"klein {n}", "flux2", "flux.2-klein-9b", old_base="flux2k9b") for n in range(4)]
+        rows = klein + [row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(3)]
+        rows += [row(f"sdxl {n}", "sdxl", "sdxl", status="unchanged") for n in range(3)]
+        plan_moves(rows)
+        for moved in klein:
+            self.assertEqual(folder("flux.2-klein-9b"), moved["newFolder"])
+        self.assertFalse(any(r.get("newFolder") for r in rows[4:]))
+
+    def test_user_named_folders_are_left_alone(self) -> None:
+        rows = [row(f"ill {n}", "Illustrious XL", "illustrious", old_base="ill") for n in range(4)]
+        rows += [row(f"char {n}", "Characters", "pony", old_base="pny") for n in range(4)]
+        rows += [row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(3)]
+        plan_moves(rows)
+        self.assertFalse(any("newFolder" in r for r in rows))
+        self.assertEqual(set(), tag_libraries(home_folders(rows), rows))
+
+    def test_a_split_type_gets_a_folder_beside_its_home(self) -> None:
+        klein = [row(f"klein {n}", "flux2", "flux.2-klein-9b", old_base="flux2k9b") for n in range(5)]
+        base = row("klein base", "flux2", "flux.2-klein-9b-base", old_base="flux2k9b")
+        rows = klein + [base] + [row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(3)]
+        plan_moves(rows)
+        self.assertEqual(folder("flux.2-klein-9b-base"), base["newFolder"])
+        self.assertEqual({folder("flux.2-klein-9b")}, {r["newFolder"] for r in klein})
+
+    def test_a_split_out_of_a_home_that_stays(self) -> None:
+        odd = row("odd", "ill", "chroma", old_base="ill")
+        plan_moves(library(odd))
+        self.assertEqual(folder("chroma"), odd["newFolder"])
+
+    def test_files_the_renamer_does_not_name_move_with_their_folder(self) -> None:
+        own = kept_row("me - my training (zit)", "zit")
+        bare = kept_row("some download", "zit", reason="type-mismatch")
+        error = kept_row("maker - lost (zit)", "zit", status="error", reason="Civitai did not answer")
+        rows = zit_library(own, bare, error)
+        plan_moves(rows)
+        for moving in (own, bare, error):
+            self.assertEqual("change", moving["status"])
+            self.assertEqual(moving["oldStem"], moving["newStem"])
+            self.assertEqual(folder("z-image-turbo"), moving["newFolder"])
+            self.assertEqual(["folder"], moving["changed"])
+            self.assertTrue(moving["selected"])
+        self.assertEqual("zit", own["parts"]["base"])  # keeps its old tag until the renamer names it
+
+    def test_files_the_renamer_does_not_name_stay_in_a_folder_that_stays(self) -> None:
+        own = kept_row("me - my training (anima)", "anima")
+        plan_moves(zit_library(own))
+        self.assertNotIn("newFolder", own)
+        self.assertEqual("kept", own["status"])
+
+    def test_a_doubtful_base_stays_in_a_folder_that_moves(self) -> None:
+        doubtful = row("doubt", "zit", "z-image-turbo", old_base="zit", flags=["base-conflict:zib"])
+        plan_moves(zit_library(doubtful))
+        self.assertNotIn("newFolder", doubtful)
+
+    def test_a_duplicate_in_a_moving_home_stays_a_duplicate(self) -> None:
+        # Offered for the Recycle Bin instead; a move would take that offer away.
+        copy = kept_row("maker - zit 0 copy (zit)", "zit", status="duplicate", reason="duplicate")
+        plan_moves(zit_library(copy))
+        self.assertNotIn("newFolder", copy)
+        self.assertEqual("duplicate", copy["status"])
+
+    def test_a_folder_named_after_its_tag_in_another_case_stays(self) -> None:
+        anima = [row(f"anima {n}", "Anima", "anima", status="unchanged") for n in range(3)]
+        rows = anima + [row(f"zit {n}", "zit", "z-image-turbo", old_base="zit") for n in range(5)]
+        plan_moves(rows)
+        self.assertFalse(any("newFolder" in r for r in anima))
+        self.assertEqual(folder("z-image-turbo"), rows[-1]["newFolder"])
+
+    def test_an_existing_tag_folder_is_used(self) -> None:
+        old = [row(f"krea {n}", "krea2", "krea-2", old_base="krea2") for n in range(5)]
+        new = [row(f"krea new {n}", "krea-2", "krea-2", status="unchanged") for n in range(3)]
+        rows = old + new
+        plan_moves(rows)
+        self.assertEqual({folder("krea-2")}, {r["newFolder"] for r in old})
+        self.assertFalse(any("newFolder" in r for r in new))
+
+    def test_a_tag_that_is_no_plain_folder_name_moves_nothing(self) -> None:
+        rows = [row(f"odd {n}", "old", "aux", old_base="old") for n in range(4)]
+        rows += [row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(3)]
+        self.assertFalse(bare_name("aux"))
+        self.assertEqual({}, tag_folder_moves(rows))
+        plan_moves(rows)
+        self.assertFalse(any("newFolder" in r for r in rows))
+
+    def test_the_folder_moves_of_a_library(self) -> None:
+        rows = zit_library()
+        self.assertEqual({_norm(ROOT)}, tag_libraries(home_folders(rows), rows))
+        self.assertEqual({_norm(folder("zit")): folder("z-image-turbo")}, tag_folder_moves(rows))
+
+    def test_a_named_file_follows_its_home_to_its_new_folder(self) -> None:
+        stray = row("stray", "anima", "z-image-turbo", old_base="anima")
+        plan_moves(zit_library(stray))
+        self.assertEqual(folder("z-image-turbo"), stray["newFolder"])
+
+    def test_planning_again_keeps_a_file_moving_with_its_folder(self) -> None:
+        own = kept_row("me - my training (zit)", "zit")
+        rows = zit_library(own)
+        plan_moves(rows)
+        own["flags"] = ["exists"]  # as recheck_folder_flags finds the name taken in the new folder
+        own["selected"] = False
+        plan_moves(rows)
+        self.assertEqual("change", own["status"])
+        self.assertEqual(folder("z-image-turbo"), own["newFolder"])
+        self.assertEqual(["exists"], own["flags"])
+        self.assertFalse(own["selected"])
+
+    def test_planning_again_undoes_a_new_name_given_to_a_file_moving_with_its_folder(self) -> None:
+        own = kept_row("me - my training (zit)", "zit")
+        rows = zit_library(own)
+        plan_moves(rows)
+        # As a model edit re-assembles the model's "change" rows (routes.reassemble_rows).
+        own.update(newStem="me - other (z-image-turbo)", parts=dict(own["parts"], base="z-image-turbo"), reason="")
+        own.update(changed=["title", "base"], flags=["maker-unknown"])
+        plan_moves(rows)
+        self.assertEqual(own["oldStem"], own["newStem"])
+        self.assertEqual("zit", own["parts"]["base"])
+        self.assertEqual("not-on-civitai", own["reason"])
+        self.assertEqual(["folder"], own["changed"])
+        self.assertEqual([], own["flags"])
+        self.assertEqual(folder("z-image-turbo"), own["newFolder"])
+
+    def test_a_file_moving_with_its_folder_is_kept_again_when_the_folder_stays(self) -> None:
+        own = kept_row("me - my training (zit)", "zit")
+        rows = zit_library(own)
+        plan_moves(rows)
+        own["flags"] = ["exists"]
+        for named in rows[:5]:
+            named["parts"]["base"] = "zit"  # the user typed "zit" back as the base's code
+        plan_moves(rows)
+        self.assertEqual(kept_row("me - my training (zit)", "zit"), own)
 
 
 class FolderFlagTests(unittest.TestCase):
