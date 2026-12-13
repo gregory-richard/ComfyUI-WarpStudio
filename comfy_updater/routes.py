@@ -111,7 +111,7 @@ from .renamer import (
     run_dry_run,
     title_clash_models,
 )
-from .rename_folders import plan_moves, recheck_folder_flags
+from .rename_folders import plan_moves, recheck_folder_flags, restore_moved_rows
 from .rename_store import RenameLog
 from .request_guard import THIS_PC_ERROR, guarded, this_pc_rejection
 from .sidecar import preview_path_for, read_data_file, write_json
@@ -2788,6 +2788,9 @@ def reassemble_rows(
     folders = {path_key(str(row.get("folder") or "")) for row in mine}
     folders |= {path_key(str(row["newFolder"])) for row in mine if row.get("newFolder")}
     before = {id(row): _row_state(row) for row in rows}
+    # Files that only go along with their folder are what the dry run listed until planned again
+    # below: a kept file is kept (and can be un-kept), an unnamed one is not re-assembled.
+    moved_before = restore_moved_rows(rows)
     model_decision = decisions.model(model_id)
     for row in mine:
         status = row.get("status")
@@ -2804,15 +2807,16 @@ def reassemble_rows(
 
     # Versions still alike: the user's own names, as on the dry run.
     _names_from_files(mine, decided)
+    # Before the moves: a file that only goes along with its folder keeps its name, so no title clash.
+    _recheck_title_clashes(rows, decisions)
     # A base that changed (the version's own name, a new code) moves the file as on the dry run.
-    plan_moves(rows, roots=[str(root) for root in roots])
+    plan_moves(rows, roots=[str(root) for root in roots], earlier=moved_before)
     for row in mine:
         target = str(row.get("newFolder") or "")
         if target:
             folders.add(path_key(target))
             if path_key(target) not in folder_listing:
                 folder_listing[path_key(target)] = _disk_stems(Path(target))
-    _recheck_title_clashes(rows, decisions)
     _recheck_folders(rows, folders, folder_listing)
     mine_ids = {id(row) for row in mine}
     return [

@@ -260,6 +260,69 @@ class RenameRouteHelperTests(unittest.TestCase):
         reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="9", roots=[self.root])
         self.assertEqual({str(self.root / "z-image-turbo")}, {row.get("newFolder") for row in rows[:5]})
 
+    def test_keeping_a_file_in_a_moving_folder_can_be_undone(self) -> None:
+        zit, anima = self.root / "zit", self.root / "anima"
+        moved = str(self.root / "z-image-turbo")
+
+        def parts(title, base):
+            return {"creator": "maker", "title": title, "version": "", "precision": "", "base": base}
+
+        rows = [
+            _row(zit, f"maker - t{n} (zit)", f"maker - t{n} (z-image-turbo)", model_id=f"z{n}", version_id=f"z{n}v",
+                 file_key=f"file:z{n}", parts=parts(f"t{n}", "z-image-turbo"), baseModel="ZImageTurbo")
+            for n in range(5)
+        ]
+        rows += [
+            _row(anima, f"maker - a{n} (anima)", f"maker - a{n} (anima)", model_id=f"a{n}", version_id=f"a{n}v",
+                 file_key=f"file:a{n}", parts=parts(f"a{n}", "anima"), baseModel="Anima")
+            for n in range(3)
+        ]
+        target = rows[0]
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="z1")
+        self.assertEqual(moved, target["newFolder"])
+
+        # Kept: it goes along with its folder under the name it has.
+        self.decisions.set_file(target["fileKey"], keep=True)
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="z0")
+        self.assertEqual(("change", "kept-by-you", "maker - t0 (zit)", moved),
+                         (target["status"], target["reason"], target["newStem"], target["newFolder"]))
+
+        # Kept no more: renamed again, as before it was kept.
+        self.decisions.set_file(target["fileKey"], keep=False)
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="z0")
+        self.assertEqual(("change", "", "maker - t0 (z-image-turbo)", moved),
+                         (target["status"], target["reason"], target["newStem"], target["newFolder"]))
+        self.assertNotIn("beforeMove", target)
+        self.assertNotIn("beforeKeep", target)
+
+    def test_a_file_going_along_with_its_folder_gets_no_title_clash(self) -> None:
+        zit, anima = self.root / "zit", self.root / "anima"
+
+        def parts(title, base):
+            return {"creator": "maker", "title": title, "version": "", "precision": "", "base": base}
+
+        rows = [
+            _row(zit, f"maker - t{n} (zit)", f"maker - t{n} (z-image-turbo)", model_id=f"z{n}", version_id=f"z{n}v",
+                 file_key=f"file:z{n}", parts=parts(f"t{n}", "z-image-turbo"), baseModel="ZImageTurbo")
+            for n in range(5)
+        ]
+        rows += [
+            _row(anima, f"maker - a{n} (anima)", f"maker - a{n} (anima)", model_id=f"a{n}", version_id=f"a{n}v",
+                 file_key=f"file:a{n}", parts=parts(f"a{n}", "anima"), baseModel="Anima")
+            for n in range(3)
+        ]
+        # Another model named like z0: z0's rows clash. z0's kept file only moves, under its own name.
+        rows.append(_row(anima, "other - t0", "maker - t0 (z-image-turbo)", model_id="y", version_id="yv",
+                         file_key="file:y", parts=parts("t0", "z-image-turbo"), baseModel="ZImageTurbo"))
+        extra = _row(zit, "maker - extra (zit)", "maker - extra (zit)", model_id="z0", version_id="z0x",
+                     file_key="file:z0x", parts=parts("extra", "zit"), status="kept", reason="type-mismatch",
+                     selected=False)
+        rows.append(extra)
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="a1")
+        self.assertIn("title-clash", rows[0]["flags"])
+        self.assertEqual(("change", str(self.root / "z-image-turbo"), [], True),
+                         (extra["status"], extra["newFolder"], extra["flags"], extra["selected"]))
+
     def test_a_recheck_gives_clashing_versions_the_users_own_names(self) -> None:
         parts = {"creator": "maker", "title": "speed", "version": "v2.2", "precision": "", "base": "sdxl"}
         high = _row(self.folder, "maker - speed - 4steps - high (sdxl)", "maker - speed - v2.2 (sdxl)", version_id="10",

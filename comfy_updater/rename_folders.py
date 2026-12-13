@@ -22,7 +22,7 @@ from __future__ import annotations
 import copy
 import os
 from collections import Counter
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from .naming_check import needs_review
 from .naming_scheme import bare_name, parse_stem
@@ -129,7 +129,46 @@ def tag_libraries(homes: dict, rows: List[dict]) -> Set[str]:
     return {parent for parent, folders in named.items() if 2 * sum(folders.values()) >= len(folders)}
 
 
-def _folder_moves(homes: dict, libraries: Set[str], roots: Set[str]) -> Dict[str, str]:
+class _Layout(NamedTuple):
+    """What the rows say about their folders."""
+
+    homes: Dict[Tuple[str, str], str]  # home_folders
+    libraries: Set[str]  # tag_libraries
+    home_keys: Set[str]  # the home folders, normalised
+    live_keys: Set[str]  # the home folders holding a named row of their tag (see _live), normalised
+    moving: Dict[str, str]  # tag_folder_moves
+    roots: Set[str]  # the model roots, by _root_keys
+
+
+def _live(homes: dict, rows: List[dict]) -> Set[Tuple[str, str]]:
+    """(normalised home folder, tag) of the homes holding a named row of their tag.
+
+    A tag that only the files the renamer does not name still end in (a stale
+    one, from before the tags changed) names no folder.
+    """
+    named = {(_norm(str(row.get("folder") or "")), _code(row)) for row in rows if row.get("status") in NAMED}
+    return {(_norm(home), code) for (_parent, code), home in homes.items() if (_norm(home), code) in named}
+
+
+def _layout(rows: List[dict], roots: Iterable) -> _Layout:
+    homes = home_folders(rows)
+    libraries = tag_libraries(homes, rows)
+    live = _live(homes, rows)
+    home_keys = {_norm(home) for home in homes.values()}
+    tops = _root_keys(roots)
+    moving = _folder_moves(homes, libraries, home_keys, live, tops)
+    return _Layout(homes, libraries, home_keys, {key for key, _tag in live}, moving, tops)
+
+
+def _free_target(folder: str, target: str, home_keys: Set[str], roots: Set[str]) -> bool:
+    """Whether files may go from ``folder`` to a new tag folder ``target``: never into a home (every
+    folder that moves is one), never out of a model root, never outside them all."""
+    return _norm(target) not in home_keys and _may_leave(folder, target, roots)
+
+
+def _folder_moves(
+    homes: dict, libraries: Set[str], home_keys: Set[str], live: Set[Tuple[str, str]], roots: Set[str]
+) -> Dict[str, str]:
     codes: Dict[str, List[str]] = {}
     paths: Dict[str, str] = {}
     for (parent, code), home in homes.items():
@@ -141,9 +180,11 @@ def _folder_moves(homes: dict, libraries: Set[str], roots: Set[str]) -> Dict[str
         if len(found) != 1:
             continue  # the home of two tags evenly: neither names it
         code = found[0]
+        if (key, code) not in live or _name(paths[key]) == code.lower() or not bare_name(code):
+            continue
         home = os.path.normpath(paths[key])
         target = os.path.join(os.path.dirname(home), code)
-        if _name(home) != code.lower() and bare_name(code) and _may_leave(home, target, roots):
+        if _free_target(home, target, home_keys, roots):
             moves[key] = target
     return moves
 
@@ -151,30 +192,29 @@ def _folder_moves(homes: dict, libraries: Set[str], roots: Set[str]) -> Dict[str
 def tag_folder_moves(rows: List[dict], *, roots: Iterable = ()) -> Dict[str, str]:
     """{normalised home folder: the folder it moves to} for the homes in a tag library not named after their tag.
 
-    The new folder is the one named after the tag beside the home; a tag that
-    is no plain folder name (``bare_name``) moves nothing. With the model
-    ``roots`` given, a home that is a root itself, or whose new folder would be
-    outside every root, moves nothing.
+    The new folder is the one named after the tag beside the home. Nothing
+    moves for a tag that is no plain folder name (``bare_name``), for a tag no
+    named row in the home carries (only the renamer's unnamed files still end in
+    it), or onto another home. With the model ``roots`` given, a home that is a
+    root itself, or whose new folder would be outside every root, moves nothing.
     """
-    homes = home_folders(rows)
-    return _folder_moves(homes, tag_libraries(homes, rows), _root_keys(roots))
+    return _layout(rows, roots).moving
 
 
-def _named_target(
-    row: dict, folder: str, homes: dict, libraries: Set[str], moving: Dict[str, str], roots: Set[str]
-) -> str:
+def _named_target(row: dict, folder: str, layout: _Layout) -> str:
     """Where a named row in a home goes: its tag's home, or the folder that home moves to; else, in a
     tag library, the folder named after its tag beside its own (a split). "" when it has none."""
     code = _code(row)
     if not code:
         return ""
     parent = _norm(os.path.dirname(folder))
-    home = homes.get((parent, code))
+    home = layout.homes.get((parent, code))
     if home:
-        return moving.get(_norm(home), home)
-    if parent in libraries and bare_name(code) and _name(folder) != code.lower():
+        return layout.moving.get(_norm(home), home)
+    live = _norm(folder) in layout.live_keys
+    if parent in layout.libraries and live and bare_name(code) and _name(folder) != code.lower():
         target = os.path.join(os.path.dirname(os.path.normpath(folder)), code)
-        return target if _may_leave(folder, target, roots) else ""
+        return target if _free_target(folder, target, layout.home_keys, layout.roots) else ""
     return ""
 
 
@@ -197,6 +237,23 @@ def _restore_unnamed(row: dict) -> Optional[Tuple[str, List[str]]]:
     return target, found
 
 
+def restore_moved_rows(rows: Iterable[dict]) -> Dict[int, Tuple[str, List[str]]]:
+    """Give the unnamed rows an earlier ``plan_moves`` moved with their folder their own fields back.
+
+    For a caller that changes rows before planning again (a model edit), so it
+    sees them as the dry run listed them. Returns, by ``id(row)``, the folder
+    each was moving to and the "exists"/"collision" flags found for that move
+    since: pass it to ``plan_moves(..., earlier=...)`` so a row moving there
+    again keeps them.
+    """
+    earlier: Dict[int, Tuple[str, List[str]]] = {}
+    for row in rows:
+        restored = _restore_unnamed(row)
+        if restored is not None:
+            earlier[id(row)] = restored
+    return earlier
+
+
 def _move_with_folder(row: dict, target: str, folder_flags: List[str]) -> None:
     """An unnamed row moves with its folder under its own name: a "change" of the folder only."""
     row[BEFORE_MOVE] = {key: copy.deepcopy(row[key]) for key in _UNNAMED_FIELDS if key in row}
@@ -212,7 +269,13 @@ def _move_with_folder(row: dict, target: str, folder_flags: List[str]) -> None:
     )
 
 
-def plan_moves(rows: List[dict], *, skip_flags: Iterable[str] = ("base-conflict",), roots: Iterable = ()) -> None:
+def plan_moves(
+    rows: List[dict],
+    *,
+    skip_flags: Iterable[str] = ("base-conflict",),
+    roots: Iterable = (),
+    earlier: Optional[Dict[int, Tuple[str, List[str]]]] = None,
+) -> None:
     """Set ``newFolder`` on the rows that move (and drop it elsewhere).
 
     A named row in a home moves to its tag's home when that is another folder;
@@ -224,19 +287,15 @@ def plan_moves(rows: List[dict], *, skip_flags: Iterable[str] = ("base-conflict"
     row whose base Civitai may have wrong (a ``base-conflict`` flag) stays where
     it is. With the model ``roots`` given, no file leaves a root for a tag folder
     (a root is never a home that moves, nor split) and no tag folder is outside
-    every root. Planning again first restores the unnamed rows an earlier plan moved.
+    every root. Planning again first restores the unnamed rows an earlier plan
+    moved (``restore_moved_rows``; ``earlier`` is its result when the caller
+    restored them already).
     """
     skip = set(skip_flags)
-    tops = _root_keys(roots)
-    earlier: Dict[int, Tuple[str, List[str]]] = {}
-    for row in rows:
-        restored = _restore_unnamed(row)
-        if restored is not None:
-            earlier[id(row)] = restored
-    homes = home_folders(rows)
-    libraries = tag_libraries(homes, rows)
-    moving = _folder_moves(homes, libraries, tops)
-    base_homes = {_norm(folder) for folder in homes.values()}
+    earlier = dict(earlier or {})
+    earlier.update(restore_moved_rows(rows))
+    layout = _layout(rows, roots)
+    moving = layout.moving
     for row in rows:
         moved = bool(row.pop("newFolder", None))
         folder = str(row.get("folder") or "")
@@ -249,9 +308,7 @@ def plan_moves(rows: List[dict], *, skip_flags: Iterable[str] = ("base-conflict"
                 same = bool(old_target) and _norm(old_target) == _norm(moving[here])
                 _move_with_folder(row, moving[here], found if same else [])
             continue
-        target = (
-            "" if doubtful or here not in base_homes else _named_target(row, folder, homes, libraries, moving, tops)
-        )
+        target = "" if doubtful or here not in layout.home_keys else _named_target(row, folder, layout)
         if target and _norm(target) != here:
             row["newFolder"] = target
             if row.get("status") == "unchanged":

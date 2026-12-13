@@ -239,6 +239,33 @@ class TagFolderTests(unittest.TestCase):
         self.assertEqual({_norm(ROOT)}, tag_libraries(home_folders(rows), rows))
         self.assertEqual({_norm(folder("zit")): folder("z-image-turbo")}, tag_folder_moves(rows))
 
+    def test_a_folder_of_files_with_a_stale_tag_stays(self) -> None:
+        # Only the user's own trainings still end in "(zit)": GR is the home of a tag no named
+        # file carries any more, and must not move to a "zit" folder (the one being emptied).
+        own = [kept_row(f"GR - my training {n} (zit)", "GR") for n in range(4)]
+        own.append(kept_row("GR - my anima (anima)", "GR"))
+        named = row("stray", "GR", "anima", old_base="anima", status="unchanged")
+        rows = zit_library(*own)
+        self.assertEqual({_norm(folder("zit")): folder("z-image-turbo")}, tag_folder_moves(rows))
+        plan_moves(rows + [named])
+        self.assertFalse(any("newFolder" in r for r in own))
+        self.assertEqual({"kept"}, {r["status"] for r in own})
+        self.assertEqual(folder("anima"), named["newFolder"])  # a named stray still goes to its tag's home
+
+    def test_a_split_never_leaves_a_folder_of_files_with_a_stale_tag(self) -> None:
+        own = [kept_row(f"GR - my training {n} (zit)", "GR") for n in range(4)]
+        lone = row("lone", "GR", "chroma", old_base="chroma", status="unchanged")
+        plan_moves(zit_library(*own, lone))
+        self.assertNotIn("newFolder", lone)
+
+    def test_a_home_never_moves_onto_another_home(self) -> None:
+        # Two tags swapped their folders' names: moving either would pour it into the other.
+        rows = [row(f"a {n}", "a", "b", old_base="a") for n in range(3)]
+        rows += [row(f"b {n}", "b", "a", old_base="b") for n in range(3)]
+        self.assertEqual({}, tag_folder_moves(rows))
+        plan_moves(rows)
+        self.assertFalse(any("newFolder" in r for r in rows))
+
     def test_a_home_that_is_a_model_root_never_moves(self) -> None:
         # Each tag folder registered as a model root of its own (extra_model_paths): a folder
         # beside one is outside every root, so neither the home nor a split leaves it.
