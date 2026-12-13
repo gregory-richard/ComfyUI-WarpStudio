@@ -270,6 +270,24 @@ class RecoveryHoldsTheSlotTests(_RouteCase):
         self.assertIsNone(seen["second"])
         self.assertIsNone(self.jobs.held_by())
 
+    def test_recovery_knows_the_model_roots(self) -> None:
+        self.interrupt_a_rename()
+        seen = {}
+        real_recover = routes_module.recover
+
+        def recover(journal, action, **kwargs):
+            seen["roots"] = list(kwargs.get("roots") or [])
+            return real_recover(journal, action, **kwargs)
+
+        loras = self.root / "loras"
+        with mock.patch("comfy_updater.routes.recover", recover), mock.patch(
+            "comfy_updater.routes.resolve_model_roots", return_value={"lora": [loras], "vae": [self.root / "vae"]}
+        ):
+            status, body = self.call("POST", "/warp-studio/updater/rename/recover", {"action": "undo"})
+        self.assertEqual(200, status, body)
+        # The roots of the renamed types, which no emptied folder removal takes.
+        self.assertEqual([loras], seen["roots"])
+
     def test_a_failed_recovery_frees_the_slot(self) -> None:
         with mock.patch("comfy_updater.routes.recover", side_effect=OSError("locked")):
             status, _body = self.call("POST", "/warp-studio/updater/rename/recover", {"action": "finish"})
@@ -335,6 +353,24 @@ class DecisionAgainstApplyTests(_RouteCase):
         self.assertEqual(JOB_RUNNING_ERROR, json.loads(apply.text)["error"])
         self.assertIsNone(self.jobs.get_active())
         self.assertIsNone(self.jobs.held_by())
+
+    def test_the_apply_knows_the_model_roots(self) -> None:
+        seen = {}
+
+        def run_apply(*args, **kwargs):
+            seen["roots"] = list(kwargs.get("roots") or [])
+            return {}
+
+        loras = self.root / "loras"
+        with mock.patch("comfy_updater.routes.run_apply", run_apply), mock.patch(
+            "comfy_updater.routes.resolve_model_roots", return_value={"lora": [loras], "vae": [self.root / "vae"]}
+        ):
+            status, body = self.call(
+                "POST", "/warp-studio/updater/jobs/rename-apply", {"jobId": "dry-1", "keys": [self.row["key"]]}
+            )
+            self.assertEqual(200, status, body)
+            _join_job_threads()
+        self.assertEqual([loras], seen["roots"])
 
 
 class BaseCodeHoldsTheSlotTests(_RouteCase):

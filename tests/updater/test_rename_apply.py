@@ -1196,3 +1196,234 @@ class RenameLogTests(unittest.TestCase):
             result = self._apply(rows, {row["key"] for row in rows})
         self.assertEqual(3, len(result["done"]))
         self.assertEqual(1, printed.call_count)
+
+
+class FolderTests(unittest.TestCase):
+    """Files moving to a folder named after their tag: it is made when missing, and the old
+    folder goes once only empty folders are left in it."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        base = Path(self._tmp.name)
+        self.root = base / "loras"  # the model root
+        self.old = self.root / "zit"
+        self.new = self.root / "z-image-turbo"
+        self.old.mkdir(parents=True)
+        self.data_dir = base / "data"
+        self.data_dir.mkdir()
+        self.journal = RenameJournal(self.data_dir)
+
+    def _moving(self, *titles: str) -> list:
+        rows = []
+        for title in titles:
+            _make(self.old, title + " (zit)")
+            rows.append(_row(self.old, title + " (zit)", title + " (z-image-turbo)", newFolder=str(self.new)))
+        return rows
+
+    def _along(self, stem: str) -> dict:
+        """A file the renamer does not name, moving with its folder under its own name."""
+        _make(self.old, stem)
+        return _row(self.old, stem, stem, newFolder=str(self.new), changed=["folder"])
+
+    def _apply(self, rows, **kwargs):
+        steps, _skipped = plan(rows, {row["key"] for row in rows}, set())
+        kwargs.setdefault("trash", _NoTrash())
+        kwargs.setdefault("roots", [self.root])
+        return apply_steps(steps, self.journal, **kwargs)
+
+    @staticmethod
+    def _files(*stems: str) -> set:
+        return {stem + suffix for stem in stems for suffix in SIDECARS}
+
+    def test_a_move_into_a_missing_folder_creates_it(self) -> None:
+        rows = self._moving("maker - a", "maker - b")
+        self.assertFalse(self.new.exists())
+        result = self._apply(rows)
+        self.assertEqual([row["key"] for row in rows], result["done"])
+        self.assertEqual([], result["skipped"])
+        self.assertEqual(self._files("maker - a (z-image-turbo)", "maker - b (z-image-turbo)"), _names(self.new))
+        self.assertEqual("maker - a (zit).civitai.info", (self.new / "maker - a (z-image-turbo).civitai.info").read_text(
+            encoding="utf-8"))
+        self.assertIsNone(self.journal.pending())
+
+    def test_the_old_folder_goes_when_only_empty_subfolders_are_left(self) -> None:
+        rows = self._moving("maker - a") + [self._along("my own training")]
+        (self.old / "GR" / "older").mkdir(parents=True)
+        result = self._apply(rows)
+        self.assertEqual(2, len(result["done"]))
+        self.assertFalse(self.old.exists())
+        self.assertEqual({"z-image-turbo"}, _names(self.root))
+        self.assertEqual(self._files("maker - a (z-image-turbo)", "my own training"), _names(self.new))
+
+    def test_the_old_folder_stays_when_something_else_is_in_it(self) -> None:
+        rows = self._moving("maker - a")
+        (self.old / "notes.txt").write_text("mine", encoding="utf-8")
+        (self.old / "GR").mkdir()
+        result = self._apply(rows)
+        self.assertEqual(1, len(result["done"]))
+        # The folder stays whole: its empty subfolder too.
+        self.assertEqual({"notes.txt", "GR"}, _names(self.old))
+        self.assertEqual(self._files("maker - a (z-image-turbo)"), _names(self.new))
+
+    def test_the_old_folder_stays_when_a_subfolder_holds_a_file(self) -> None:
+        rows = self._moving("maker - a")
+        (self.old / "GR").mkdir()
+        _make(self.old / "GR", "maker - g (zit)")
+        self._apply(rows)
+        self.assertEqual({"GR"}, _names(self.old))
+        self.assertEqual(self._files("maker - g (zit)"), _names(self.old / "GR"))
+
+    def test_a_model_root_is_never_removed(self) -> None:
+        rows = self._moving("maker - a")
+        result = self._apply(rows, roots=[self.old])
+        self.assertEqual(1, len(result["done"]))
+        self.assertTrue(self.old.is_dir())
+        self.assertEqual(set(), _names(self.old))
+        # Nor a folder above one (here its only content), nor a root given as one of the folders.
+        nested = self.old / "nested"
+        nested.mkdir()
+        self.assertEqual([], rename_apply.remove_emptied_folders([self.old, nested], keep=[nested]))
+        self.assertTrue(nested.is_dir())
+        self.assertEqual([], rename_apply.remove_emptied_folders([nested], keep=[self.root, nested]))
+
+    @mock.patch.object(path_identity, "CASE_SENSITIVE", False)  # Windows and macOS volumes
+    def test_a_model_root_spelled_in_another_case_is_never_removed(self) -> None:
+        self.assertEqual([], rename_apply.remove_emptied_folders([self.old], keep=[str(self.old).upper()]))
+        self.assertTrue(self.old.is_dir())
+
+    def test_what_went_is_returned(self) -> None:
+        (self.old / "GR").mkdir()
+        removed = rename_apply.remove_emptied_folders([self.old, self.old, self.new], keep=[self.root])
+        self.assertEqual([self.old / "GR", self.old], removed)
+        self.assertEqual(set(), _names(self.root))
+
+    def _link_folder(self, target: Path, link: Path) -> None:
+        """A junction on Windows (no rights needed), a symbolic link elsewhere."""
+        try:
+            if os.name == "nt":
+                import _winapi
+
+                _winapi.CreateJunction(str(target), str(link))
+            else:
+                os.symlink(target, link, target_is_directory=True)
+        except (ImportError, AttributeError, OSError, NotImplementedError):
+            self.skipTest("this system makes no folder links here")
+
+    def test_a_linked_folder_is_never_followed_or_removed(self) -> None:
+        elsewhere = Path(self._tmp.name) / "elsewhere"
+        (elsewhere / "empty").mkdir(parents=True)
+        self._link_folder(elsewhere, self.old / "link")
+        self.assertEqual([], rename_apply.remove_emptied_folders([self.old], keep=[self.root]))
+        self.assertEqual({"link"}, _names(self.old))
+        self.assertTrue((elsewhere / "empty").is_dir())
+        # A link given as the folder stays too, and what it points at.
+        self._link_folder(elsewhere / "empty", self.root / "linked")
+        self.assertEqual([], rename_apply.remove_emptied_folders([self.root / "linked"], keep=[]))
+        self.assertTrue(os.path.lexists(self.root / "linked"))
+        self.assertTrue((elsewhere / "empty").is_dir())
+
+    def test_moves_into_an_existing_folder(self) -> None:
+        self.new.mkdir()
+        _make(self.new, "other - c (z-image-turbo)")
+        (self.new / "maker - b (z-image-turbo).preview.png").write_text("someone else's", encoding="utf-8")
+        rows = self._moving("maker - a", "maker - b")
+        result = self._apply(rows)
+        self.assertEqual([rows[0]["key"]], result["done"])
+        self.assertEqual([(rows[1]["key"], "target exists")], [(s["entry"], s["reason"]) for s in result["skipped"]])
+        self.assertEqual(
+            self._files("maker - a (z-image-turbo)", "other - c (z-image-turbo)")
+            | {"maker - b (z-image-turbo).preview.png"},
+            _names(self.new),
+        )
+        self.assertEqual("someone else's", (self.new / "maker - b (z-image-turbo).preview.png").read_text(
+            encoding="utf-8"))
+        # The clash keeps its files where they were, and so its folder.
+        self.assertEqual(self._files("maker - b (zit)"), _names(self.old))
+
+    def test_a_folder_made_for_a_move_that_failed_is_removed(self) -> None:
+        rows = self._moving("maker - a")
+        real_rename = os.rename
+
+        def locked(src, dst):
+            if Path(src).name == "maker - a (zit).safetensors":
+                raise PermissionError("in use")
+            return real_rename(src, dst)
+
+        with mock.patch("os.rename", side_effect=locked):
+            result = self._apply(rows)
+        self.assertEqual([], result["done"])
+        self.assertFalse(self.new.exists())
+        self.assertEqual(self._files("maker - a (zit)"), _names(self.old))
+
+    def _crash_after(self, rows, entries: int) -> None:
+        def progress(current, total, message):
+            if current == entries:
+                raise RuntimeError("ComfyUI stopped")
+
+        with self.assertRaises(RuntimeError):
+            self._apply(rows, progress=progress)
+
+    def test_undo_recreates_the_old_folder(self) -> None:
+        other = self.root / "flux"
+        other.mkdir()
+        _make(other, "c")
+        rows = self._moving("maker - a") + [self._along("my own training"), _row(other, "c", "c2")]
+        self._crash_after(rows, 2)
+        self.assertFalse(self.old.exists(), "left empty by the first two entries, so removed")
+        self.assertIsNotNone(RenameJournal(self.data_dir).pending())
+
+        result = recover(RenameJournal(self.data_dir), "undo", roots=[self.root])
+        self.assertEqual(self._files("maker - a (zit)", "my own training"), _names(self.old))
+        self.assertEqual("maker - a (zit).civitai.info", (self.old / "maker - a (zit).civitai.info").read_text(
+            encoding="utf-8"))
+        self.assertFalse(self.new.exists(), "emptied by the undo, so removed")
+        self.assertEqual(self._files("c"), _names(other))
+        self.assertEqual({rows[0]["key"], rows[1]["key"]}, set(result["done"]))
+        self.assertEqual([], result["skipped"])
+        self.assertIsNone(RenameJournal(self.data_dir).pending())
+
+    def test_undo_leaves_a_folder_that_holds_other_files(self) -> None:
+        self.new.mkdir()
+        _make(self.new, "other - c (z-image-turbo)")
+        other = self.root / "flux"
+        other.mkdir()
+        _make(other, "d")
+        rows = self._moving("maker - a") + [_row(other, "d", "d2")]
+        self._crash_after(rows, 1)
+        recover(RenameJournal(self.data_dir), "undo", roots=[self.root])
+        self.assertEqual(self._files("maker - a (zit)"), _names(self.old))
+        self.assertEqual(self._files("other - c (z-image-turbo)"), _names(self.new))
+
+    def test_recovery_finishes_into_a_missing_folder(self) -> None:
+        rows = self._moving("maker - a", "maker - b")
+        # ComfyUI stops just after the new folder is made, before the first file moves.
+        with mock.patch("os.rename", side_effect=RuntimeError("ComfyUI stopped")):
+            with self.assertRaises(RuntimeError):
+                self._apply(rows)
+        self.assertIsNotNone(RenameJournal(self.data_dir).pending())
+        if self.new.exists():
+            self.new.rmdir()  # the empty folder, removed by hand meanwhile
+
+        result = recover(RenameJournal(self.data_dir), "finish", roots=[self.root])
+        self.assertEqual([], result["skipped"])
+        self.assertEqual({row["key"] for row in rows}, set(result["done"]))
+        self.assertEqual(self._files("maker - a (z-image-turbo)", "maker - b (z-image-turbo)"), _names(self.new))
+        self.assertFalse(self.old.exists())
+        self.assertIsNone(RenameJournal(self.data_dir).pending())
+
+    def test_finish_removes_a_folder_its_run_emptied_before_the_crash(self) -> None:
+        other = self.root / "flux"
+        other.mkdir()
+        _make(other, "c")
+        rows = self._moving("maker - a") + [_row(other, "c", "c2")]
+        # ComfyUI stops after the first entry, before its emptied folder goes.
+        with mock.patch.object(rename_apply, "remove_emptied_folders", side_effect=RuntimeError("ComfyUI stopped")):
+            with self.assertRaises(RuntimeError):
+                self._apply(rows)
+        self.assertEqual(set(), _names(self.old))
+        result = recover(RenameJournal(self.data_dir), "finish", roots=[self.root])
+        self.assertEqual([rows[1]["key"]], result["done"])
+        self.assertFalse(self.old.exists())
+        self.assertEqual(self._files("c2"), _names(other))
+        self.assertIsNone(RenameJournal(self.data_dir).pending())

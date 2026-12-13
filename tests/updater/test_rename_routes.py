@@ -881,6 +881,21 @@ class RenameRouteHelperTests(unittest.TestCase):
             [(line["kind"], line["dryRunJobId"], line["from"], line["to"]) for line in lines],
         )
 
+    def test_run_apply_keeps_the_model_roots(self) -> None:
+        # A folder that is a model root stays when the files leave it.
+        old, new = self.folder / "zit", self.folder / "z-image-turbo"
+        old.mkdir()
+        (old / "old a.safetensors").write_bytes(b"w")
+        a = _row(old, "old a", "maker - title - v1 (z-image-turbo)", newFolder=str(new))
+        summary = run_apply(
+            [a], {a["key"]}, set(), RenameJournal(self.data_dir), data_dir=self.data_dir,
+            decisions=self.decisions, base_codes=self.base_codes, progress=lambda *args: None, control=None,
+            roots=[old],
+        )
+        self.assertEqual(1, summary["renamed"])
+        self.assertTrue((new / (a["newStem"] + ".safetensors")).exists())
+        self.assertTrue(old.is_dir())
+
     def test_status_says_whether_duplicates_can_be_removed(self) -> None:
         journal = RenameJournal(self.data_dir)
         status = rename_status({"namingModel": ""}, True, [], journal)

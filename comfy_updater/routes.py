@@ -1331,12 +1331,15 @@ def _register_rename_routes(
         remove = set(payload["removeDuplicates"])
         delete = set(payload["delete"])
         data_dir = config_store.data_dir
+        config = config_store.get()
 
         def runner(progress, emit, control):  # noqa: ARG001
+            # The model roots as the dry run finds them: an emptied folder that is one stays.
+            roots = renamed_roots(resolve_model_roots(config, list(RENAME_TYPES), include_custom_paths=True))
             summary = run_apply(
                 rows, selected, remove, journal, data_dir=data_dir, decisions=decisions, base_codes=base_codes,
                 check_jobs=job_manager, progress=progress, control=control,
-                log=rename_log, dry_run_job_id=job.id, delete=delete,
+                log=rename_log, dry_run_job_id=job.id, delete=delete, roots=roots,
             )
             return summary, []
 
@@ -1367,12 +1370,15 @@ def _register_rename_routes(
             return busy()
         try:
             mark_dry_runs_stale(job_manager, applied_jobs)
+            config = config_store.get()
 
             def run():
                 # One thread for all of it: a client gone mid-way leaves the slot held to the end.
                 warning = dry_runs.mark_applied() if dry_runs is not None else None
                 pending = journal.pending()
-                result = recover(journal, action, log=rename_log)
+                # The model roots as the dry run finds them: an emptied folder that is one stays.
+                roots = renamed_roots(resolve_model_roots(config, list(RENAME_TYPES), include_custom_paths=True))
+                result = recover(journal, action, log=rename_log, roots=roots)
                 mapping = recovered_path_mapping(pending, result, action)
                 rewrite_saved_paths(config_store.data_dir, mapping)
                 update_check_job_paths(job_manager, mapping)
@@ -2593,12 +2599,17 @@ def run_apply(
     log=None,
     dry_run_job_id: str = "",
     delete: Any = frozenset(),
+    roots: Iterable = (),
 ) -> dict:
-    """The apply job body: plan, apply, then the follow-ups. Returns the job summary."""
+    """The apply job body: plan, apply, then the follow-ups. Returns the job summary.
+
+    ``roots`` are the model roots: no folder the files leave is removed if it is one.
+    """
     progress(0, 0, "Planning the renames")
     steps, planned_skips = plan(rows, selected, remove, delete)
     result = apply_steps(
-        steps, journal, trash=trash, progress=progress, control=control, log=log, dry_run_job_id=dry_run_job_id
+        steps, journal, trash=trash, progress=progress, control=control, log=log, dry_run_job_id=dry_run_job_id,
+        roots=roots,
     )
     result["skipped"] = planned_skips + list(result.get("skipped") or [])
     return apply_followups(
