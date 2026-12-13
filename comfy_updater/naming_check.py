@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import FrozenSet, Iterable, List, Set
 
-from .base_models import _FAMILY_PREFIXES, base_family
+from .base_types import is_sdxl_based
 
 GREEK = {"α": "alpha", "β": "beta", "γ": "gamma", "δ": "delta", "ω": "omega"}
 
@@ -104,8 +104,75 @@ GENERIC_BASE_WORDS = frozenset({
 })
 # What a model does ("i2v": image to video), not which base it is: never a base word.
 MODE_WORDS = frozenset({"i2v", "t2v", "ti2v", "i2i", "t2i", "v2v", "s2v"})
-# Base families whose models are SDXL-based, where a standalone "xl" names the base.
-XL_FAMILIES = frozenset({"SDXL", "Pony", "Illustrious", "NoobAI"})
+# Every prefix and family word of the old name-prefix table, kept so the
+# vocabulary of base words does not change.
+_KNOWN_BASE_WORDS: tuple[str, ...] = (
+    "stable diffusion 1",
+    "SD 1.5",
+    "stable diffusion 2",
+    "SD 2",
+    "stable diffusion 3",
+    "SD 3",
+    "sd 1",
+    "sd1",
+    "sd 2",
+    "sd2",
+    "sd 3",
+    "sd3",
+    "sdxl",
+    "SDXL",
+    "stable cascade",
+    "Stable Cascade",
+    "svd",
+    "SVD",
+    "stable video",
+    "pony",
+    "Pony",
+    "illustrious",
+    "Illustrious",
+    "noobai",
+    "NoobAI",
+    "flux",
+    "Flux",
+    "wan",
+    "Wan",
+    "zimage",
+    "Z-Image",
+    "z-image",
+    "z image",
+    "ltxv",
+    "LTXV",
+    "ltx",
+    "hunyuan",
+    "Hunyuan",
+    "qwen",
+    "Qwen",
+    "chroma",
+    "Chroma",
+    "anima",
+    "Anima",
+    "krea",
+    "Krea",
+    "minimax",
+    "MiniMax",
+    "hidream",
+    "HiDream",
+    "kolors",
+    "Kolors",
+    "aura",
+    "AuraFlow",
+    "playground",
+    "Playground",
+    "pixart",
+    "PixArt",
+    "mochi",
+    "Mochi",
+    "cogvideo",
+    "CogVideoX",
+    "open ai",
+    "OpenAI",
+    "openai",
+)
 
 _PIECE_SPLIT = re.compile(r"[\s\-_/+()\[\],（）【】「」『』]+")
 _WORD_PIECES = re.compile(r"[-_/+]")
@@ -206,17 +273,16 @@ def base_vocabulary(names: Iterable[str]) -> FrozenSet[str]:
     for name in names:
         if isinstance(name, str):
             add(name)
-    for prefix, family in _FAMILY_PREFIXES:
-        for text in (prefix, family):
-            compact = _compact(text)
-            if _vocab_word(compact):
-                words.add(compact)
+    for text in _KNOWN_BASE_WORDS:
+        compact = _compact(text)
+        if _vocab_word(compact):
+            words.add(compact)
     return frozenset(words)
 
 
 def xl_is_base(base_model: str) -> bool:
     """True when the base model is SDXL-based, so a standalone "xl" names it."""
-    return base_family(base_model) in XL_FAMILIES
+    return is_sdxl_based(base_model)
 
 
 def _glued_rest_ok(rest: str, base: str, vocabulary: FrozenSet[str]) -> bool:

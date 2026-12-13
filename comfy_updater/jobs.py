@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 
-from .base_models import UNKNOWN_FAMILY, base_family, family_sort_key
+from .base_types import UNKNOWN_FAMILY, family_sort_key, group_label
 from .constants import (
     INFO_SIDECAR_SUFFIX,
     MODEL_PAGE_BASE_URL,
@@ -1040,7 +1040,7 @@ def _build_group(
         "latestAvailability": primary_visible.get("availability", ""),
         "sortVersionDate": primary_any.get("versionDate", ""),
         "groupBaseModel": group_base,
-        "baseFamily": base_family(group_base),
+        "baseFamily": group_label(group_base),
         "daysBehind": _days_behind(newest_local_date, primary_visible.get("versionDate", "")),
         "previewUrl": preview_url,
         "previewType": preview_type,
@@ -1117,7 +1117,7 @@ def _build_ungrouped_item(item: dict, provisional: bool) -> dict:
         "latestAvailability": item.get("latestAvailability", ""),
         "sortVersionDate": "",
         "groupBaseModel": item.get("baseModel", ""),
-        "baseFamily": base_family(item.get("baseModel", "")),
+        "baseFamily": group_label(item.get("baseModel", "")),
         "daysBehind": 0,
         "previewUrl": item.get("previewUrl", ""),
         "previewType": item.get("previewType", "image"),

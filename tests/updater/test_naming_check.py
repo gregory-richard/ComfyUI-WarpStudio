@@ -119,6 +119,11 @@ class BaseWordTests(unittest.TestCase):
         self.assertEqual(["zit", "flux"], self.words("zit flux sitting in car"))
         self.assertEqual(["wan2.2"], self.words("wan2.2 motion"))
 
+    def test_vocabulary_holds_the_known_base_words_with_no_names(self) -> None:
+        vocab = base_vocabulary([])
+        for word in ("flux", "pony", "kolors", "hidream"):
+            self.assertIn(word, vocab)
+
     def test_abbreviation_of_a_base_name(self) -> None:
         self.assertEqual(["illust"], self.words("v1.0 illust"))
 
@@ -135,6 +140,7 @@ class BaseWordTests(unittest.TestCase):
         self.assertTrue(xl_is_base("Illustrious"))
         self.assertTrue(xl_is_base("NoobAI"))
         self.assertFalse(xl_is_base("Krea 2"))
+        self.assertFalse(xl_is_base("Pony V7"))
         self.assertFalse(xl_is_base(""))
 
     def test_ordinary_words_pass(self) -> None:
