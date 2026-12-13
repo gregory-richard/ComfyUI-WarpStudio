@@ -924,10 +924,10 @@ LoRA or `some_studio - photo mix - v3 fp16 (sdxl)` for a checkpoint.
   itself. A metadata-only entry (a `.civitai.info` with no weights) takes it
   from Civitai's file info instead, and only when the release has a single
   main model file.
-- **base** is a short code per base model, such as `sdxl` or `flux1d`. The
-  codes are a table, seeded once from the `(tag)` at the end of your existing
-  file names, and you can edit it in the Rename view (**Base codes**). A base
-  the table does not know gets a suggested code, saved when you apply.
+- **base** is the tag of the model's [base type](#base-types), such as `sdxl`,
+  `z-image-turbo` or `flux.2-klein-9b`. Warp Studio ships the table of tags. A
+  tag you type in the Rename view (**Base codes**) wins over it, and a base the
+  table does not know gets a suggested tag, saved when you apply.
 
 Checkpoints, LoRAs, UNets and embeddings are renamed where they are. Every
 file next to the model that shares its name goes along: the `.civitai.info`,
@@ -1036,6 +1036,71 @@ Every file the renamer moves is recorded in `ComfyUI/user/warp-studio/updater/re
 back), the old and the new path (for a removed copy, the kept copy's file),
 and the run. The log is never cleared, so you can rename copies of the same files elsewhere (an
 archive disk, say) to match.
+
+#### Base types
+
+A **base type** is a family of models that share one design, one text encoder
+and one VAE, so a LoRA made for one loads on the others. Civitai lists each
+version's base model by name (`Flux.1 D`, `SDXL Lightning`, `ZImageTurbo`);
+Warp Studio folds those names into types. Every base model on Civitai's list is
+in the table (`comfy_updater/base_types.json`), 124 names in 107 types at the
+time of writing. A few types also take another type's LoRAs in part (Pony
+LoRAs on SDXL, say); the table records that too.
+
+Each type has a **label** (`Z-Image Turbo`) and a **tag** (`z-image-turbo`).
+The Updates list groups by label, and Warp Pipe's LoRA browser groups by label
+and marks a LoRA as fitting the model when it is the same type or a type the
+model accepts LoRAs from. A LoRA with no base in its sidecar gets its type from
+a folder named after a tag.
+
+The tag rule: lower case, runs of spaces become `-`, only `a-z`, `0-9`, `.` and
+`-` are kept, repeated `-` collapse, and `-` and `.` are stripped from both
+ends. `Z-Image Turbo` becomes `z-image-turbo`, `Ideogram 4.6` becomes
+`ideogram-4.6`. A tag is stored in the table and never worked out again from
+the label, so a type's tag does not change once released.
+
+Which tag a file gets, in order:
+
+1. a tag you typed in the Rename view (**Base codes**);
+2. the table's tag for the base model;
+3. for a base model the table does not know, the tag the rename learned or the
+   rule suggests. Bases the library has met are remembered, so the Base codes
+   list shows them.
+
+`base_codes.json` holds your codes. The first start with this version copies an
+old file to `base_codes.before-types.json` beside it.
+
+**Folders follow tags.** If your library is kept one folder per tag
+(`Lora\sdxl\`, `Lora\zit\`), a rename that changes a file's tag moves it into
+the folder of its new tag, including files it does not rename. `Lora\zit`
+becomes `Lora\z-image-turbo`. A type that used to share a home with another
+(Krea 2 inside a Flux folder) gets a folder of its own. The dry run lists each
+move as a line, "from → to · N files". Folders you named yourself (your own
+trainings) and the model roots never move. **Apply** creates the new folder and
+removes the old one once nothing is left in it but empty folders. **Undo** puts
+the files back and recreates the old folder, and removes only folders the run
+made.
+
+**Saved workflows are not rewritten.** After the re-sort, the LoRA and model
+pickers in saved workflows point at the old names and paths and need to be
+re-picked.
+
+#### Keeping the table current
+
+When Civitai adds a base model, check the table against it:
+
+```text
+python tools/check_base_types.py
+```
+
+The script reads Civitai's constants file from GitHub (or a copy, with
+`--source FILE`) and lists base models the table lacks, each with the tag the
+rule would give its name, and base models the table has that Civitai dropped.
+It exits 1 when something is missing. Decide where each new base belongs
+(an existing type, or a new type with its encoder, VAE and LoRA crossovers),
+add it to `comfy_updater/base_types.json`, and run the script again. Then
+`--write-snapshot` updates `tests/updater/data/civitai_base_models.txt`, the
+list the tests hold the table to. Never change a released tag.
 
 ### Settings
 
@@ -2261,7 +2326,7 @@ The panel has two layers: a backend service (`comfy_updater/`) and a frontend si
 - `model_files.py`: which files travel with a model when it is moved or deleted (its info, pictures, videos and data files, not a program that shares its name)
 - `release_files.py`: the files of a release for **Download**'s list, and which one is most like your own
 - `model_moves.py`: Archive and Unarchive, a version's files copied, checked and only then sent to the Recycle Bin
-- `base_models.py`: rolls Civitai base-model strings up into families for grouping
+- `base_types.py` and `base_types.json`: the table of base types (label, tag, encoder, VAE, LoRA crossovers) and the lookups over it, for grouping, tags and LoRA fit
 - `constants.py`: API URLs, supported types and extensions, sidecar suffixes, plugin version
 - `node_info.py`: the status node. ComfyUI registers it from the legacy mappings; the V3 `comfy_entrypoint` is only a fallback that ComfyUI does not reach while those mappings exist
 
