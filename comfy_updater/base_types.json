@@ -1,0 +1,1586 @@
+{
+  "civitaiSource": "civitai/civitai packages/civitai-shared/src/basemodel.constants.ts (baseModelRecords, ecosystems, crossEcosystemRules), read 2026-12-13: 124 base models",
+  "comfyuiSource": "ComfyUI d17e3b672 (2026-12-10): comfy/supported_models.py, model_detection.py, latent_formats.py, text_encoders/",
+  "types": [
+    {
+      "tag": "anima",
+      "label": "Anima",
+      "bases": ["Anima"],
+      "architecture": "Anima",
+      "textEncoders": ["Qwen3 0.6B"],
+      "vae": "Qwen-Image VAE (Wan 2.1 latent)",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Anima",
+        "ComfyUI supported_models.py: Anima",
+        "comfy/text_encoders/anima.py"
+      ],
+      "notes": "CircleStone Labs, built on NVIDIA Cosmos-Predict2 2B. The T5 tokenizer only feeds the LLM adapter; no T5 weights."
+    },
+    {
+      "tag": "auraflow",
+      "label": "AuraFlow",
+      "bases": ["AuraFlow"],
+      "architecture": "AuraFlow",
+      "textEncoders": ["Pile-T5-XL"],
+      "vae": "SDXL VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem AuraFlow",
+        "ComfyUI supported_models.py: AuraFlow",
+        "comfy/text_encoders/aura_t5.py"
+      ],
+      "notes": "fal.ai. Pony V7 is built on it (Civitai: AuraFlow LoRAs partly work on Pony V7, recorded on Pony V7)."
+    },
+    {
+      "tag": "chroma",
+      "label": "Chroma",
+      "bases": ["Chroma"],
+      "architecture": "Chroma",
+      "textEncoders": ["T5-XXL"],
+      "vae": "Flux.1 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Chroma",
+        "ComfyUI supported_models.py: Chroma, ChromaRadiance"
+      ],
+      "notes": "Pruned Flux.1 schnell design (8.9B). Chroma Radiance (pixel space, no VAE) is filed under the same Civitai base and cannot be told apart by name."
+    },
+    {
+      "tag": "cogvideox",
+      "label": "CogVideoX",
+      "bases": ["CogVideoX"],
+      "architecture": "CogVideoX_T2V",
+      "textEncoders": ["T5-XXL"],
+      "vae": "CogVideoX VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem CogVideoX",
+        "ComfyUI supported_models.py: CogVideoX_T2V, CogVideoX_I2V"
+      ],
+      "notes": "Zhipu AI / Tsinghua. 2B and 5B sizes share the base name; their LoRAs do not load on each other."
+    },
+    {
+      "tag": "ernie-image",
+      "label": "ERNIE-Image",
+      "bases": ["Ernie"],
+      "architecture": "ErnieImage",
+      "textEncoders": ["Ministral 3 3B"],
+      "vae": "Flux.2 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Ernie",
+        "ComfyUI supported_models.py: ErnieImage",
+        "https://huggingface.co/baidu/ERNIE-Image"
+      ],
+      "notes": "Baidu, about 8B, Apache 2.0. ERNIE-Image, -Turbo and -Aes share the design."
+    },
+    {
+      "tag": "flux.1",
+      "label": "Flux.1",
+      "bases": ["Flux.1 S", "Flux.1 D"],
+      "architecture": "Flux",
+      "textEncoders": ["CLIP-L", "T5-XXL"],
+      "vae": "Flux.1 VAE",
+      "loraFrom": ["flux.1-krea"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Flux1",
+        "ComfyUI supported_models.py: Flux, FluxSchnell",
+        "Civitai crossEcosystemRules: FluxKrea <-> Flux1"
+      ],
+      "notes": "Black Forest Labs. Schnell and dev: one design, one ecosystem at Civitai."
+    },
+    {
+      "tag": "flux.1-krea",
+      "label": "Flux.1 Krea",
+      "bases": ["Flux.1 Krea"],
+      "architecture": "Flux",
+      "textEncoders": ["CLIP-L", "T5-XXL"],
+      "vae": "Flux.1 VAE",
+      "loraFrom": ["flux.1"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem FluxKrea",
+        "ComfyUI supported_models.py: Flux",
+        "Civitai crossEcosystemRules: Flux1 <-> FluxKrea"
+      ],
+      "notes": "Krea's retrain of Flux.1 dev; same design, its own ecosystem at Civitai."
+    },
+    {
+      "tag": "flux.1-kontext",
+      "label": "Flux.1 Kontext",
+      "bases": ["Flux.1 Kontext"],
+      "architecture": "Flux",
+      "textEncoders": ["CLIP-L", "T5-XXL"],
+      "vae": "Flux.1 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Flux1Kontext",
+        "ComfyUI supported_models.py: Flux",
+        "https://huggingface.co/black-forest-labs/FLUX.1-Kontext-dev"
+      ],
+      "notes": "Editing model; [dev] weights are downloadable (Civitai's hosted generation is external). Uncertain: Flux.1 dev LoRAs are often reported to work partly on Kontext, but Civitai records no crossover, so none is recorded."
+    },
+    {
+      "tag": "flux.2-dev",
+      "label": "Flux.2 Dev",
+      "bases": ["Flux.2 D"],
+      "architecture": "Flux2",
+      "textEncoders": ["Mistral Small 3.2 24B"],
+      "vae": "Flux.2 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Flux2",
+        "ComfyUI supported_models.py: Flux2",
+        "https://huggingface.co/black-forest-labs/FLUX.2-dev"
+      ],
+      "notes": "FLUX.2 [dev]. Civitai's hosted generation is external, but the weights are downloadable."
+    },
+    {
+      "tag": "flux.2-klein-9b",
+      "label": "Flux.2 Klein 9B",
+      "bases": ["Flux.2 Klein 9B"],
+      "architecture": "Flux2",
+      "textEncoders": ["Qwen3 8B"],
+      "vae": "Flux.2 VAE",
+      "loraFrom": ["flux.2-klein-9b-base"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Flux2Klein_9B",
+        "ComfyUI supported_models.py: Flux2",
+        "Civitai crossEcosystemRules: Flux2Klein_9B_base -> Flux2Klein_9B"
+      ],
+      "notes": "Distilled. Takes its base's LoRAs (Civitai); the reverse is the author's call (distilled <-> base both ways)."
+    },
+    {
+      "tag": "flux.2-klein-9b-base",
+      "label": "Flux.2 Klein 9B Base",
+      "bases": ["Flux.2 Klein 9B-base"],
+      "architecture": "Flux2",
+      "textEncoders": ["Qwen3 8B"],
+      "vae": "Flux.2 VAE",
+      "loraFrom": ["flux.2-klein-9b"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Flux2Klein_9B_base",
+        "ComfyUI supported_models.py: Flux2"
+      ],
+      "notes": "Undistilled base of Flux.2 Klein 9B. Taking the distilled model's LoRAs is the author's call, not Civitai's."
+    },
+    {
+      "tag": "flux.2-klein-4b",
+      "label": "Flux.2 Klein 4B",
+      "bases": ["Flux.2 Klein 4B"],
+      "architecture": "Flux2",
+      "textEncoders": ["Qwen3 4B"],
+      "vae": "Flux.2 VAE",
+      "loraFrom": ["flux.2-klein-4b-base"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Flux2Klein_4B",
+        "ComfyUI supported_models.py: Flux2",
+        "Civitai crossEcosystemRules: Flux2Klein_4B_base -> Flux2Klein_4B"
+      ],
+      "notes": "Distilled, Apache 2.0. Different text encoder and size from Klein 9B: no crossover with it."
+    },
+    {
+      "tag": "flux.2-klein-4b-base",
+      "label": "Flux.2 Klein 4B Base",
+      "bases": ["Flux.2 Klein 4B-base"],
+      "architecture": "Flux2",
+      "textEncoders": ["Qwen3 4B"],
+      "vae": "Flux.2 VAE",
+      "loraFrom": ["flux.2-klein-4b"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Flux2Klein_4B_base",
+        "ComfyUI supported_models.py: Flux2"
+      ],
+      "notes": "Undistilled base of Flux.2 Klein 4B. Taking the distilled model's LoRAs is the author's call, not Civitai's."
+    },
+    {
+      "tag": "flux.3",
+      "label": "Flux.3",
+      "bases": ["Flux.3"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Flux3",
+        "https://bfl.ai/announcements/flux-3-image-klein"
+      ],
+      "notes": "Online only: no downloadable weights (FLUX 3 Image, Black Forest Labs' closed weights served through its API). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "flux.3-klein",
+      "label": "Flux.3 Klein",
+      "bases": ["Flux.3 Klein"],
+      "architecture": "Flux3",
+      "textEncoders": ["Qwen3-VL 4B"],
+      "vae": "Flux.2 VAE",
+      "loraFrom": ["flux.3-klein-base"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Flux3Klein",
+        "ComfyUI supported_models.py: Flux3",
+        "https://bfl.ai/announcements/flux-3-image-klein"
+      ],
+      "notes": "FLUX 3 Image Klein, 5.6B, distilled. BFL writes \"FLUX 3\"; the label follows Civitai's \"Flux.3\". Takes its base's LoRAs (Civitai); the reverse is the author's call."
+    },
+    {
+      "tag": "flux.3-klein-base",
+      "label": "Flux.3 Klein Base",
+      "bases": ["Flux.3 Klein-base"],
+      "architecture": "Flux3",
+      "textEncoders": ["Qwen3-VL 4B"],
+      "vae": "Flux.2 VAE",
+      "loraFrom": ["flux.3-klein"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Flux3Klein_base",
+        "ComfyUI supported_models.py: Flux3"
+      ],
+      "notes": "Undistilled base of Flux.3 Klein. Taking the distilled model's LoRAs is the author's call, not Civitai's."
+    },
+    {
+      "tag": "moss-image",
+      "label": "MOSS Image",
+      "bases": ["MOSS Image"],
+      "architecture": "MOSSImage",
+      "textEncoders": ["Qwen3.5 9B"],
+      "vae": "Flux.2 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem MossImage",
+        "ComfyUI supported_models.py: MOSSImage"
+      ],
+      "notes": "OpenMOSS, 5B. Civitai files the Base and SFT releases under one base name."
+    },
+    {
+      "tag": "fibo-2.0",
+      "label": "FIBO 2.0",
+      "bases": ["Fibo 2.0", "Fibo 2.0 Turbo"],
+      "architecture": "Fibo2",
+      "textEncoders": ["Qwen3-VL 4B"],
+      "vae": "Flux.2 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Fibo2",
+        "ComfyUI supported_models.py: Fibo2",
+        "https://docs.comfy.org/tutorials/image/bria/fibo-2-0"
+      ],
+      "notes": "Bria AI, 8B, weights CC BY-NC 4.0 (gated). Fibo 2.0 Turbo is the 4-step distilled edit checkpoint of the same model, one ecosystem at Civitai, so one type (like Krea 2 Turbo)."
+    },
+    {
+      "tag": "flux.3-video",
+      "label": "Flux.3 Video",
+      "bases": ["Flux 3 Video"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Flux3Video"],
+      "notes": "Online only: no downloadable weights (FLUX 3 Video, Black Forest Labs, through its API). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "grok-imagine",
+      "label": "Grok Imagine",
+      "bases": ["Grok"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Grok"],
+      "notes": "Online only: no downloadable weights (xAI; image and video). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "happyhorse",
+      "label": "HappyHorse",
+      "bases": ["HappyHorse"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem HappyHorse"],
+      "notes": "Online only: no downloadable weights (Alibaba Taotian, sold through Alibaba Cloud Model Studio. Uncertain: some reports say 1.0 weights were published on GitHub; not supported by ComfyUI d17e3b672). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "happywan",
+      "label": "HappyWan",
+      "bases": ["HappyWan"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem HappyWan"],
+      "notes": "Online only: no downloadable weights (Alibaba, also called Wan 4.0; Model Studio). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "hidream-i1",
+      "label": "HiDream-I1",
+      "bases": ["HiDream"],
+      "architecture": "HiDream",
+      "textEncoders": ["CLIP-L", "CLIP-G", "T5-XXL", "Llama 3.1 8B"],
+      "vae": "Flux.1 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem HiDream",
+        "ComfyUI supported_models.py: HiDream",
+        "comfy/text_encoders/hidream.py"
+      ],
+      "notes": "HiDream.ai, 17B. Full, Dev and Fast share the design."
+    },
+    {
+      "tag": "hidream-o1",
+      "label": "HiDream-O1",
+      "bases": ["HiDream-O1"],
+      "architecture": "HiDreamO1",
+      "textEncoders": ["Qwen3-VL (inside the model)"],
+      "vae": "none (pixel space)",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem HiDream-O1",
+        "ComfyUI supported_models.py: HiDreamO1",
+        "comfy/text_encoders/hidream_o1.py"
+      ],
+      "notes": "Unified pixel-level transformer: the Qwen3-VL backbone runs inside the diffusion model; the text encoder is a tokenizer only."
+    },
+    {
+      "tag": "hunyuan-dit",
+      "label": "Hunyuan-DiT",
+      "bases": ["Hunyuan 1"],
+      "architecture": "HunyuanDiT",
+      "textEncoders": ["Hunyuan CLIP (bilingual)", "mT5-XL"],
+      "vae": "SDXL VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem HyDit1",
+        "ComfyUI supported_models.py: HunyuanDiT, HunyuanDiT1"
+      ],
+      "notes": "Tencent Hunyuan-DiT 1.x. ComfyUI has two classes (v1.0-1.1 and v1.2) for the same design."
+    },
+    {
+      "tag": "hunyuan-video",
+      "label": "Hunyuan Video",
+      "bases": ["Hunyuan Video"],
+      "architecture": "HunyuanVideo",
+      "textEncoders": ["LLaVA-Llama-3 8B", "CLIP-L"],
+      "vae": "HunyuanVideo VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem HyV1",
+        "ComfyUI supported_models.py: HunyuanVideo, HunyuanVideoI2V"
+      ],
+      "notes": "Tencent HunyuanVideo (13B). Uncertain: HunyuanVideo 1.5 is a different design (Qwen2.5-VL 7B, own VAE) with no Civitai base of its own; such files may carry this base."
+    },
+    {
+      "tag": "ideogram-4.0",
+      "label": "Ideogram 4.0",
+      "bases": ["Ideogram 4.0"],
+      "architecture": "Ideogram4",
+      "textEncoders": ["Qwen3-VL 8B"],
+      "vae": "Flux.2 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Ideogram",
+        "ComfyUI supported_models.py: Ideogram4",
+        "comfy/text_encoders/ideogram4.py",
+        "https://huggingface.co/collections/ideogram-ai/ideogram-4"
+      ],
+      "notes": "Ideogram Non-Commercial Model Agreement; weights gated on Hugging Face. Split from 4.5 and 4.6 (decided with the user)."
+    },
+    {
+      "tag": "ideogram-4.5",
+      "label": "Ideogram 4.5",
+      "bases": ["Ideogram 4.5"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Ideogram"],
+      "notes": "Online only: no downloadable weights (Ideogram Developer API; not in ComfyUI d17e3b672. Split from 4.0 and 4.6 (decided with the user)). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "ideogram-4.6",
+      "label": "Ideogram 4.6",
+      "bases": ["Ideogram 4.6"],
+      "architecture": "Ideogram46",
+      "textEncoders": ["Qwen3-VL 8B"],
+      "vae": "Flux.2 VAE (own latent statistics)",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Ideogram",
+        "ComfyUI supported_models.py: Ideogram46",
+        "comfy/latent_formats.py: Ideogram46",
+        "https://huggingface.co/ideogram-ai/ideogram-4.6-dev"
+      ],
+      "notes": "Ideogram 4.6 Dev, 9.3B, weights released 2026-12-09 (gated, non-commercial). Own latent normalisation and a reference-image input. Uncertain: whether 4.0 LoRAs partly work on it; no crossover recorded."
+    },
+    {
+      "tag": "boogu-image",
+      "label": "Boogu-Image",
+      "bases": ["Boogu"],
+      "architecture": "Boogu",
+      "textEncoders": ["Qwen3-VL 8B"],
+      "vae": "Flux.1 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Boogu",
+        "ComfyUI supported_models.py: Boogu",
+        "comfy/text_encoders/boogu.py",
+        "https://huggingface.co/Boogu/Boogu-Image-0.1-Base"
+      ],
+      "notes": "Boogu-Image 0.1, Apache 2.0; Base, Turbo and Edit share the design."
+    },
+    {
+      "tag": "illustrious",
+      "label": "Illustrious",
+      "bases": ["Illustrious"],
+      "architecture": "SDXL",
+      "textEncoders": ["CLIP-L", "CLIP-G"],
+      "vae": "SDXL VAE",
+      "loraFrom": ["sdxl", "pony", "noobai"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Illustrious",
+        "ComfyUI supported_models.py: SDXL",
+        "Civitai crossEcosystemRules: SDXL parent and siblings"
+      ],
+      "notes": "SDXL-based anime model; a child ecosystem of SDXL at Civitai."
+    },
+    {
+      "tag": "imagen-4",
+      "label": "Imagen 4",
+      "bases": ["Imagen4"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Imagen4"],
+      "notes": "Online only: no downloadable weights (Google, Gemini API). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "kolors",
+      "label": "Kolors",
+      "bases": ["Kolors"],
+      "architecture": "Kolors (SDXL-style UNet, ChatGLM3)",
+      "textEncoders": ["ChatGLM3 6B"],
+      "vae": "SDXL VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Kolors",
+        "https://huggingface.co/Kwai-Kolors/Kolors"
+      ],
+      "notes": "Kuaishou. Not in ComfyUI core (runs with custom nodes), so architecture is a description. Its text encoder differs from SDXL's: not SDXL-based for naming, and SDXL LoRAs do not carry over."
+    },
+    {
+      "tag": "krea-2",
+      "label": "Krea 2",
+      "bases": ["Krea 2", "Krea 2 Turbo"],
+      "architecture": "Krea2",
+      "textEncoders": ["Qwen3-VL 4B"],
+      "vae": "Wan 2.1 VAE (latent format Wan21)",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Krea2",
+        "ComfyUI supported_models.py: Krea2",
+        "comfy/text_encoders/krea2.py",
+        "https://www.krea.ai/docs/developers/krea-2/overview"
+      ],
+      "notes": "Krea 2 Raw and Turbo, open weights (Krea 2 Community License). Uncertain: Civitai also routes medium/large hosted tiers under the same base name; those take no LoRAs."
+    },
+    {
+      "tag": "krea-3",
+      "label": "Krea 3",
+      "bases": ["Krea 3"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Krea3",
+        "https://docs.comfy.org/catalog/models/krea/krea-3"
+      ],
+      "notes": "Online only: no downloadable weights (Krea AI, API in early access). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "ltx-video",
+      "label": "LTX-Video",
+      "bases": ["LTXV"],
+      "architecture": "LTXV",
+      "textEncoders": ["T5-XXL"],
+      "vae": "LTX-Video VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem LTXV",
+        "ComfyUI supported_models.py: LTXV"
+      ],
+      "notes": "Lightricks LTX-Video 0.9.x (2B and 13B sizes share the base name)."
+    },
+    {
+      "tag": "ltx-2",
+      "label": "LTX-2",
+      "bases": ["LTXV2"],
+      "architecture": "LTXAV",
+      "textEncoders": ["Gemma 3 12B"],
+      "vae": "LTX-2 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem LTXV2",
+        "ComfyUI supported_models.py: LTXAV",
+        "comfy/text_encoders/lt.py"
+      ],
+      "notes": "Audio and video, 19B. LTX-2.3 rebuilt the VAE; reports say LTX-2 LoRAs do not carry over to 2.3."
+    },
+    {
+      "tag": "ltx-2.3",
+      "label": "LTX-2.3",
+      "bases": ["LTXV 2.3"],
+      "architecture": "LTXAV",
+      "textEncoders": ["Gemma 3 12B"],
+      "vae": "LTX-2.3 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem LTXV23",
+        "ComfyUI supported_models.py: LTXAV",
+        "https://huggingface.co/Lightricks/LTX-2.3"
+      ],
+      "notes": "22B. Its LoRAs partly work on LTX-2.5 (Civitai, recorded on LTX-2.5)."
+    },
+    {
+      "tag": "ltx-2.5",
+      "label": "LTX-2.5",
+      "bases": ["LTXV 2.5"],
+      "architecture": "LTXAV",
+      "textEncoders": ["Gemma 4 12B"],
+      "vae": "LTX-2.3 VAE (plus a diffusion decoder)",
+      "loraFrom": ["ltx-2.3"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem LTXV25",
+        "ComfyUI supported_models.py: LTXAV",
+        "comfy/sd.py: LTXV Gemma 4 branch",
+        "https://huggingface.co/Lightricks/LTX-2.5",
+        "Civitai crossEcosystemRules: LTXV23 -> LTXV25"
+      ],
+      "notes": "Own 22B weights and a Gemma 4 text encoder. Uncertain: the conv VAE is reported as identical to 2.3's."
+    },
+    {
+      "tag": "lens",
+      "label": "Lens",
+      "bases": ["Lens"],
+      "architecture": "Lens",
+      "textEncoders": ["GPT-OSS 20B"],
+      "vae": "Flux.2 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Lens",
+        "ComfyUI supported_models.py: Lens",
+        "https://docs.comfy.org/tutorials/image/lens/lens"
+      ],
+      "notes": "Microsoft Lens, 3.8B, MIT; Lens and Lens Turbo. Civitai describes it as \"Civitai's image generation model\" (it hosts it); ComfyUI and the model card name Microsoft."
+    },
+    {
+      "tag": "lumina",
+      "label": "Lumina",
+      "bases": ["Lumina"],
+      "architecture": "Lumina2",
+      "textEncoders": ["Gemma 2 2B"],
+      "vae": "Flux.1 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Lumina",
+        "ComfyUI supported_models.py: Lumina2",
+        "https://huggingface.co/neta-art/Neta-Lumina"
+      ],
+      "notes": "Lumina-Image 2.0 (Alpha-VLLM) and its fine-tunes (Neta Lumina, NetaYume). Uncertain: older Lumina-Next files, a different design, may carry the same base name."
+    },
+    {
+      "tag": "mage-flow",
+      "label": "Mage-Flow",
+      "bases": ["MageFlow"],
+      "architecture": "MageFlow",
+      "textEncoders": ["Qwen3-VL 4B"],
+      "vae": "Flux.2 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem MageFlow",
+        "ComfyUI supported_models.py: MageFlow",
+        "comfy/text_encoders/mage_flow.py"
+      ],
+      "notes": "Microsoft, MIT; generation and editing. Civitai lists six official builds."
+    },
+    {
+      "tag": "mai-image",
+      "label": "MAI-Image",
+      "bases": ["MAI"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem MAI",
+        "https://learn.microsoft.com/azure/foundry/foundry-models/how-to/use-foundry-models-mai"
+      ],
+      "notes": "Online only: no downloadable weights (Microsoft, Azure AI Foundry). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "mochi",
+      "label": "Mochi",
+      "bases": ["Mochi"],
+      "architecture": "GenmoMochi",
+      "textEncoders": ["T5-XXL"],
+      "vae": "Mochi VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Mochi",
+        "ComfyUI supported_models.py: GenmoMochi"
+      ],
+      "notes": "Genmo Mochi 1, Apache 2.0."
+    },
+    {
+      "tag": "nano-banana",
+      "label": "Nano Banana",
+      "bases": ["Nano Banana"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem NanoBanana"],
+      "notes": "Online only: no downloadable weights (Google Gemini image model). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "noobai",
+      "label": "NoobAI",
+      "bases": ["NoobAI"],
+      "architecture": "SDXL",
+      "textEncoders": ["CLIP-L", "CLIP-G"],
+      "vae": "SDXL VAE",
+      "loraFrom": ["sdxl", "pony", "illustrious"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem NoobAI",
+        "ComfyUI supported_models.py: SDXL",
+        "Civitai crossEcosystemRules: SDXL parent and siblings"
+      ],
+      "notes": "SDXL-based (from Illustrious); eps and v-prediction releases share the base name. Split from Pony (decided with the user)."
+    },
+    {
+      "tag": "odor",
+      "label": "ODOR",
+      "bases": ["ODOR"],
+      "architecture": "unknown",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": true,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem ODOR"],
+      "notes": "Civitai catch-all, hidden: \"experimental diffusion model architecture\". Its own type (spec rule 5). Uncertain: what it holds; local is assumed because files with this base are downloads."
+    },
+    {
+      "tag": "openai",
+      "label": "OpenAI",
+      "bases": ["OpenAI"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem OpenAI"],
+      "notes": "Online only: no downloadable weights (OpenAI image models such as GPT Image and DALL-E). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "upscaler",
+      "label": "Upscaler",
+      "bases": ["Upscaler"],
+      "architecture": "upscale models",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": true,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Upscaler"],
+      "notes": "Civitai catch-all for upscale models (ESRGAN and others); not a diffusion design. Its own type (spec rule 5)."
+    },
+    {
+      "tag": "other",
+      "label": "Other",
+      "bases": ["Other"],
+      "architecture": "unknown",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": true,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Other"],
+      "notes": "Civitai catch-all for models that fit no base. Its own type (spec rule 5)."
+    },
+    {
+      "tag": "pixart-alpha",
+      "label": "PixArt Alpha",
+      "bases": ["PixArt a"],
+      "architecture": "PixArtAlpha",
+      "textEncoders": ["T5-XXL"],
+      "vae": "SD VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem PixArtA",
+        "ComfyUI supported_models.py: PixArtAlpha"
+      ],
+      "notes": "PixArt-α; the Greek letter is spelled out so the tag keeps it."
+    },
+    {
+      "tag": "pixart-sigma",
+      "label": "PixArt Sigma",
+      "bases": ["PixArt E"],
+      "architecture": "PixArtSigma",
+      "textEncoders": ["T5-XXL"],
+      "vae": "SDXL VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem PixArtE",
+        "ComfyUI supported_models.py: PixArtSigma"
+      ],
+      "notes": "PixArt-Σ (Civitai's \"PixArt E\"; its ecosystem is named PixArt Sigma). Different VAE from PixArt Alpha."
+    },
+    {
+      "tag": "playground-v2",
+      "label": "Playground v2",
+      "bases": ["Playground v2"],
+      "architecture": "SDXL",
+      "textEncoders": ["CLIP-L", "CLIP-G"],
+      "vae": "SDXL VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem PlaygroundV2",
+        "ComfyUI supported_models.py: SDXL"
+      ],
+      "notes": "SDXL architecture trained from scratch: SDXL-based for naming, but SDXL LoRAs do not carry over. Uncertain: Playground v2.5 (own latent format, EDM) files may carry this base."
+    },
+    {
+      "tag": "pony",
+      "label": "Pony",
+      "bases": ["Pony"],
+      "architecture": "SDXL",
+      "textEncoders": ["CLIP-L", "CLIP-G"],
+      "vae": "SDXL VAE",
+      "loraFrom": ["sdxl", "illustrious", "noobai"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Pony",
+        "ComfyUI supported_models.py: SDXL",
+        "Civitai crossEcosystemRules: SDXL parent and siblings"
+      ],
+      "notes": "Pony Diffusion V6 XL and fine-tunes; a child ecosystem of SDXL at Civitai."
+    },
+    {
+      "tag": "pony-v7",
+      "label": "Pony V7",
+      "bases": ["Pony V7"],
+      "architecture": "AuraFlow",
+      "textEncoders": ["Pile-T5-XL"],
+      "vae": "SDXL VAE",
+      "loraFrom": ["auraflow"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem PonyV7",
+        "ComfyUI supported_models.py: AuraFlow",
+        "Civitai crossEcosystemRules: AuraFlow -> PonyV7"
+      ],
+      "notes": "Built on AuraFlow, not SDXL; a child ecosystem of AuraFlow at Civitai."
+    },
+    {
+      "tag": "qwen",
+      "label": "Qwen",
+      "bases": ["Qwen"],
+      "architecture": "QwenImage",
+      "textEncoders": ["Qwen2.5-VL 7B"],
+      "vae": "Qwen-Image VAE (Wan 2.1 latent)",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Qwen",
+        "ComfyUI supported_models.py: QwenImage"
+      ],
+      "notes": "Qwen-Image 20B and its Edit releases, Apache 2.0. Qwen 2.1 (7B) does not take its LoRAs (Civitai)."
+    },
+    {
+      "tag": "qwen-2",
+      "label": "Qwen 2",
+      "bases": ["Qwen 2"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Qwen2"],
+      "notes": "Online only: no downloadable weights (Qwen-Image 2.0, Alibaba Cloud Model Studio; Civitai calls it API-only and no weights are on Hugging Face. The user's library has files with this base; their design cannot be checked). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "qwen-2.1",
+      "label": "Qwen 2.1",
+      "bases": ["Qwen 2.1"],
+      "architecture": "QwenImage21",
+      "textEncoders": ["Qwen3-VL 8B"],
+      "vae": "Qwen-Image 2.1 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Qwen21",
+        "ComfyUI supported_models.py: QwenImage21",
+        "comfy/latent_formats.py: QwenImage21",
+        "https://huggingface.co/Qwen/Qwen-Image-2.1"
+      ],
+      "notes": "7B, Qwen Research License (non-commercial). Own LoRAs; older 20B Qwen LoRAs do not apply (Civitai)."
+    },
+    {
+      "tag": "qwen-3",
+      "label": "Qwen 3",
+      "bases": ["Qwen 3"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Qwen3"],
+      "notes": "Online only: no downloadable weights (Alibaba Cloud Model Studio (DashScope)). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "stable-cascade",
+      "label": "Stable Cascade",
+      "bases": ["Stable Cascade"],
+      "architecture": "Stable_Cascade_C",
+      "textEncoders": ["CLIP-G"],
+      "vae": "Stable Cascade stages A and B",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem SCascade",
+        "ComfyUI supported_models.py: Stable_Cascade_C, Stable_Cascade_B"
+      ],
+      "notes": "Stability AI, non-commercial licence. Würstchen design: stage C prior, stage B decoder, stage A."
+    },
+    {
+      "tag": "sd-1.5",
+      "label": "SD 1.5",
+      "bases": ["SD 1.4", "SD 1.5", "SD 1.5 LCM", "SD 1.5 Hyper"],
+      "architecture": "SD15",
+      "textEncoders": ["CLIP-L"],
+      "vae": "SD VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem SD1",
+        "ComfyUI supported_models.py: SD15"
+      ],
+      "notes": "One design; LCM and Hyper are fast-sampling fine-tunes or LoRA merges of it."
+    },
+    {
+      "tag": "sd-2.1",
+      "label": "SD 2.1",
+      "bases": ["SD 2.0", "SD 2.0 768", "SD 2.1", "SD 2.1 768"],
+      "architecture": "SD20",
+      "textEncoders": ["OpenCLIP-H"],
+      "vae": "SD VAE",
+      "loraFrom": ["sd-2.1-unclip"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem SD2",
+        "ComfyUI supported_models.py: SD20"
+      ],
+      "notes": "SD 2.0 and 2.1, 512 (eps) and 768 (v-prediction): one design. Split from SD 2.1 unCLIP, which Civitai files in the same ecosystem, so the two take each other's LoRAs (author's call)."
+    },
+    {
+      "tag": "sd-2.1-unclip",
+      "label": "SD 2.1 unCLIP",
+      "bases": ["SD 2.1 Unclip"],
+      "architecture": "SD21UnclipH",
+      "textEncoders": ["OpenCLIP-H", "CLIP Vision H"],
+      "vae": "SD VAE",
+      "loraFrom": ["sd-2.1"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem SD2",
+        "ComfyUI supported_models.py: SD21UnclipL, SD21UnclipH"
+      ],
+      "notes": "Split from SD 2.1: its own ComfyUI classes, with an image-embedding input (the L variant takes CLIP Vision L). Takes SD 2.1 LoRAs, as Civitai's shared ecosystem implies (author's call)."
+    },
+    {
+      "tag": "sd-3",
+      "label": "SD 3",
+      "bases": ["SD 3"],
+      "architecture": "SD3",
+      "textEncoders": ["CLIP-L", "CLIP-G", "T5-XXL"],
+      "vae": "SD3 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem SD3",
+        "ComfyUI supported_models.py: SD3"
+      ],
+      "notes": "SD 3 Medium, 2B MMDiT. Split from SD 3.5 Large in the same Civitai ecosystem: different size, LoRAs do not load on each other. Disabled at Civitai."
+    },
+    {
+      "tag": "sd-3.5-large",
+      "label": "SD 3.5 Large",
+      "bases": ["SD 3.5", "SD 3.5 Large", "SD 3.5 Large Turbo"],
+      "architecture": "SD3",
+      "textEncoders": ["CLIP-L", "CLIP-G", "T5-XXL"],
+      "vae": "SD3 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem SD3",
+        "ComfyUI supported_models.py: SD3"
+      ],
+      "notes": "8B MMDiT with QK normalisation; Large Turbo is its distilled release. Uncertain: \"SD 3.5\" predates Civitai's Large/Medium split and may hold some SD 3.5 Medium files. Disabled at Civitai."
+    },
+    {
+      "tag": "sd-3.5-medium",
+      "label": "SD 3.5 Medium",
+      "bases": ["SD 3.5 Medium"],
+      "architecture": "SD3",
+      "textEncoders": ["CLIP-L", "CLIP-G", "T5-XXL"],
+      "vae": "SD3 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem SD3_5M",
+        "ComfyUI supported_models.py: SD3"
+      ],
+      "notes": "2.5B MMDiT-X, its own ecosystem at Civitai. Disabled at Civitai."
+    },
+    {
+      "tag": "sdxl",
+      "label": "SDXL",
+      "bases": [
+        "SDXL 0.9",
+        "SDXL 1.0",
+        "SDXL 1.0 LCM",
+        "SDXL Lightning",
+        "SDXL Hyper",
+        "SDXL Turbo"
+      ],
+      "architecture": "SDXL",
+      "textEncoders": ["CLIP-L", "CLIP-G"],
+      "vae": "SDXL VAE",
+      "loraFrom": ["pony", "illustrious", "noobai"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem SDXL",
+        "ComfyUI supported_models.py: SDXL",
+        "Civitai crossEcosystemRules: SDXL <-> Pony, Illustrious, NoobAI"
+      ],
+      "notes": "One design; LCM, Lightning, Hyper and Turbo are fast-sampling distillations of it."
+    },
+    {
+      "tag": "sdxl-distilled",
+      "label": "SDXL Distilled",
+      "bases": ["SDXL Distilled"],
+      "architecture": "SDXL",
+      "textEncoders": ["CLIP-L", "CLIP-G"],
+      "vae": "SDXL VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem SDXLDistilled",
+        "ComfyUI supported_models.py: SSD1B, Segmind_Vega, KOALA_700M, KOALA_1B"
+      ],
+      "notes": "Smaller UNets distilled from SDXL (SSD-1B, Segmind Vega, KOALA): SDXL-based for naming, but SDXL LoRAs do not load."
+    },
+    {
+      "tag": "reve",
+      "label": "Reve",
+      "bases": ["Reve"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Reve"],
+      "notes": "Online only: no downloadable weights (Reve AI). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "muse-image",
+      "label": "Muse Image",
+      "bases": ["Muse Image"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem MuseImage"],
+      "notes": "Online only: no downloadable weights (Meta Model API). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "seedream",
+      "label": "Seedream",
+      "bases": ["Seedream"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Seedream"],
+      "notes": "Online only: no downloadable weights (ByteDance, BytePlus ModelArk). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "svd",
+      "label": "SVD",
+      "bases": ["SVD", "SVD XT"],
+      "architecture": "SVD_img2vid",
+      "textEncoders": ["CLIP Vision H"],
+      "vae": "SD VAE (temporal decoder)",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem SVD",
+        "ComfyUI supported_models.py: SVD_img2vid"
+      ],
+      "notes": "Stable Video Diffusion, image to video (no text encoder). SVD and SVD XT: one design, 14 vs 25 frames. Disabled at Civitai."
+    },
+    {
+      "tag": "sora-2",
+      "label": "Sora 2",
+      "bases": ["Sora 2"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Sora2"],
+      "notes": "Online only: no downloadable weights (OpenAI). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "veo-3",
+      "label": "Veo 3",
+      "bases": ["Veo 3"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Veo3"],
+      "notes": "Online only: no downloadable weights (Google DeepMind, Gemini API). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "gemini-omni",
+      "label": "Gemini Omni",
+      "bases": ["Gemini Omni"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem GeminiOmni"],
+      "notes": "Online only: no downloadable weights (Google, Gemini API). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "wan-video",
+      "label": "Wan Video",
+      "bases": ["Wan Video"],
+      "architecture": "Wan (variant unknown)",
+      "textEncoders": ["umT5-XXL"],
+      "vae": "Wan 2.1 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem WanVideo"],
+      "notes": "Civitai's hidden generic Wan base from before the per-variant bases. Uncertain: size and mode (T2V/I2V) are unknown, so no ComfyUI class and no crossover."
+    },
+    {
+      "tag": "wan-2.1-t2v-1.3b",
+      "label": "Wan 2.1 T2V 1.3B",
+      "bases": ["Wan Video 1.3B t2v"],
+      "architecture": "WAN21_T2V",
+      "textEncoders": ["umT5-XXL"],
+      "vae": "Wan 2.1 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem WanVideo1_3B_T2V",
+        "ComfyUI supported_models.py: WAN21_T2V"
+      ],
+      "notes": "Small Wan 2.1; its LoRAs do not load on the 14B models."
+    },
+    {
+      "tag": "wan-2.1-t2v-14b",
+      "label": "Wan 2.1 T2V 14B",
+      "bases": ["Wan Video 14B t2v"],
+      "architecture": "WAN21_T2V",
+      "textEncoders": ["umT5-XXL"],
+      "vae": "Wan 2.1 VAE",
+      "loraFrom": ["wan-2.2-t2v-a14b", "wan-2.2-i2v-a14b", "wan-2.2-ti2v-5b"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem WanVideo14B_T2V",
+        "ComfyUI supported_models.py: WAN21_T2V",
+        "Civitai crossEcosystemRules: WanVideo 14B <-> WanVideo 2.2"
+      ],
+      "notes": "Takes Wan 2.2 LoRAs in part (Civitai)."
+    },
+    {
+      "tag": "wan-2.1-i2v-14b-480p",
+      "label": "Wan 2.1 I2V 14B 480p",
+      "bases": ["Wan Video 14B i2v 480p"],
+      "architecture": "WAN21_I2V",
+      "textEncoders": ["umT5-XXL", "CLIP Vision H"],
+      "vae": "Wan 2.1 VAE",
+      "loraFrom": [
+        "wan-2.2-t2v-a14b",
+        "wan-2.2-i2v-a14b",
+        "wan-2.2-ti2v-5b",
+        "wan-2.1-i2v-14b-720p"
+      ],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem WanVideo14B_I2V_480p",
+        "ComfyUI supported_models.py: WAN21_I2V",
+        "Civitai crossEcosystemRules: WanVideo 14B <-> WanVideo 2.2"
+      ],
+      "notes": "Takes Wan 2.2 and Wan 2.1 I2V 720p LoRAs in part (Civitai)."
+    },
+    {
+      "tag": "wan-2.1-i2v-14b-720p",
+      "label": "Wan 2.1 I2V 14B 720p",
+      "bases": ["Wan Video 14B i2v 720p"],
+      "architecture": "WAN21_I2V",
+      "textEncoders": ["umT5-XXL", "CLIP Vision H"],
+      "vae": "Wan 2.1 VAE",
+      "loraFrom": [
+        "wan-2.2-t2v-a14b",
+        "wan-2.2-i2v-a14b",
+        "wan-2.2-ti2v-5b",
+        "wan-2.1-i2v-14b-480p"
+      ],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem WanVideo14B_I2V_720p",
+        "ComfyUI supported_models.py: WAN21_I2V",
+        "Civitai crossEcosystemRules: WanVideo 14B <-> WanVideo 2.2"
+      ],
+      "notes": "Takes Wan 2.2 and Wan 2.1 I2V 480p LoRAs in part (Civitai)."
+    },
+    {
+      "tag": "wan-2.2-ti2v-5b",
+      "label": "Wan 2.2 TI2V 5B",
+      "bases": ["Wan Video 2.2 TI2V-5B"],
+      "architecture": "WAN22_T2V",
+      "textEncoders": ["umT5-XXL"],
+      "vae": "Wan 2.2 VAE",
+      "loraFrom": ["wan-2.1-t2v-14b", "wan-2.1-i2v-14b-480p", "wan-2.1-i2v-14b-720p"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem WanVideo-22-TI2V-5B",
+        "ComfyUI supported_models.py: WAN22_T2V",
+        "Civitai crossEcosystemRules: WanVideo 14B <-> WanVideo 2.2"
+      ],
+      "notes": "Own 5B design and the Wan 2.2 VAE, yet Civitai records Wan 2.1 14B LoRAs as partly working on it; kept as Civitai has it."
+    },
+    {
+      "tag": "wan-2.2-i2v-a14b",
+      "label": "Wan 2.2 I2V A14B",
+      "bases": ["Wan Video 2.2 I2V-A14B"],
+      "architecture": "WAN21_I2V",
+      "textEncoders": ["umT5-XXL"],
+      "vae": "Wan 2.1 VAE",
+      "loraFrom": ["wan-2.1-t2v-14b", "wan-2.1-i2v-14b-480p", "wan-2.1-i2v-14b-720p"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem WanVideo-22-I2V-A14B",
+        "ComfyUI supported_models.py: WAN21_I2V",
+        "Civitai crossEcosystemRules: WanVideo 14B <-> WanVideo 2.2"
+      ],
+      "notes": "High- and low-noise 14B experts on the Wan 2.1 design. Takes Wan 2.1 14B LoRAs in part (Civitai)."
+    },
+    {
+      "tag": "wan-2.2-t2v-a14b",
+      "label": "Wan 2.2 T2V A14B",
+      "bases": ["Wan Video 2.2 T2V-A14B"],
+      "architecture": "WAN21_T2V",
+      "textEncoders": ["umT5-XXL"],
+      "vae": "Wan 2.1 VAE",
+      "loraFrom": ["wan-2.1-t2v-14b", "wan-2.1-i2v-14b-480p", "wan-2.1-i2v-14b-720p"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem WanVideo-22-T2V-A14B",
+        "ComfyUI supported_models.py: WAN21_T2V",
+        "Civitai crossEcosystemRules: WanVideo 14B <-> WanVideo 2.2"
+      ],
+      "notes": "High- and low-noise 14B experts on the Wan 2.1 design. Takes Wan 2.1 14B LoRAs in part (Civitai)."
+    },
+    {
+      "tag": "wan-2.5-t2v",
+      "label": "Wan 2.5 T2V",
+      "bases": ["Wan Video 2.5 T2V"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem WanVideo-25-T2V"],
+      "notes": "Online only: no downloadable weights (Alibaba Wan; open weights stop at Wan 2.2 on Hugging Face (Wan-AI)). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "wan-2.5-i2v",
+      "label": "Wan 2.5 I2V",
+      "bases": ["Wan Video 2.5 I2V"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem WanVideo-25-I2V"],
+      "notes": "Online only: no downloadable weights (Alibaba Wan; open weights stop at Wan 2.2 on Hugging Face (Wan-AI)). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "wan-2.7-image",
+      "label": "Wan 2.7 Image",
+      "bases": ["Wan Image 2.7"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem WanImage27"],
+      "notes": "Online only: no downloadable weights (Alibaba Wan; open weights stop at Wan 2.2 on Hugging Face (Wan-AI)). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "wan-2.7-video",
+      "label": "Wan 2.7 Video",
+      "bases": ["Wan Video 2.7"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem WanVideo27"],
+      "notes": "Online only: no downloadable weights (Alibaba Wan; open weights stop at Wan 2.2 on Hugging Face (Wan-AI)). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "wan-3.0-video",
+      "label": "Wan 3.0 Video",
+      "bases": ["Wan Video 3.0"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem WanVideo30"],
+      "notes": "Online only: no downloadable weights (Alibaba Wan; open weights stop at Wan 2.2 on Hugging Face (Wan-AI)). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "z-image-turbo",
+      "label": "Z-Image Turbo",
+      "bases": ["ZImageTurbo"],
+      "architecture": "ZImage",
+      "textEncoders": ["Qwen3 4B"],
+      "vae": "Flux.1 VAE",
+      "loraFrom": ["z-image-base"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem ZImageTurbo",
+        "ComfyUI supported_models.py: ZImage",
+        "Civitai crossEcosystemRules: ZImageBase -> ZImageTurbo"
+      ],
+      "notes": "Tongyi Lab, 6B, distilled. Takes Z-Image Base LoRAs (Civitai)."
+    },
+    {
+      "tag": "z-image-base",
+      "label": "Z-Image Base",
+      "bases": ["ZImageBase"],
+      "architecture": "ZImage",
+      "textEncoders": ["Qwen3 4B"],
+      "vae": "Flux.1 VAE",
+      "loraFrom": ["z-image-turbo"],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem ZImageBase",
+        "ComfyUI supported_models.py: ZImage"
+      ],
+      "notes": "Undistilled base of Z-Image Turbo. Taking Turbo LoRAs is the author's call (distilled <-> base both ways)."
+    },
+    {
+      "tag": "ming-image-design",
+      "label": "Ming Image Design",
+      "bases": ["Ming Image Design 0.1"],
+      "architecture": "MingImage",
+      "textEncoders": ["Ming Image (Bailing MoE, built in)"],
+      "vae": "Ming Image VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Ming",
+        "ComfyUI supported_models.py: MingImage",
+        "comfy/text_encoders/ming_image.py",
+        "https://comfyui-wiki.com/en/models/ming-image"
+      ],
+      "notes": "inclusionAI, 6B, MIT. The label leaves out the version so a 0.2 release filed here keeps the tag."
+    },
+    {
+      "tag": "ming-image-design-layer",
+      "label": "Ming Image Design Layer",
+      "bases": ["Ming Image Design Layer 0.1"],
+      "architecture": "Ming layer decomposition",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem MingLayer",
+        "https://comfyui-wiki.com/en/models/ming-image"
+      ],
+      "notes": "Turns a flat design into RGBA layers; weights MIT. Uncertain: no separate class in ComfyUI d17e3b672, so design, text encoder and VAE are not confirmed."
+    },
+    {
+      "tag": "vidu",
+      "label": "Vidu",
+      "bases": ["Vidu Q1"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Vidu"],
+      "notes": "Online only: no downloadable weights (ShengShu Technology). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "minimax-h3",
+      "label": "MiniMax H3",
+      "bases": ["MiniMax H3"],
+      "architecture": "MiniMaxH3",
+      "textEncoders": ["Qwen3-VL 32B"],
+      "vae": "MiniMax H3 VAE (video and audio)",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem MiniMaxH3",
+        "ComfyUI supported_models.py: MiniMaxH3",
+        "comfy/text_encoders/minimax.py",
+        "https://huggingface.co/MiniMaxAI/MiniMax-H3"
+      ],
+      "notes": "Open weights (MiniMax H3 Community License). Civitai also files the hosted Hailuo API build under this base; that build takes no LoRAs."
+    },
+    {
+      "tag": "minimax-h3-image",
+      "label": "MiniMax H3 Image",
+      "bases": ["MiniMax H3 Image"],
+      "architecture": "MiniMaxH3Image",
+      "textEncoders": ["Qwen3-VL 32B"],
+      "vae": "MiniMax H3 VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem MiniMaxH3Image",
+        "ComfyUI supported_models.py: MiniMaxH3Image",
+        "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image"
+      ],
+      "notes": "Separate weights from MiniMax H3; H3 video LoRAs do not apply (Civitai)."
+    },
+    {
+      "tag": "kling",
+      "label": "Kling",
+      "bases": ["Kling"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Kling"],
+      "notes": "Online only: no downloadable weights (Kuaishou). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "seedance",
+      "label": "Seedance",
+      "bases": ["Seedance"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Seedance"],
+      "notes": "Online only: no downloadable weights (ByteDance, BytePlus ModelArk). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "ace-step",
+      "label": "ACE-Step",
+      "bases": ["ACE Audio"],
+      "architecture": "ACEStep15",
+      "textEncoders": ["Qwen3 0.6B", "Qwen3 1.7B/4B LM"],
+      "vae": "ACE-Step 1.5 audio VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Ace",
+        "ComfyUI supported_models.py: ACEStep, ACEStep15",
+        "comfy/text_encoders/ace15.py"
+      ],
+      "notes": "Music. Uncertain: Civitai's one base covers ACE-Step v1 (ComfyUI ACEStep, T5 encoder) and 1.5 (ACEStep15), two designs the name cannot separate; the 1.5 files are what Civitai lists now."
+    },
+    {
+      "tag": "minimax-music-3",
+      "label": "MiniMax Music 3",
+      "bases": ["MiniMax Music 3"],
+      "architecture": "MiniMaxMusic3",
+      "textEncoders": ["MiniMax Music 3 text encoder"],
+      "vae": "MiniMax Music 3 audio VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem MiniMaxMusic3",
+        "ComfyUI supported_models.py: MiniMaxMusic3",
+        "https://huggingface.co/MiniMaxAI/MiniMax-Music3"
+      ],
+      "notes": "Full-song music generation; open weights (MiniMax-Music3 Community License)."
+    },
+    {
+      "tag": "yue2",
+      "label": "YuE2",
+      "bases": ["YuE2"],
+      "architecture": "YuE2",
+      "textEncoders": ["YuE2 language model"],
+      "vae": "YuE2 audio codec",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem YuE2",
+        "ComfyUI supported_models.py: YuE2",
+        "comfy/text_encoders/yue2.py"
+      ],
+      "notes": "Multimodal Art Projection; music from style and lyrics; CC BY-NC 4.0."
+    },
+    {
+      "tag": "sonilo",
+      "label": "Sonilo",
+      "bases": ["Sonilo"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Sonilo"],
+      "notes": "Online only: no downloadable weights (Sonilo, music and sound effects). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "seed-audio",
+      "label": "Seed Audio",
+      "bases": ["Seed Audio"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem SeedAudio"],
+      "notes": "Online only: no downloadable weights (ByteDance, BytePlus). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "polygen",
+      "label": "PolyGen",
+      "bases": ["PolyGen"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem PolyGen"],
+      "notes": "Online only: no downloadable weights (Meshy text and image to 3D, through fal). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "tripo",
+      "label": "Tripo",
+      "bases": ["Tripo"],
+      "architecture": "API only",
+      "textEncoders": [],
+      "vae": "",
+      "loraFrom": [],
+      "local": false,
+      "sources": ["Civitai basemodel.constants.ts: ecosystem Tripo"],
+      "notes": "Online only: no downloadable weights (Tripo image to 3D, through fal). Design not published; architecture is a description, not a ComfyUI class."
+    },
+    {
+      "tag": "hunyuan3d",
+      "label": "Hunyuan3D",
+      "bases": ["Hunyuan3D"],
+      "architecture": "Hunyuan3Dv2",
+      "textEncoders": ["CLIP Vision (DINOv2)"],
+      "vae": "Hunyuan3D shape VAE",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Hunyuan3D",
+        "ComfyUI supported_models.py: Hunyuan3Dv2, Hunyuan3Dv2_1, Hunyuan3Dv2mini",
+        "https://huggingface.co/tencent/Hunyuan3D-2.1"
+      ],
+      "notes": "Tencent image to 3D, versions 2.0, 2.1 and mini under one base (ComfyUI classes differ in latent format). Retired from Civitai's generator."
+    },
+    {
+      "tag": "pixal3d",
+      "label": "Pixal3D",
+      "bases": ["Pixal3D"],
+      "architecture": "Trellis2",
+      "textEncoders": ["CLIP Vision (DINOv3)"],
+      "vae": "TRELLIS.2 VAEs",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Pixal3D",
+        "ComfyUI supported_models.py: Trellis2",
+        "https://docs.comfy.org/tutorials/3d/pixal3d"
+      ],
+      "notes": "Tencent ARC image to 3D on the TRELLIS.2 backbone, VAEs and image conditioning; its own ecosystem at Civitai."
+    },
+    {
+      "tag": "trellis.2",
+      "label": "TRELLIS.2",
+      "bases": ["Trellis.2"],
+      "architecture": "Trellis2",
+      "textEncoders": ["CLIP Vision (DINOv3)"],
+      "vae": "TRELLIS.2 VAEs",
+      "loraFrom": [],
+      "local": true,
+      "sources": [
+        "Civitai basemodel.constants.ts: ecosystem Trellis2",
+        "ComfyUI supported_models.py: Trellis2",
+        "https://docs.comfy.org/tutorials/3d/trellis2"
+      ],
+      "notes": "Microsoft image to 3D, 4B."
+    }
+  ]
+}
