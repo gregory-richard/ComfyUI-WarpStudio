@@ -608,6 +608,26 @@ export function fileName(path) {
   return i >= 0 ? text.slice(i + 1) : text;
 }
 
+/* The folder moves a dry run plans, one per (current folder, new folder) pair,
+   the busiest first (ties keep the order the pairs first appear in). */
+export function folderMoves(rows) {
+  const moves = new Map();
+  for (const row of rows || []) {
+    if (row.status !== "change" || !row.newFolder) continue;
+    const id = `${row.folder}\n${row.newFolder}`;
+    const move = moves.get(id) || { from: row.folder, to: row.newFolder, files: 0 };
+    move.files += 1;
+    moves.set(id, move);
+  }
+  return [...moves.values()].sort((a, b) => b.files - a.files);
+}
+
+/* A file that only moves with its folder keeps its name; editing or re-asking
+   about it would be undone by the next plan, so its card offers neither. */
+export function canEditName(row) {
+  return !row.beforeMove;
+}
+
 function count(n) {
   return Number(n || 0).toLocaleString("en-US");
 }
@@ -1168,6 +1188,7 @@ export function renderRenameView(container, deps) {
     }
 
     html.push(headHtml());
+    html.push(foldersHtml(visible));
     html.push(messageHtml());
     html.push(resultHtml());
 
@@ -1242,6 +1263,17 @@ export function renderRenameView(container, deps) {
       <div class="cu-summary cu-rn-summary" data-rn-run>${summary}</div>
       <div class="cu-rn-controls">${run}${apply}</div>
     </div>`;
+  }
+
+  /* One line per planned folder move, above the cards. */
+  function foldersHtml(rows) {
+    if (store.applied) return "";
+    const moves = folderMoves(rows);
+    if (!moves.length) return "";
+    const lines = moves
+      .map((move) => `<div class="cu-rn-folder-move" title="${esc(`${move.from} \u2192 ${move.to}`)}">${esc(move.from)} \u2192 ${esc(move.to)} \u00b7 ${esc(plural(move.files, "file"))}</div>`)
+      .join("");
+    return `<div class="cu-rn-folders">${lines}</div>`;
   }
 
   function confirmHtml() {
@@ -1392,7 +1424,7 @@ export function renderRenameView(container, deps) {
     const iconButton = (action, icon, title) =>
       `<button class="cu-rn-icon-btn" data-rn-action="${action}"${disabledIf(isLocked)} title="${title}" aria-label="${title}">${ICONS[icon]}</button>`;
     const actions = [];
-    if (!removing && named) {
+    if (!removing && named && canEditName(row)) {
       actions.push(iconButton("edit", "edit", "Edit the new name"));
       if (!(row.flags || []).includes("ask-again")) {
         actions.push(iconButton("ask-again", "refresh", "Ask again (the naming model names this model afresh on the next dry run)"));
@@ -1837,6 +1869,16 @@ const RENAME_CSS = `
   .cu-rn-summary b {
     color: var(--cu-amber);
     font-weight: 500;
+  }
+
+  .cu-rn-folders {
+    margin: 0 0 8px;
+    font-size: 12px;
+    color: var(--cu-ash);
+  }
+
+  .cu-rn-folder-move {
+    overflow-wrap: anywhere;
   }
 
   .cu-rn-head {

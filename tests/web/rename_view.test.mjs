@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { flagInfo } from "../../web/rename_view.js";
+import { canEditName, flagInfo, folderMoves } from "../../web/rename_view.js";
 
 const row = (key, folder, oldStem, newStem) => ({
   key,
@@ -38,4 +38,50 @@ test("a collision on a disk that ignores case names the rows whose names differ 
 test("a collision without the case setting compares names ignoring case", () => {
   const info = flagInfo("collision", mine, [mine, caseTwin]);
   assert.equal(info.text, 'Another file in this folder, "old b", would get the same new name.');
+});
+
+const mover = (key, folder, newFolder, extra = {}) => ({
+  key,
+  folder,
+  newFolder,
+  oldStem: key,
+  newStem: key,
+  status: "change",
+  ...extra,
+});
+
+test("folderMoves groups rows by folder pair and counts them, most files first", () => {
+  const moves = folderMoves([
+    mover("a", "L\\zit", "L\\z-image-turbo"),
+    mover("b", "L\\zit", "L\\z-image-turbo"),
+    mover("c", "L\\pony", "L\\pony-v6"),
+    mover("d", "L\\zit", "L\\z-image-turbo"),
+  ]);
+  assert.deepEqual(moves, [
+    { from: "L\\zit", to: "L\\z-image-turbo", files: 3 },
+    { from: "L\\pony", to: "L\\pony-v6", files: 1 },
+  ]);
+});
+
+test("folderMoves breaks a tie by keeping the first-seen pair first", () => {
+  const moves = folderMoves([mover("a", "x", "y"), mover("b", "p", "q")]);
+  assert.deepEqual(
+    moves.map((m) => m.from),
+    ["x", "p"],
+  );
+});
+
+test("folderMoves ignores rows without a newFolder or not marked change", () => {
+  const moves = folderMoves([
+    mover("a", "x", ""),
+    mover("b", "x", undefined),
+    mover("c", "x", "y", { status: "unchanged" }),
+    mover("d", "x", "y", { status: "duplicate" }),
+  ]);
+  assert.deepEqual(moves, []);
+});
+
+test("canEditName is false for a row that only moves with its folder", () => {
+  assert.equal(canEditName({ status: "change" }), true);
+  assert.equal(canEditName({ status: "change", beforeMove: { newStem: "a" } }), false);
 });
