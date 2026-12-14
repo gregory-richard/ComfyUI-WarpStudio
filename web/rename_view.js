@@ -611,17 +611,26 @@ export function fileName(path) {
 }
 
 /* The folder moves a dry run plans, one per (current folder, new folder) pair,
-   the busiest first (ties keep the order the pairs first appear in). */
-export function folderMoves(rows) {
+   the busiest first (ties keep the order the pairs first appear in). `files`
+   counts the files planned to move, `moving` those Apply moves: the keys in
+   `selected` (Apply's selection, selectedKeys), or all of them without one. */
+export function folderMoves(rows, selected = null) {
   const moves = new Map();
   for (const row of rows || []) {
     if (row.status !== "change" || !row.newFolder) continue;
     const id = `${row.folder}\n${row.newFolder}`;
-    const move = moves.get(id) || { from: row.folder, to: row.newFolder, files: 0 };
+    const move = moves.get(id) || { from: row.folder, to: row.newFolder, files: 0, moving: 0 };
     move.files += 1;
+    if (!selected || selected.has(row.key)) move.moving += 1;
     moves.set(id, move);
   }
   return [...moves.values()].sort((a, b) => b.files - a.files);
+}
+
+/* "zit → z-image-turbo · 137 files", or "· 120 of 137 files" when Apply moves fewer. */
+export function folderMoveText(move) {
+  const files = move.moving === move.files ? plural(move.files, "file") : `${count(move.moving)} of ${plural(move.files, "file")}`;
+  return `${move.from} → ${move.to} · ${files}`;
 }
 
 /* A file that only moves with its folder keeps its name; editing or re-asking
@@ -1267,15 +1276,15 @@ export function renderRenameView(container, deps) {
     </div>`;
   }
 
-  /* One line per planned folder move, above the cards. */
+  /* One line per planned folder move, above the cards, counting what Apply moves. */
   function foldersHtml(rows) {
     if (store.applied) return "";
-    const moves = folderMoves(rows);
+    const moves = folderMoves(rows, new Set(selectedKeys(store)));
     if (!moves.length) return "";
     const lines = moves
-      .map((move) => `<div class="cu-rn-folder-move" title="${esc(`${move.from} \u2192 ${move.to}`)}">${esc(move.from)} \u2192 ${esc(move.to)} \u00b7 ${esc(plural(move.files, "file"))}</div>`)
+      .map((move) => `<div class="cu-rn-folder-move" title="${esc(`${move.from} \u2192 ${move.to}`)}">${esc(folderMoveText(move))}</div>`)
       .join("");
-    return `<div class="cu-rn-folders">${lines}</div>`;
+    return `<div class="cu-rn-folders" data-rn-folders>${lines}</div>`;
   }
 
   function confirmHtml() {
@@ -1499,8 +1508,8 @@ export function renderRenameView(container, deps) {
     return `<div class="cu-issue-msg" data-level="${info.level}">${esc(info.text)}${action}</div>`;
   }
 
-  /* A checkbox changed: update the Apply count and the Select all/none toggles in
-     place, so the cards (and their images) are not built again. */
+  /* A checkbox changed: update the Apply count, the folder lines and the Select
+     all/none toggles in place, so the cards (and their images) are not built again. */
   function updateSelectionUi() {
     const head = container.querySelector("[data-rn-head]");
     if (store.confirming || !head || !shownSections) {
@@ -1508,6 +1517,9 @@ export function renderRenameView(container, deps) {
       return;
     }
     head.outerHTML = headHtml();
+    // The folder lines count the ticked files too.
+    const folders = container.querySelector("[data-rn-folders]");
+    if (folders) folders.outerHTML = foldersHtml(store.rows.filter((row) => shown(store, row)));
     for (const el of container.querySelectorAll("[data-rn-toggle]")) {
       el.innerHTML = toggleHtml(el.dataset.rnToggle, shownSections[el.dataset.rnToggle] || []);
     }

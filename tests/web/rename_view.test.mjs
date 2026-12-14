@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { canEditName, flagInfo, folderMoves, reasonText } from "../../web/rename_view.js";
+import { canEditName, flagInfo, folderMoveText, folderMoves, reasonText } from "../../web/rename_view.js";
 
 const row = (key, folder, oldStem, newStem) => ({
   key,
@@ -58,9 +58,28 @@ test("folderMoves groups rows by folder pair and counts them, most files first",
     mover("d", "L\\zit", "L\\z-image-turbo"),
   ]);
   assert.deepEqual(moves, [
-    { from: "L\\zit", to: "L\\z-image-turbo", files: 3 },
-    { from: "L\\pony", to: "L\\pony-v6", files: 1 },
+    { from: "L\\zit", to: "L\\z-image-turbo", files: 3, moving: 3 },
+    { from: "L\\pony", to: "L\\pony-v6", files: 1, moving: 1 },
   ]);
+});
+
+test("folderMoves counts the files Apply moves: the ticked ones", () => {
+  const rows = [
+    mover("a", "L\\zit", "L\\z-image-turbo"),
+    mover("b", "L\\zit", "L\\z-image-turbo"),
+    mover("c", "L\\zit", "L\\z-image-turbo", { flags: ["exists"] }),
+    mover("d", "L\\pony", "L\\pony-v6"),
+  ];
+  // Apply's selection: "b" unticked, "c" blocked (selectedKeys leaves both out).
+  const moves = folderMoves(rows, new Set(["a", "d"]));
+  assert.deepEqual(moves, [
+    { from: "L\\zit", to: "L\\z-image-turbo", files: 3, moving: 1 },
+    { from: "L\\pony", to: "L\\pony-v6", files: 1, moving: 1 },
+  ]);
+  assert.equal(folderMoveText(moves[0]), "L\\zit \u2192 L\\z-image-turbo \u00b7 1 of 3 files");
+  assert.equal(folderMoveText(moves[1]), "L\\pony \u2192 L\\pony-v6 \u00b7 1 file");
+  assert.equal(folderMoveText({ from: "x", to: "y", files: 137, moving: 120 }), "x \u2192 y \u00b7 120 of 137 files");
+  assert.equal(folderMoveText({ from: "x", to: "y", files: 2, moving: 0 }), "x \u2192 y \u00b7 0 of 2 files");
 });
 
 test("folderMoves breaks a tie by keeping the first-seen pair first", () => {

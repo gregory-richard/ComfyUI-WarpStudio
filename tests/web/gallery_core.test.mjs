@@ -83,9 +83,10 @@ test("galleryFacets lists types and sorted bases", () => {
   assert.deepEqual(galleryFacets(all), {
     modelTypes: ["lora"],
     baseModels: ["misc", "Pony", "sdxl"],
+    baseSpellings: { Pony: ["Pony"], sdxl: ["sdxl"], misc: [""] },
     categories: [""],
   });
-  assert.deepEqual(galleryFacets([]), { modelTypes: [], baseModels: [], categories: [] });
+  assert.deepEqual(galleryFacets([]), { modelTypes: [], baseModels: [], baseSpellings: {}, categories: [] });
 });
 
 const stacksOf = (entries) => entries.map((e) => ({ key: "file:" + e.id, members: [e] }));
@@ -527,4 +528,50 @@ test("filterEntries: a type's label groups its spellings, and the check's spelli
   assert.equal(galleryFacets([zit]).baseModels[0], "Z-Image Turbo");
   assert.deepEqual(filterEntries([zit], { bases: ["Z-Image Turbo"] }), [zit]);
   assert.deepEqual(filterEntries([zit], { bases: ["ZImageTurbo"] }), [zit]);
+});
+
+// The check and the dry run list Civitai's spelling; the gallery groups by the type's label.
+const fluxD = { id: "f.safetensors", folder: "", name: "f", base_model: "Flux.1 D", base_label: "Flux.1" };
+const sdxl10 = { id: "s.safetensors", folder: "", name: "s", base_model: "SDXL 1.0", base_label: "SDXL" };
+const sdxlFast = { id: "l.safetensors", folder: "", name: "l", base_model: "SDXL Lightning", base_label: "SDXL" };
+const wanT2v = { id: "w.safetensors", folder: "", name: "w", base_model: "Wan Video 14B t2v", base_label: "Wan 2.1 T2V 14B" };
+const zTurbo = { id: "zt.safetensors", folder: "", name: "zt", base_model: "ZImageTurbo", base_label: "Z-Image Turbo" };
+const zBase = { id: "zb.safetensors", folder: "", name: "zb", base_model: "ZImageBase", base_label: "Z-Image Base" };
+const typed = [fluxD, sdxl10, sdxlFast, wanT2v, zTurbo, zBase];
+
+test("filterEntries: Civitai's spelling finds the LoRAs its type's label groups", () => {
+  assert.deepEqual(filterEntries(typed, { bases: ["Flux.1 D"] }), [fluxD]);
+  assert.deepEqual(filterEntries(typed, { bases: ["SDXL 1.0"] }), [sdxl10]);
+  assert.deepEqual(filterEntries(typed, { bases: ["Wan Video 14B t2v"] }), [wanT2v]);
+  // The label still finds them all.
+  assert.deepEqual(filterEntries(typed, { bases: ["SDXL"] }), [sdxl10, sdxlFast]);
+  // Turbo and Base are two types: one spelling does not bring in the other.
+  assert.deepEqual(filterEntries(typed, { bases: ["ZImageTurbo"] }), [zTurbo]);
+});
+
+test("filterEntries: a selection saved before the gallery grouped by type still finds its LoRAs", () => {
+  // The gallery used to list "ZImage" for both, and Civitai's own spellings for the rest.
+  assert.deepEqual(filterEntries(typed, { bases: ["ZImage"] }), [zTurbo, zBase]);
+  assert.deepEqual(filterEntries(typed, { bases: ["Flux.1 D", "SDXL 1.0"] }), [fluxD, sdxl10]);
+});
+
+test("galleryFacets tells each label's Civitai spellings", () => {
+  const facets = galleryFacets([...typed, { id: "x.safetensors", folder: "misc", name: "x", base_model: null }]);
+  assert.deepEqual(facets.baseSpellings, {
+    "Flux.1": ["Flux.1 D"],
+    SDXL: ["SDXL 1.0", "SDXL Lightning"],
+    "Wan 2.1 T2V 14B": ["Wan Video 14B t2v"],
+    "Z-Image Turbo": ["ZImageTurbo"],
+    "Z-Image Base": ["ZImageBase"],
+    misc: [""],
+  });
+});
+
+test("galleryOnlyBases drops a label whose every spelling another view lists", () => {
+  const { baseModels, baseSpellings } = galleryFacets(typed);
+  const listed = ["Flux.1 D", "SDXL 1.0", "Wan Video 14B t2v", "ZImageTurbo"];
+  // SDXL stays: no other view lists SDXL Lightning, so ticking one of theirs would miss it.
+  assert.deepEqual(galleryOnlyBases(baseModels, listed, baseSpellings), ["SDXL", "Z-Image Base"]);
+  // A label without a base model of its own (a folder name) never goes this way.
+  assert.deepEqual(galleryOnlyBases(["misc"], ["misc x"], { misc: [""] }), ["misc"]);
 });
