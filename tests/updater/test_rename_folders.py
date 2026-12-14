@@ -780,7 +780,9 @@ class MixedFolderTests(unittest.TestCase):
     names. Where its files go must not depend on whether an earlier dry run renamed them."""
 
     OLD = {"flux2k9b": {"flux.2-klein-9b", "flux.2-klein-9b-base"}}
-    TAGS = {"flux.2-klein-9b": 6, "flux.2-klein-9b-base": 3, "flux.2-klein-4b": 1, "z-image-base": 1}
+    # Klein 9B is a clear majority, as in the real Lora\flux2 (29 of about 44): a file of yours you give a
+    # current tag counts for that tag's home, and must not tip the folder out of being Klein 9B's.
+    TAGS = {"flux.2-klein-9b": 10, "flux.2-klein-9b-base": 3, "flux.2-klein-4b": 1, "z-image-base": 1}
 
     def named(self, renamed: bool) -> list:
         """The named rows; ``renamed``: an earlier apply already gave them their new tag (but moved nothing)."""
@@ -823,8 +825,11 @@ class MixedFolderTests(unittest.TestCase):
         own = self.stale()
         rows = self.named(renamed=False) + own + self.others()
         plan_moves(rows, old_codes=self.OLD)
-        plan_moves(rows)  # without the old codes: nothing is known about "flux2k9b"
+        restore_moved_rows(rows)  # as every later plan (or an edit) starts
         self.assertEqual(kept_row("me - klein 0 (flux2k9b)", "flux2"), own[0])
+        plan_moves(rows, old_codes=self.OLD)
+        plan_moves(rows)  # without the old codes: nothing is known about "flux2k9b", so nothing holds it
+        self.assertEqual([], own[0]["flags"])
 
     def test_a_file_in_a_tag_folder_that_holds_both_its_types_keeps_its_tag(self) -> None:
         # Lora\flux.2-klein-9b holds a 9B-base file too (it splits out): "flux2k9b" is not certain there.
@@ -869,6 +874,8 @@ class MixedFolderTests(unittest.TestCase):
                 self.assertEqual((folder("flux.2-klein-9b-base"), "me - klein 0 (flux.2-klein-9b-base)", []),
                                  (own[0]["newFolder"], own[0]["newStem"], own[0]["flags"]))
                 self.assertEqual(["base-unsure:flux2k9b"], own[1]["flags"])
+                if named[0]["status"] == "change":  # before: Lora\flux2 is still Klein 9B's home, and splits
+                    self.assertEqual([folder(r["parts"]["base"]) for r in named], [r["newFolder"] for r in named])
 
     def test_files_you_gave_a_current_tag_go_to_their_tags_folder(self) -> None:
         # Between the runs the user retagged the files that keep their own names.
