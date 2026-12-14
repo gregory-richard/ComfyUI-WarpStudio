@@ -1082,6 +1082,10 @@ are named after their tag. In such a library:
 - A folder that is the home of one base follows that base's tag, whatever you
   named it: `Lora\Characters` becomes `Lora\illustrious` when it is the
   Illustrious home.
+- A folder already named after a type's tag never moves as a whole. When
+  another type is most of it (NoobAI LoRAs still ending in `(pony)` in
+  `Lora\pony`), those files split out to their own tag's folder
+  (`Lora\noobai`); the Pony LoRAs and your own trainings stay in `Lora\pony`.
 - A folder named after an old tag (`Lora\zit`, or a base's code from before the
   table) sends its files to the new tag's folder even when only a few are left,
   so a re-sort left half done (rows left unticked, a locked file, an apply that

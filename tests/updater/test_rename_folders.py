@@ -437,9 +437,8 @@ class PartlySortedTests(unittest.TestCase):
         self.assertFalse(any(r.get("newFolder") for r in left + [own]))
 
 
-class CurrentTagTests(unittest.TestCase):
-    """A folder named after a tag some base still carries keeps its files: finishing a re-sort
-    (PartlySortedTests) only empties folders named after a tag that is gone."""
+class _TypedRows:
+    """Rows that say their Civitai base model, beside a sdxl and an illustrious folder."""
 
     @staticmethod
     def based(rows: list, base_model: str) -> list:
@@ -453,6 +452,11 @@ class CurrentTagTests(unittest.TestCase):
 
     def noobai(self) -> list:
         return self.based([row(f"noob {n}", "noobai", "noobai", status="unchanged") for n in range(4)], "NoobAI")
+
+
+class CurrentTagTests(_TypedRows, unittest.TestCase):
+    """A folder named after a tag some base still carries keeps its files: finishing a re-sort
+    (PartlySortedTests) only empties folders named after a tag that is gone."""
 
     def assert_nothing_moves(self, rows: list, learned=None) -> None:
         self.assertEqual({}, folder_moves(rows, roots=[ROOT], learned=learned))
@@ -505,6 +509,65 @@ class CurrentTagTests(unittest.TestCase):
         self.assertEqual({folder("krea2"): folder("krea-2")}, folder_moves(rows, roots=[ROOT], learned=learned))
         plan_moves(rows, roots=[ROOT], learned=learned)
         self.assertEqual({folder("krea-2")}, {r.get("newFolder") for r in own})
+
+
+class TypeNamedHomeTests(_TypedRows, unittest.TestCase):
+    """A home already named after a type's tag never moves as a whole: the files of other types split
+    out of it to their own tag's folder; its own type's files and the unnamed ones stay."""
+
+    LEARNED = {"Pony": "pony", "NoobAI": "pony"}
+
+    def pony_folder(self, pony: int = 2) -> tuple:
+        """``pony``: mostly NoobAI LoRAs still ending "(pony)", a few Civitai Pony LoRAs, own trainings."""
+        noob = self.based([row(f"noob {n}", "pony", "noobai", old_base="pony") for n in range(8)], "NoobAI")
+        civitai = self.based([row(f"pony {n}", "pony", "pony", status="unchanged") for n in range(pony)], "Pony")
+        unnamed = [kept_row(f"me - pony training {n} (pony)", "pony") for n in range(3)]
+        unnamed += [kept_row("broken (pony)", "pony", status="error", reason="read-failed")]
+        unnamed += [kept_row("me - no info (pony)", "pony", reason=UNTRACKED)]
+        return noob, civitai, unnamed
+
+    def test_a_home_named_after_another_types_tag_stays_and_the_other_type_splits_out(self) -> None:
+        noob, civitai, unnamed = self.pony_folder()
+        rows = self.others() + noob + civitai + unnamed
+        self.assertEqual(folder("pony"), home_folders(rows)[(_norm(ROOT), "noobai")])
+        for learned in (self.LEARNED, None):
+            with self.subTest(learned=learned):
+                self.assertEqual({}, folder_moves(rows, roots=[ROOT], learned=learned))
+                plan_moves(rows, roots=[ROOT], learned=learned)
+                self.assertEqual({folder("noobai")}, {r.get("newFolder") for r in noob})
+                self.assertFalse(any(r.get("newFolder") for r in civitai + unnamed))
+                self.assertEqual({"kept", "error"}, {r["status"] for r in unnamed})
+
+    def test_its_own_types_files_stay_though_their_home_is_elsewhere(self) -> None:
+        # Pony's home is the user's "Characters" (a live home that cannot become "pony": that folder is taken).
+        noob, civitai, unnamed = self.pony_folder()
+        characters = self.based([row(f"char {n}", "Characters", "pony", status="unchanged") for n in range(8)], "Pony")
+        rows = self.others() + noob + civitai + unnamed + characters
+        plan_moves(rows, roots=[ROOT], learned=self.LEARNED)
+        self.assertFalse(any(r.get("newFolder") for r in civitai + unnamed + characters))
+        self.assertEqual({folder("noobai")}, {r.get("newFolder") for r in noob})
+
+    def test_a_stray_of_the_other_type_goes_to_its_own_tag_folder_not_into_that_home(self) -> None:
+        noob, civitai, unnamed = self.pony_folder()
+        stray = self.based([row("noob stray", "sdxl", "noobai", old_base="pony")], "NoobAI")
+        plan_moves(self.others() + noob + civitai + unnamed + stray, roots=[ROOT], learned=self.LEARNED)
+        self.assertEqual(folder("noobai"), stray[0]["newFolder"])
+
+    def test_a_home_named_after_an_old_tag_still_moves(self) -> None:
+        rows = zit_library(kept_row("me - my training (zit)", "zit"))
+        self.assertEqual({folder("zit"): folder("z-image-turbo")}, folder_moves(rows, roots=[ROOT]))
+        plan_moves(rows, roots=[ROOT])
+        self.assertEqual({folder("z-image-turbo")}, {r.get("newFolder") for r in rows if r["folder"] == folder("zit")})
+
+    def test_a_home_the_user_named_still_follows_its_tag(self) -> None:
+        characters = self.based([row(f"char {n}", "Characters", "illustrious", old_base="ill") for n in range(4)], "Illustrious")
+        own = kept_row("me - char (ill)", "Characters")
+        rows = self.based([row(f"sdxl {n}", "sdxl", "sdxl", status="unchanged") for n in range(4)], "SDXL 1.0")
+        rows += self.based([row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(3)], "Anima")
+        rows += characters + [own]
+        self.assertEqual({folder("Characters"): folder("illustrious")}, folder_moves(rows, roots=[ROOT]))
+        plan_moves(rows, roots=[ROOT])
+        self.assertEqual({folder("illustrious")}, {r.get("newFolder") for r in characters + [own]})
 
 
 class FolderFlagTests(unittest.TestCase):

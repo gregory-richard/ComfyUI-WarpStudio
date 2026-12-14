@@ -25,7 +25,9 @@ the files the renamer does not name follow. The rule goes by the folder's name,
 so a folder the user named (``GR``) holding files of an old tag stays. A folder
 named after a tag some base still carries (``pony``, though NoobAI's old code
 was "pony" too) is no old tag's folder, and files in the folder of their own
-tag stay there.
+tag stay there. A home already named after a type's tag never moves as a
+whole: when another type is most of it (NoobAI LoRAs in ``pony``), their files
+split out to their own tag's folder and the rest stays.
 """
 
 from __future__ import annotations
@@ -257,6 +259,20 @@ def _renamed_tags(rows: List[dict], learned: Dict[str, str]) -> Dict[str, Dict[s
     return renamed
 
 
+def _named_for_a_type(folder: str) -> bool:
+    """Whether a folder's name is already the tag of a type in the table (``pony``, ``SDXL``), case ignored."""
+    return type_by_tag(_name(folder)) is not None
+
+
+def _home_of(layout: _Layout, parent: str, code: str) -> str:
+    """The home of tag ``code`` under ``parent`` its files may go to, or "": never a folder named after
+    another type's tag (NoobAI LoRAs that are most of ``pony`` do not make it theirs to fill)."""
+    home = layout.homes.get((parent, code)) or ""
+    if home and _name(home) != code.lower() and _named_for_a_type(home):
+        return ""
+    return home
+
+
 def _tag_target(folder: str, code: str, layout: _Layout) -> str:
     """Where the files of tag ``code`` in ``folder`` go: the tag's home (or the folder that home moves to),
     else the folder named after the tag beside ``folder``. "" when that is ``folder`` itself or may not be
@@ -264,7 +280,7 @@ def _tag_target(folder: str, code: str, layout: _Layout) -> str:
     if not code or _name(folder) == code.lower():
         return ""
     parent = _norm(os.path.dirname(folder))
-    home = layout.homes.get((parent, code))
+    home = _home_of(layout, parent, code)
     if home:
         target = layout.moving.get(_norm(home), home)
         if _norm(target) == _norm(folder) or not _may_leave(folder, target, layout.roots):
@@ -315,6 +331,8 @@ def _folder_moves(
         code = found[0]
         if (key, code) not in live or _name(paths[key]) == code.lower() or not bare_name(code):
             continue
+        if _named_for_a_type(paths[key]):
+            continue  # already named after a type's tag: the other type's files split out of it instead
         home = os.path.normpath(paths[key])
         target = os.path.join(os.path.dirname(home), code)
         if _free_target(home, target, home_keys, roots):
@@ -326,9 +344,11 @@ def tag_folder_moves(rows: List[dict], *, roots: Iterable = ()) -> Dict[str, str
     """{normalised home folder: the folder it moves to} for the homes in a tag library not named after their tag.
 
     The new folder is the one named after the tag beside the home. Nothing
-    moves for a tag that is no plain folder name (``bare_name``), for a tag no
-    named row in the home carries (only the renamer's unnamed files still end in
-    it), or onto another home. With the model ``roots`` given, a home that is a
+    moves for a home already named after a type's tag (``pony`` that is mostly
+    NoobAI files: those split out of it), for a tag that is no plain folder
+    name (``bare_name``), for a tag no named row in the home carries (only the
+    renamer's unnamed files still end in it), or onto another home. With the
+    model ``roots`` given, a home that is a
     root itself, or whose new folder would be outside every root, moves nothing.
     """
     return _layout(rows, roots).moving
@@ -370,16 +390,17 @@ def _row_target(row: dict, folder: str, layout: _Layout) -> str:
 
 def _named_target(row: dict, folder: str, layout: _Layout) -> str:
     """Where a named row in a home goes: its tag's home, or the folder that home moves to; else, in a
-    tag library, the folder named after its tag beside its own (a split). "" when it has none."""
+    tag library, the folder named after its tag beside its own (a split). "" when it has none, and for
+    a row in the folder named after its own tag, which stays there."""
     code = _code(row)
-    if not code:
+    if not code or _name(folder) == code.lower():
         return ""
     parent = _norm(os.path.dirname(folder))
-    home = layout.homes.get((parent, code))
+    home = _home_of(layout, parent, code)
     if home:
         return layout.moving.get(_norm(home), home)
     live = _norm(folder) in layout.live_keys
-    if parent in layout.libraries and live and bare_name(code) and _name(folder) != code.lower():
+    if parent in layout.libraries and live and bare_name(code):
         target = os.path.join(os.path.dirname(os.path.normpath(folder)), code)
         return target if _free_target(folder, target, layout.home_keys, layout.roots) else ""
     return ""
