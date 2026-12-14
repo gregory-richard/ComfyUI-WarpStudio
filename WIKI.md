@@ -1145,10 +1145,16 @@ such a library:
   Z-Image Base files go to theirs, yours too when their names end in their tag.
 - A file that keeps its own name and has Civitai info (not on Civitai, its
   release gone, not the release's main file, or its Civitai type does not fit
-  the folder) and whose name ends in a current tag goes to that tag's folder
-  from any folder of the library, also from a folder of yours that does not
-  move: its name says where it belongs. In the folder of that tag, or in the
-  tag's home, it stays. A name you chose to keep goes only with its folder.
+  the folder) and whose name ends in a current tag is filed like a named file
+  of that tag in the same folder: it leaves a home for its tag's folder, and
+  stays in a folder of yours that holds named files (`Lora\Favorites`). From a
+  folder that holds no named file and is no home, which is what an Apply
+  leaves of an old folder, it goes to its tag's home, or to a folder named
+  after its tag that holds files already; never to a new folder made for it.
+  So a folder of yours with no named file, and too few of your files of a tag
+  to be its home (fewer than three, or fewer than the home elsewhere holds),
+  has those files sorted out to their tag's folder. A name you chose to keep
+  goes only with its folder.
 - A file that keeps its own name (as above, or no Civitai info) and ends in an
   old code takes the current tag when it moves, or sits in the folder of a
   current tag, and that tag is certain: the old code became exactly one tag
@@ -1163,8 +1169,9 @@ such a library:
   Apply moved. Every dry run lists it under **Needs a look**, unticked, and
   leaves it where it is under its name; its old folder stays while it is there.
   Rename the file so its name ends in the right tag (`(flux.2-klein-9b-base)`)
-  and run the dry run again: it then goes to that tag's folder as above, also
-  after the rest of its old folder was applied and moved. A file without
+  and run the dry run again: it then goes to that tag's folder as above (its
+  home, or a folder of that tag that holds files), also after the rest of its
+  old folder was applied and moved. A file without
   Civitai info is listed then only when its folder moves: one left in a folder
   that stays, move yourself. All this holds in any library, kept one folder
   per tag or not, except the move to the tag's folder.

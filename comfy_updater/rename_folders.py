@@ -38,9 +38,12 @@ tags the code became. Everything else in its name stays. An old code two types
 shared (``flux2k9b`` was Klein 9B's and 9B-base's) that its own info does not
 settle is never guessed, from its folder or its neighbours: the file stays where
 it is under its own name, with a "base-unsure" flag for the user to look at,
-on every plan, until its name ends in a current tag. In a tag library such a
-file, like any file that keeps its own name and ends in a current tag, goes to
-that tag's folder from wherever it is. A named file whose info has no base
+on every plan, until its name ends in a current tag. In a tag library a file
+that keeps its own name and ends in a current tag is filed like a named file
+of that tag in its folder (out of a home; a folder of yours holding named files
+keeps it), and leaves a folder with no named file that is no home (what an
+Apply leaves of an old folder) for its tag's home or a folder of that tag the
+rows know of, never a new one. A named file whose info has no base
 (found elsewhere) and that goes along with its folder into a folder named after
 a current tag takes that tag.
 
@@ -199,6 +202,7 @@ class _Layout(NamedTuple):
     paths: Dict[str, str]  # {normalised folder: the folder as the rows spell it}, of the files the dry run covers
     old_codes: Dict[str, Dict[str, str]]  # {old code: {tag it became, lowercased: the tag}} (BaseCodeStore.old_codes)
     current: Set[str]  # the tags bases carry now besides the table's, lowercased: the named rows' and old_codes'
+    named: Set[str]  # the folders holding a named row, normalised
 
 
 def _live(homes: dict, rows: List[dict]) -> Set[Tuple[str, str]]:
@@ -250,9 +254,10 @@ def _layout(
         folder = str(row.get("folder") or "")
         if folder:
             paths.setdefault(_norm(folder), folder)
+    named = {_norm(str(row.get("folder") or "")) for row in tracked if row.get("status") in NAMED and row.get("folder")}
     layout = _Layout(
         homes, libraries, home_keys, {key for key, _tag in live}, moving, tops, dict(learned or {}), {}, paths,
-        olds, current - set(olds),
+        olds, current - set(olds), named,
     )
     return layout._replace(following=_following(tracked, layout))
 
@@ -474,11 +479,12 @@ def _row_target(row: dict, folder: str, layout: _Layout) -> str:
     return target
 
 
-def _named_target(row: dict, folder: str, layout: _Layout) -> str:
+def _named_target(row: dict, folder: str, layout: _Layout, code: str = "") -> str:
     """Where a named row in a home goes: its tag's home, or the folder that home moves to; else, in a
     tag library, the folder named after its tag beside its own (a split). "" when it has none, and for
-    a row in the folder named after its own tag, which stays there."""
-    code = _code(row)
+    a row in the folder named after its own tag, which stays there. ``code``: the tag to file it under,
+    when not the one it ends up with."""
+    code = code or _code(row)
     if not code or _name(folder) == code.lower():
         return ""
     parent = _norm(os.path.dirname(folder))
@@ -615,15 +621,27 @@ def _new_tag(row: dict, folder: str, target: str, layout: _Layout) -> str:
 
 def _stray_target(row: dict, folder: str, layout: _Layout) -> str:
     """Where a file that keeps its own name (``OWN_NAME_REASONS``) and ends in a current tag goes from a
-    folder that does not move, in a library kept one folder per tag: that tag's folder (``_tag_target``),
-    like the files of that tag. "" for one already there, or anywhere else. A file left behind by a
-    re-sort (it was held, ``_hold_unsure``) and given its tag since goes where it belongs this way."""
+    folder that does not move, in a library kept one folder per tag: where a named file of that tag in
+    the same folder goes, out of a home (``_named_target``). A folder of yours holding named files keeps
+    yours too. From a folder that holds no named file and is no home (what an Apply leaves of an old
+    folder: a file held there, given its tag since), it goes to its tag's home or a folder named after
+    the tag that the rows know of, never to a new one. "" where it stays."""
     if row.get("status") != "kept" or row.get("reason") not in OWN_NAME_REASONS:
         return ""
     tag = _name_tag(row, layout)
-    if not tag or _norm(os.path.dirname(folder)) not in layout.libraries:
+    parent = _norm(os.path.dirname(folder))
+    if not tag or parent not in layout.libraries:
         return ""
-    return _tag_target(folder, tag, layout)
+    here = _norm(folder)
+    if here in layout.home_keys:
+        target = _named_target(row, folder, layout, tag)
+    elif here in layout.named:
+        return ""
+    else:
+        target = _tag_target(folder, tag, layout)
+        if target and not _home_of(layout, parent, tag) and _norm(target) not in layout.paths:
+            return ""  # a new folder, for this file alone
+    return "" if not target or _norm(target) == here else target
 
 
 def _hold_unsure(row: dict, code: str) -> None:

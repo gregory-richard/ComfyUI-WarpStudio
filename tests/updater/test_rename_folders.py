@@ -644,20 +644,48 @@ class OwnNameTagTests(unittest.TestCase):
         self.assertEqual(([], "me - klein mine (flux2k9b)"), (elsewhere["flags"], elsewhere["newStem"]))
         self.assertEqual(["base-unsure:flux2k9b"], odd["flags"])
 
-    def test_a_file_of_yours_ending_in_a_current_tag_goes_to_its_folder(self) -> None:
-        # In a library kept one folder per tag, wherever it is: in Lora\\Mine, in another tag's folder.
+    def test_a_file_of_yours_ending_in_a_current_tag_stays_where_named_files_of_its_tag_stay(self) -> None:
+        # Lora\\Favorites is a folder of yours holding named LoRAs of several tags, and no home: they stay,
+        # and so do your files of those tags beside them. No folder is made for them.
+        fav = [row("fav anima", "Favorites", "anima", status="unchanged"), row("fav sdxl", "Favorites", "sdxl", status="unchanged")]
+        fav.append(row("fav pony", "Favorites", "pony", status="unchanged"))
+        gone = kept_row("maker - gone one (anima)", "Favorites")
+        lost = kept_row("maker - gone two (sdxl)", "Favorites", reason="release-gone")
+        plan_moves(zit_library(*fav, gone, lost), old_codes=self.OLD)
+        for stays in fav + [gone, lost]:
+            with self.subTest(stays["oldStem"]):
+                self.assertNotIn("newFolder", stays)
+        self.assertEqual(("kept", []), (gone["status"], gone["changed"]))
+
+    def test_a_file_of_yours_leaves_a_folder_without_named_files_only_for_a_folder_of_its_tag(self) -> None:
+        # Lora\\Mine holds no named file and is no home: what an Apply leaves of an old folder looks the same.
+        # A file of yours ending in a current tag goes to that tag's home, or a folder of it the rows know;
+        # for one whose tag has neither ("chroma" here) no folder is made: it stays.
         mine = kept_row("me - style (anima)", "Mine")
         astray = kept_row("me - other style (anima)", "z-image-turbo", reason="release-gone")
+        lone = kept_row("me - lone (chroma)", "Mine")
         home = kept_row("me - third style (anima)", "anima")
         yours = kept_row("me - kept (anima)", "Mine", reason="kept-by-you")  # a name you chose to keep
         stale = kept_row("me - stale (zit)", "Mine")  # an old code: like "(zit)" in Lora\\GR
-        plan_moves(zit_library(mine, astray, home, yours, stale), old_codes=self.OLD)
+        plan_moves(zit_library(mine, astray, lone, home, yours, stale), old_codes=self.OLD)
         self.assertEqual((folder("anima"), "me - style (anima)", ["folder"], True),
                          (mine["newFolder"], mine["newStem"], mine["changed"], mine["selected"]))
         self.assertEqual(folder("anima"), astray["newFolder"])
-        for stays in (home, yours, stale):
-            self.assertNotIn("newFolder", stays)
-            self.assertEqual("kept", stays["status"])
+        for stays in (lone, home, yours, stale):
+            with self.subTest(stays["oldStem"]):
+                self.assertNotIn("newFolder", stays)
+                self.assertEqual("kept", stays["status"])
+
+    def test_a_lone_file_left_in_an_old_folder_goes_to_its_tags_folder(self) -> None:
+        # Unet\\flux2k after an Apply: only realdream is left, given its tag since. The 9B-base folder holds
+        # one named file (no home), but the rows know it: realdream goes there.
+        realdream = kept_row("realdream - v2 (flux.2-klein-9b-base)", "flux2k", reason="release-gone")
+        rows = [row(f"klein {n}", "flux.2-klein-9b", "flux.2-klein-9b", status="unchanged") for n in range(4)]
+        rows.append(row("klein base", "flux.2-klein-9b-base", "flux.2-klein-9b-base", status="unchanged"))
+        rows += [row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(3)]
+        plan_moves(rows + [realdream], old_codes=self.OLD)
+        self.assertEqual((folder("flux.2-klein-9b-base"), "realdream - v2 (flux.2-klein-9b-base)"),
+                         (realdream["newFolder"], realdream["newStem"]))
 
     def test_everything_else_in_the_name_stays(self) -> None:
         own = kept_row("Me -  My Training_V2  (zit)", "zit")
