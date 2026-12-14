@@ -35,6 +35,7 @@ import { noteUsed, promptNodesOf } from "./prompt_target.js";
 import { createScrollMemory, findScroller } from "./scroll_memory.js";
 // The server refuses requests without this header (see request_guard.js).
 import { guardHeaders } from "./request_guard.js";
+import { SOURCE_COPY, chosenSourceUrl, sourceDialogHtml, sourceRowsHtml } from "./source_dialog.js";
 
 const TAB_ID = "warp-studio-updater";
 const EXTENSION_NAME = "warpstudio.updater";
@@ -512,6 +513,7 @@ async function renderTab(el) {
     onDownload: (name) => startDownload({ source: "gallery", name }, galleryKey(name)),
     onStop: (requestId) => stopDownload(requestId),
     onDelete: (name, kind) => deleteModel(name, kind),
+    onSource: (name, kind) => openSourceDialog({ name, kind }, name),
   });
   bindEvents(root);
   setupToolbars();
@@ -850,6 +852,13 @@ function bindEvents(root) {
       await revealCardFile(reveal.dataset.path || "");
       return;
     }
+    const source = target.closest("[data-u-source]");
+    if (source) {
+      closeCardMenu();
+      const path = source.dataset.path || "";
+      if (path && state.checkJobId) await openSourceDialog({ jobId: state.checkJobId, path }, path);
+      return;
+    }
     if (target.closest("[data-u-civitai]")) {
       // The link opens the page itself; the menu has done its job.
       const opener = cardMenu?.button;
@@ -921,6 +930,62 @@ function bindEvents(root) {
       await loadResultPage(true);
     }
   });
+}
+
+/* Choose source…: the listings that hold this very file, found by its hash on
+   Civitai and Hugging Face, or a pasted link. The server checks the choice holds
+   the file before it writes the info file; the card is then checked again. */
+/* target: { jobId, path } for a checked file, or { name, kind } for a Gallery card. */
+async function openSourceDialog(target, label) {
+  const root = state.rootEl;
+  if (!root || !label || typeof HTMLDialogElement === "undefined") return;
+  const dialog = document.createElement("dialog");
+  dialog.className = "cu-dialog cu-src-dialog";
+  dialog.setAttribute("aria-label", SOURCE_COPY.title);
+  dialog.innerHTML = sourceDialogHtml(label.split(/[\\/]/).pop() || label, escapeHtml);
+  root.appendChild(dialog);
+  const note = dialog.querySelector("[data-src-note]");
+  const list = dialog.querySelector("[data-src-list]");
+  const input = dialog.querySelector("[data-src-url]");
+  const use = dialog.querySelector("[data-src-use]");
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+  dialog.addEventListener("close", () => dialog.remove());
+  dialog.querySelector("form").addEventListener("submit", async (event) => {
+    if (event.submitter?.value !== "use") return;
+    event.preventDefault();
+    const picked = dialog.querySelector('input[name="cu-src"]:checked');
+    const url = chosenSourceUrl(input.value, picked?.value);
+    if (!url) {
+      note.textContent = SOURCE_COPY.pick;
+      return;
+    }
+    use.disabled = true;
+    note.textContent = SOURCE_COPY.linking;
+    try {
+      const answer = await postJson("/warp-studio/updater/sources/link", { ...target, url });
+      dialog.close();
+      // The preview on disk may be the new listing's now.
+      if (target.path) state.localPreviewCache.delete(target.path);
+      setStatus(SOURCE_COPY.done(answer?.item?.modelName || url));
+      await refreshAfterAction();
+    } catch (error) {
+      note.textContent = error?.message || String(error);
+      use.disabled = false;
+    }
+  });
+  dialog.showModal();
+  use.disabled = true;
+  try {
+    const found = await postJson("/warp-studio/updater/sources/find", target);
+    const matches = found?.matches || [];
+    list.innerHTML = sourceRowsHtml(matches, escapeHtml);
+    note.textContent = matches.length ? SOURCE_COPY.found : SOURCE_COPY.none;
+  } catch (error) {
+    note.textContent = error?.message || String(error);
+  }
+  use.disabled = false;
 }
 
 /* Check for Updates while the saved results are fresh asks first, in a box over
@@ -4169,6 +4234,79 @@ function injectStyles() {
       display: flex;
       justify-content: flex-end;
       gap: 8px;
+    }
+
+    /* Choose source…: the listings holding this very file. */
+    .cu-src-dialog {
+      position: fixed;
+      inset: 0;
+      margin: auto;
+      height: fit-content;
+      max-width: min(560px, calc(100vw - 32px));
+      width: 560px;
+    }
+
+    .cu-src-name {
+      opacity: 0.7;
+      word-break: break-all;
+    }
+
+    .cu-src-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 300px;
+      overflow: auto;
+      margin: 0 0 10px;
+    }
+
+    .cu-src-row {
+      display: grid;
+      grid-template-columns: auto 92px 1fr;
+      gap: 8px;
+      align-items: start;
+      padding: 6px 8px;
+      border: 1px solid var(--cu-seam-strong);
+      border-radius: 6px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .cu-src-row:has(input:checked) {
+      border-color: var(--cu-bone);
+    }
+
+    .cu-src-site {
+      opacity: 0.75;
+    }
+
+    .cu-src-who {
+      font-weight: 600;
+    }
+
+    .cu-src-now {
+      font-size: 10.5px;
+      opacity: 0.7;
+      text-transform: uppercase;
+    }
+
+    .cu-src-file {
+      display: block;
+      opacity: 0.65;
+      font-size: 11px;
+      word-break: break-all;
+    }
+
+    .cu-src-url {
+      width: 100%;
+      box-sizing: border-box;
+      margin: 0 0 12px;
+      padding: 6px 8px;
+      border: 1px solid var(--cu-seam-strong);
+      border-radius: 6px;
+      background: transparent;
+      color: inherit;
+      font-size: 12px;
     }
 
     /* The ⋯ button and its menu, which opens under it like the toolbar's. */

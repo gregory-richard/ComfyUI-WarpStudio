@@ -748,6 +748,8 @@ export function renderGalleryView(el, options) {
       await options.onDownload?.(key);
     } else if (action === "stop") {
       await options.onStop?.(button.dataset.requestId || "");
+    } else if (action === "source") {
+      await options.onSource?.(key, cards.get(key)?.model.kind);
     } else if (action === "delete") {
       const ask = asking.get(key);
       if (ask === "deleting") return;

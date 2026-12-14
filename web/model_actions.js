@@ -15,6 +15,9 @@ export const COPY = {
   earlyAccess: "Early access",
   downloadTitle: "Download this release",
   delete: "Delete",
+  source: "Choose source",
+  sourceTitle:
+    "Which Civitai or Hugging Face listing this file belongs to: found by its hash, or a link you paste",
   deleteAsk: "Delete?",
   deleteAgain: "Click again to delete",
   deleteConfirmTitle: "Click again to send it to the Recycle Bin",
@@ -154,7 +157,9 @@ export function galleryActionHtml(card, record, ui, escapeHtml) {
     if (state === "done") return "";
     return button("download", "pi-download", COPY.download, COPY.downloadTitle);
   }
-  if (!ui?.canTrash) return "";
+  // Which listing the file belongs to: the Source dialog.
+  const source = button("source", "pi-link", COPY.source, COPY.sourceTitle);
+  if (!ui?.canTrash) return source;
   const noun = NOUNS[card?.kind];
   const title = noun ? COPY.deleteTitleFor(noun) : COPY.deleteTitle;
   const del = (icon, label, tip, extra) => button("delete", icon, label, tip, extra, " cu-g-del");
@@ -162,7 +167,7 @@ export function galleryActionHtml(card, record, ui, escapeHtml) {
     return del("pi-spin pi-spinner", COPY.deleting, COPY.deleting, " data-deleting disabled");
   if (ui.confirming)
     return del("pi-trash", COPY.deleteAsk, COPY.deleteConfirmTitle, " data-confirm");
-  return del("pi-trash", COPY.delete, title, "");
+  return source + del("pi-trash", COPY.delete, title, "");
 }
 
 /* The Gallery card's state overlay: Delete's question while it is asked; Waiting, the

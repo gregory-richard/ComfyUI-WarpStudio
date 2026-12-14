@@ -274,6 +274,19 @@ class UpdaterService:
             }
         return summary, items
 
+    def check_one(self, client: CivitaiClient, model_path: Path, model_type: str) -> dict:
+        """One file's check result, as Check for Updates would give it now: for a card after a change."""
+        item = self._process_one(
+            client=client,
+            model_path=model_path,
+            model_type=model_type,
+            mode="check",
+            refetch_metadata=False,
+            force_rehash=False,
+        )
+        item["filePath"] = str(model_path)
+        return item
+
     def _process_one(
         self,
         client: CivitaiClient,
@@ -350,14 +363,18 @@ class UpdaterService:
             mode == "scan" and refetch_metadata and has_identity and (metadata_only or not force_rehash)
         )
 
-        def identify_by_hash() -> tuple[str, dict | None]:
+        linked = _linked_record(existing_info)
+
+        def hash_now() -> str:
             # A stub sidecar already holds the file's hash: reuse it so a model
             # Civitai did not know last time is retried with one API call
             # instead of re-hashing gigabytes. Force rehash bypasses this.
             if stored_hash and not force_rehash:
-                file_hash = stored_hash
-            else:
-                file_hash = sha256_file(model_path, should_stop=should_stop)
+                return stored_hash
+            return sha256_file(model_path, should_stop=should_stop)
+
+        def identify_by_hash(file_hash: str | None = None) -> tuple[str, dict | None]:
+            file_hash = file_hash or hash_now()
             # Only Civitai saying it has no such hash is "not found"; a refused
             # key, rate limit or outage raises and is reported as an error.
             return file_hash, _unless_missing(client.get_version_by_hash, file_hash)
@@ -391,7 +408,23 @@ class UpdaterService:
                         model_id = version_data.get("modelId")
         else:
             if not metadata_only:
-                local_hash, version_data = identify_by_hash()
+                # Civitai's hash lookup names one listing per file, the first
+                # upload, which can be a repost. So while the file is the one
+                # its info file records, the listing there stays (found for
+                # this file, or chosen by the user), and a source chosen off
+                # Civitai is not asked about at all. Force rehash only finds
+                # out whether the file changed.
+                kept = stored_hash and (has_identity or linked)
+                file_hash = hash_now() if kept else None
+                if kept and file_hash == stored_hash and has_identity:
+                    local_hash = file_hash
+                    version_data = _unless_missing(client.get_version, existing_info.get("id"))
+                    if not version_data:
+                        local_hash, version_data = identify_by_hash(file_hash)
+                elif kept and file_hash == stored_hash:
+                    local_hash = file_hash  # chosen elsewhere: the info file says what it is
+                else:
+                    local_hash, version_data = identify_by_hash(file_hash)
                 if version_data:
                     model_id = version_data.get("modelId")
 
@@ -450,11 +483,17 @@ class UpdaterService:
             preview_url, preview_type = _first_preview(version_data)
 
             sidecar_payload = dict(version_data)
-            if local_hash:
-                _set_sha256_hash(sidecar_payload, local_hash)
-            sidecar_payload.setdefault("extensions", {})
+            same_version = str(version_data.get("id") or "") == str((existing_info or {}).get("id") or "")
+            # A refetch of the same version keeps the hash the info file had.
+            known_hash = local_hash or (stored_hash if same_version else "")
+            if known_hash:
+                _file_first(sidecar_payload, known_hash)
+                _set_sha256_hash(sidecar_payload, known_hash)
+            sidecar_payload["extensions"] = dict(sidecar_payload.get("extensions") or {})
             sidecar_payload["extensions"]["source"] = "comfy-civitai-updater"
             sidecar_payload["extensions"]["updatedAt"] = _utc_now()
+            if linked and same_version:
+                sidecar_payload["extensions"]["linked"] = linked
             # A stub from an earlier miss is replaced once the model is found.
             if (refetch_metadata or not has_identity) and not read_only:
                 write_json(info_path, sidecar_payload)
@@ -1025,6 +1064,30 @@ class _ScanFallback:
         except Exception as exc:  # noqa: BLE001 - a fallback failure must not end the scan
             print(f"Civitai updater: could not look for a preview elsewhere for {model_path.name} ({exc})")
             return None
+
+
+def _linked_record(info: dict | None) -> dict:
+    """The info file's ``extensions.linked``: the source the user chose for this file, or {}."""
+    extensions = info.get("extensions") if isinstance(info, dict) else None
+    record = extensions.get("linked") if isinstance(extensions, dict) else None
+    return record if isinstance(record, dict) else {}
+
+
+def _file_first(version_data: dict, sha256_hash: str) -> None:
+    """Move the version's file with this hash to the front: the info file's first file is the one it describes."""
+    files = version_data.get("files")
+    if not isinstance(files, list):
+        return
+    wanted = sha256_hash.strip().lower()
+
+    def matches(entry) -> bool:
+        hashes = entry.get("hashes") if isinstance(entry, dict) else None
+        value = hashes.get("SHA256") if isinstance(hashes, dict) else ""
+        return isinstance(value, str) and value.strip().lower() == wanted
+
+    mine = [entry for entry in files if matches(entry)]
+    if mine:
+        version_data["files"] = mine + [entry for entry in files if not matches(entry)]
 
 
 def _set_sha256_hash(version_data: dict, sha256_hash: str) -> None:
