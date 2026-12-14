@@ -392,7 +392,10 @@ The naming model gets about three in four names exactly right, so read the list.
 A rename cut off by a crash can be finished or undone on the next start. Saved
 workflows that use the old names will show those models as missing; re-pick
 them. In a library kept one folder per base tag, files also move into the folder
-of their new tag (`Lora\zit` becomes `Lora\z-image-turbo`), and Undo puts them back. Every move is recorded in `ComfyUI/user/warp-studio/updater/rename_log.jsonl`.
+of their new tag (`Lora\zit` becomes `Lora\z-image-turbo`). Undo puts them back
+only after an interrupted run; a finished re-sort has no Undo. Every move is
+recorded in `ComfyUI/user/warp-studio/updater/rename_log.jsonl`, which says where
+each file went.
 What is never renamed, and the rest of the details, are in the
 [wiki](WIKI.md#warp-studio-panel).
 

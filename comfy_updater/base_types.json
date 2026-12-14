@@ -158,7 +158,7 @@
         "ComfyUI supported_models.py: Flux2",
         "Civitai crossEcosystemRules: Flux2Klein_9B_base -> Flux2Klein_9B"
       ],
-      "notes": "Distilled. Takes its base's LoRAs (Civitai); the reverse is the author's call (distilled <-> base both ways)."
+      "notes": "Distilled. Takes its base's LoRAs (Civitai), and its base takes its LoRAs: a distilled model and its own base cross over both ways, though Civitai records only base -> distilled."
     },
     {
       "tag": "flux.2-klein-9b-base",
@@ -173,7 +173,7 @@
         "Civitai basemodel.constants.ts: ecosystem Flux2Klein_9B_base",
         "ComfyUI supported_models.py: Flux2"
       ],
-      "notes": "Undistilled base of Flux.2 Klein 9B. Taking the distilled model's LoRAs is the author's call, not Civitai's."
+      "notes": "Undistilled base of Flux.2 Klein 9B. Takes the distilled model's LoRAs: a distilled model and its own base cross over both ways, though Civitai records only base -> distilled."
     },
     {
       "tag": "flux.2-klein-4b",
@@ -204,7 +204,7 @@
         "Civitai basemodel.constants.ts: ecosystem Flux2Klein_4B_base",
         "ComfyUI supported_models.py: Flux2"
       ],
-      "notes": "Undistilled base of Flux.2 Klein 4B. Taking the distilled model's LoRAs is the author's call, not Civitai's."
+      "notes": "Undistilled base of Flux.2 Klein 4B. Takes the distilled model's LoRAs: a distilled model and its own base cross over both ways, though Civitai records only base -> distilled."
     },
     {
       "tag": "flux.3",
@@ -235,7 +235,7 @@
         "ComfyUI supported_models.py: Flux3",
         "https://bfl.ai/announcements/flux-3-image-klein"
       ],
-      "notes": "FLUX 3 Image Klein, 5.6B, distilled. BFL writes \"FLUX 3\"; the label follows Civitai's \"Flux.3\". Takes its base's LoRAs (Civitai); the reverse is the author's call."
+      "notes": "FLUX 3 Image Klein, 5.6B, distilled. BFL writes \"FLUX 3\"; the label follows Civitai's \"Flux.3\". Takes its base's LoRAs (Civitai), and its base takes its LoRAs: a distilled model and its own base cross over both ways, though Civitai records only base -> distilled."
     },
     {
       "tag": "flux.3-klein-base",
@@ -250,7 +250,7 @@
         "Civitai basemodel.constants.ts: ecosystem Flux3Klein_base",
         "ComfyUI supported_models.py: Flux3"
       ],
-      "notes": "Undistilled base of Flux.3 Klein. Taking the distilled model's LoRAs is the author's call, not Civitai's."
+      "notes": "Undistilled base of Flux.3 Klein. Takes the distilled model's LoRAs: a distilled model and its own base cross over both ways, though Civitai records only base -> distilled."
     },
     {
       "tag": "moss-image",
@@ -408,7 +408,7 @@
         "comfy/text_encoders/ideogram4.py",
         "https://huggingface.co/collections/ideogram-ai/ideogram-4"
       ],
-      "notes": "Ideogram Non-Commercial Model Agreement; weights gated on Hugging Face. Split from 4.5 and 4.6 (decided with the user)."
+      "notes": "Ideogram Non-Commercial Model Agreement; weights gated on Hugging Face. Split from 4.5 and 4.6, which Civitai files in the same ecosystem: ComfyUI loads 4.0 and 4.6 as different model classes (4.6 has its own latent format and a reference-image input), and 4.5 has no downloadable weights."
     },
     {
       "tag": "ideogram-4.5",
@@ -420,7 +420,7 @@
       "loraFrom": [],
       "local": false,
       "sources": ["Civitai basemodel.constants.ts: ecosystem Ideogram"],
-      "notes": "Online only: no downloadable weights (Ideogram Developer API; not in ComfyUI d17e3b672. Split from 4.0 and 4.6 (decided with the user)). Design not published; architecture is a description, not a ComfyUI class."
+      "notes": "Online only: no downloadable weights (Ideogram Developer API; not in ComfyUI d17e3b672). Split from 4.0 and 4.6, which Civitai files in the same ecosystem: an online-only base is a type of its own. Design not published; architecture is a description, not a ComfyUI class."
     },
     {
       "tag": "ideogram-4.6",
@@ -700,7 +700,7 @@
         "ComfyUI supported_models.py: SDXL",
         "Civitai crossEcosystemRules: SDXL parent and siblings"
       ],
-      "notes": "SDXL-based (from Illustrious); eps and v-prediction releases share the base name. Split from Pony (decided with the user)."
+      "notes": "SDXL-based (from Illustrious); eps and v-prediction releases share the base name. Its own ecosystem at Civitai, so a type of its own, apart from Pony; their LoRAs cross over (Civitai)."
     },
     {
       "tag": "odor",
@@ -852,7 +852,7 @@
       "loraFrom": [],
       "local": false,
       "sources": ["Civitai basemodel.constants.ts: ecosystem Qwen2"],
-      "notes": "Online only: no downloadable weights (Qwen-Image 2.0, Alibaba Cloud Model Studio; Civitai calls it API-only and no weights are on Hugging Face. The user's library has files with this base; their design cannot be checked). Design not published; architecture is a description, not a ComfyUI class."
+      "notes": "Online only: no downloadable weights (Qwen-Image 2.0, Alibaba Cloud Model Studio; Civitai calls it API-only and no weights are on Hugging Face, so the design of a file listed under this base cannot be checked). Design not published; architecture is a description, not a ComfyUI class."
     },
     {
       "tag": "qwen-2.1",
@@ -926,7 +926,7 @@
         "Civitai basemodel.constants.ts: ecosystem SD2",
         "ComfyUI supported_models.py: SD20"
       ],
-      "notes": "SD 2.0 and 2.1, 512 (eps) and 768 (v-prediction): one design. Split from SD 2.1 unCLIP, which Civitai files in the same ecosystem, so the two take each other's LoRAs (author's call)."
+      "notes": "SD 2.0 and 2.1, 512 (eps) and 768 (v-prediction): one design. Split from SD 2.1 unCLIP, which has its own ComfyUI classes; Civitai files both in one ecosystem, so the two take each other's LoRAs."
     },
     {
       "tag": "sd-2.1-unclip",
@@ -941,7 +941,7 @@
         "Civitai basemodel.constants.ts: ecosystem SD2",
         "ComfyUI supported_models.py: SD21UnclipL, SD21UnclipH"
       ],
-      "notes": "Split from SD 2.1: its own ComfyUI classes, with an image-embedding input (the L variant takes CLIP Vision L). Takes SD 2.1 LoRAs, as Civitai's shared ecosystem implies (author's call)."
+      "notes": "Split from SD 2.1: its own ComfyUI classes, with an image-embedding input (the L variant takes CLIP Vision L). Takes SD 2.1 LoRAs, as Civitai's shared ecosystem implies."
     },
     {
       "tag": "sd-3",
@@ -1335,7 +1335,7 @@
         "Civitai basemodel.constants.ts: ecosystem ZImageBase",
         "ComfyUI supported_models.py: ZImage"
       ],
-      "notes": "Undistilled base of Z-Image Turbo. Taking Turbo LoRAs is the author's call (distilled <-> base both ways)."
+      "notes": "Undistilled base of Z-Image Turbo. Takes Turbo LoRAs: a distilled model and its own base cross over both ways, though Civitai records only base -> distilled."
     },
     {
       "tag": "ming-image-design",

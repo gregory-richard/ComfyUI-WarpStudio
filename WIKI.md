@@ -1074,12 +1074,32 @@ old file to `base_codes.before-types.json` beside it.
 (`Lora\sdxl\`, `Lora\zit\`), a rename that changes a file's tag moves it into
 the folder of its new tag, including files it does not rename. `Lora\zit`
 becomes `Lora\z-image-turbo`. A type that used to share a home with another
-(Krea 2 inside a Flux folder) gets a folder of its own. The dry run lists each
-move as a line, "from → to · N files". Folders you named yourself (your own
-trainings) and the model roots never move. **Apply** creates the new folder and
-removes the old one once nothing is left in it but empty folders. **Undo** puts
-the files back and recreates the old folder, and removes only folders the run
-made.
+(Krea 2 inside a Flux folder) gets a folder of its own. A base's **home** is the
+folder that holds at least three of its files and most of them, and mostly that
+base; a library is kept one folder per tag when at least half the homes in it
+are named after their tag. In such a library:
+
+- A folder that is the home of one base follows that base's tag, whatever you
+  named it: `Lora\Characters` becomes `Lora\illustrious` when it is the
+  Illustrious home.
+- A folder named after an old tag (`Lora\zit`, or a base's code from before the
+  table) sends its files to the new tag's folder even when only a few are left,
+  so a re-sort left half done (rows left unticked, a locked file, an apply that
+  stopped, an old folder an unarchive made again) is finished by the next dry
+  run.
+- A folder of files that keep a stale tag (your own trainings still ending in
+  `(zit)` in `Lora\GR`) never moves, and neither does a model root. Extra copies
+  stay where they are.
+- Model files without Civitai info (your own trainings, say) in a folder that
+  moves are listed as **No Civitai info** and go along, so the old folder can be
+  removed.
+
+The dry run lists each move as a line, "from → to · N files", or "N of M files"
+when Apply will move fewer (rows unticked or blocked). **Apply** creates the new
+folder and removes the old one once nothing is left in it but empty folders. A
+finished re-sort has no Undo. After an interrupted run, **Undo** puts the files
+back and recreates the old folder, and removes only folders the run made; the
+rename log (above) records every move.
 
 **Saved workflows are not rewritten.** After the re-sort, the LoRA and model
 pickers in saved workflows point at the old names and paths and need to be
@@ -1100,7 +1120,9 @@ It exits 1 when something is missing. Decide where each new base belongs
 (an existing type, or a new type with its encoder, VAE and LoRA crossovers),
 add it to `comfy_updater/base_types.json`, and run the script again. Then
 `--write-snapshot` updates `tests/updater/data/civitai_base_models.txt`, the
-list the tests hold the table to. Never change a released tag.
+list the tests hold the table to. Never change a released tag:
+`tests/updater/data/base_type_tags.txt` lists every one (`tag<TAB>label`), and a
+test fails when the table disagrees. Add a line there for a new type.
 
 ### Settings
 
@@ -2471,10 +2493,14 @@ Save flat UI shots as lossless WebP and anything with real gradients as quality
 
 ### Releasing
 
-1. Move the `[Unreleased]` block in `CHANGELOG.md` under a new version heading
+1. Run `python tools/check_base_types.py`. It exits 1 when Civitai lists a base
+   model the base type table lacks; add it first (see
+   [Keeping the table current](#keeping-the-table-current)). Never change a
+   released tag: `tests/updater/data/base_type_tags.txt` pins them all.
+2. Move the `[Unreleased]` block in `CHANGELOG.md` under a new version heading
    with today's date.
-2. Set the version in **both** `pyproject.toml` and `version.txt`.
-3. Merge to `main`.
+3. Set the version in **both** `pyproject.toml` and `version.txt`.
+4. Merge to `main`.
 
 The publish workflow fires on a push touching `pyproject.toml`, but only
 publishes when the version there actually changed against the previous commit —
