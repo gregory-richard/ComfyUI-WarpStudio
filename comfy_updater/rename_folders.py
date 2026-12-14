@@ -33,14 +33,16 @@ A file that keeps its own name (its release is gone, it is not the release's
 main file...) and ends in an old code (``(krea2)``, a code the library learned
 before the table) takes the current tag for it when it moves, or sits in a
 folder named after a current tag, and that tag is certain: the old code became
-exactly one tag, or the folder it ends up in is named after one of the tags the
-code became (``flux2k9b`` was Klein 9B's and 9B-base's) and its folder holds
-named files of no other of those tags. Everything else in its name stays. When
-its folder holds named files of another of those tags (a mixed folder that
-splits), the file is not guessed into either: it stays where it is under its
-own name, with a "base-unsure" flag for the user to look at. A named file whose
-info has no base (found elsewhere) and that goes along with its folder into a
-folder named after a current tag takes that tag.
+exactly one tag, or its own info (the base its sidecar names) names one of the
+tags the code became. Everything else in its name stays. An old code two types
+shared (``flux2k9b`` was Klein 9B's and 9B-base's) that its own info does not
+settle is never guessed, from its folder or its neighbours: the file stays where
+it is under its own name, with a "base-unsure" flag for the user to look at,
+on every plan, until its name ends in a current tag. In a tag library such a
+file, like any file that keeps its own name and ends in a current tag, goes to
+that tag's folder from wherever it is. A named file whose info has no base
+(found elsewhere) and that goes along with its folder into a folder named after
+a current tag takes that tag.
 
 Where a file goes does not depend on whether an earlier dry run renamed it. A
 file the renamer does not name that ends in an old code counts for no base when
@@ -194,10 +196,9 @@ class _Layout(NamedTuple):
     roots: Set[str]  # the model roots, by _root_keys
     learned: Dict[str, str]  # {base model: its learned code}, the code its files had before the table
     following: Dict[str, str]  # {normalised folder named after an old tag: where its files go} (see _following)
-    paths: Dict[str, str]  # {normalised folder: the folder as the rows spell it}
+    paths: Dict[str, str]  # {normalised folder: the folder as the rows spell it}, of the files the dry run covers
     old_codes: Dict[str, Dict[str, str]]  # {old code: {tag it became, lowercased: the tag}} (BaseCodeStore.old_codes)
     current: Set[str]  # the tags bases carry now besides the table's, lowercased: the named rows' and old_codes'
-    named_tags: Dict[str, Set[str]]  # {normalised folder: the tags of the named rows in it, lowercased}
 
 
 def _live(homes: dict, rows: List[dict]) -> Set[Tuple[str, str]]:
@@ -245,16 +246,13 @@ def _layout(
     tops = _root_keys(roots)
     moving = _folder_moves(homes, libraries, home_keys, live, tops)
     paths: Dict[str, str] = {}
-    named_tags: Dict[str, Set[str]] = {}
-    for row in rows:
+    for row in tracked:  # a folder of files without Civitai info alone follows no tag
         folder = str(row.get("folder") or "")
         if folder:
             paths.setdefault(_norm(folder), folder)
-            if row.get("status") in NAMED and _code(row):
-                named_tags.setdefault(_norm(folder), set()).add(_code(row).lower())
     layout = _Layout(
         homes, libraries, home_keys, {key for key, _tag in live}, moving, tops, dict(learned or {}), {}, paths,
-        olds, current - set(olds), named_tags,
+        olds, current - set(olds),
     )
     return layout._replace(following=_following(tracked, layout))
 
@@ -564,47 +562,74 @@ def _is_tag(name: str, layout: _Layout) -> bool:
     return name not in layout.old_codes and (name in layout.current or type_by_tag(name) is not None)
 
 
-def _own_tag(row: dict, layout: _Layout) -> str:
-    """The current tag an unnamed row's name stands for: the tag it ends in, or the one tag its old code
-    became. "" for an old code of two tags, or a code no base carries."""
+def _name_tag(row: dict, layout: _Layout) -> str:
+    """The current tag an unnamed row's name ends in, or "" (an old code, or a code no base carries)."""
     tag = format_part(parse_stem(str(row.get("oldStem") or "")).base)
-    tags = layout.old_codes.get(tag)
-    if tags:
-        return next(iter(tags.values())) if len(tags) == 1 else ""
     return tag if tag and _is_tag(tag, layout) else ""
 
 
-def _new_tag(row: dict, folder: str, target: str, layout: _Layout) -> Tuple[str, str]:
-    """(the current tag for the old code at the end of an unnamed row's name, ""), or ("", that old
-    code) when the row must not go on a guess, or ("", "").
-
-    Only for a file that keeps its own name (``OWN_NAME_REASONS``), and only when it
-    moves (to ``target``) or sits in a folder named after a current tag, and the tag
-    is certain: the old code became exactly one tag, or the folder it ends up in is
-    named after one of the tags it became and its own folder holds named files of no
-    other of them. A code of several tags whose folder holds named files of them, but
-    not certainly of the folder it ends up in, is a guess: the old code is returned.
-    """
+def _old_code_tag(row: dict, layout: _Layout) -> Tuple[str, str]:
+    """For a row whose name ends in an old code: (the current tag it stands for, "") when that is certain,
+    the code having become one tag, or the row's own info (``infoTag``, the tag of the base its sidecar
+    names) naming one of the tags it became; else ("", the code): two types shared it, and nothing says
+    which. ("", "") for a name ending in no old code."""
     code = parse_stem(str(row.get("oldStem") or "")).base
     tags = layout.old_codes.get(code.lower())
-    if not tags or row.get("status") != "kept" or row.get("reason") not in OWN_NAME_REASONS:
-        return "", ""
-    if not target and not _is_tag(_name(folder), layout):
+    if not tags:
         return "", ""
     if len(tags) == 1:
         return next(iter(tags.values())), ""
-    present = layout.named_tags.get(_norm(folder), set()) & set(tags)
-    ends_in = _name(target or folder)
-    if ends_in in tags and present <= {ends_in}:
-        return tags[ends_in], ""
-    if present and (target or ends_in in tags):
-        return "", code
-    return "", ""
+    info = str(row.get("infoTag") or "").lower()
+    return (tags[info], "") if info in tags else ("", code)
+
+
+def _own_tag(row: dict, layout: _Layout) -> str:
+    """The current tag an unnamed row's name stands for: the tag it ends in, or the one its old code
+    stands for certainly (``_old_code_tag``). "" for a code no base carries, or an old code of two tags
+    nothing settles."""
+    return _name_tag(row, layout) or _old_code_tag(row, layout)[0]
+
+
+def _unsure(row: dict, layout: _Layout) -> str:
+    """The old code a file that keeps its own name (``OWN_NAME_REASONS``) ends in when two types shared it
+    and its own info does not say which, or "". Such a file is held wherever it is (``_hold_unsure``):
+    where it sits, and what was applied beside it, say nothing about its type."""
+    if row.get("status") != "kept" or row.get("reason") not in OWN_NAME_REASONS:
+        return ""
+    return _old_code_tag(row, layout)[1]
+
+
+def _new_tag(row: dict, folder: str, target: str, layout: _Layout) -> str:
+    """The current tag for the old code at the end of an unnamed row's name, or "".
+
+    Only for a file that keeps its own name (``OWN_NAME_REASONS``), and only when it
+    moves (to ``target``) or sits in a folder named after a current tag, and the tag
+    is certain (``_old_code_tag``).
+    """
+    if row.get("status") != "kept" or row.get("reason") not in OWN_NAME_REASONS:
+        return ""
+    if not target and not _is_tag(_name(folder), layout):
+        return ""
+    return _old_code_tag(row, layout)[0]
+
+
+def _stray_target(row: dict, folder: str, layout: _Layout) -> str:
+    """Where a file that keeps its own name (``OWN_NAME_REASONS``) and ends in a current tag goes from a
+    folder that does not move, in a library kept one folder per tag: that tag's folder (``_tag_target``),
+    like the files of that tag. "" for one already there, or anywhere else. A file left behind by a
+    re-sort (it was held, ``_hold_unsure``) and given its tag since goes where it belongs this way."""
+    if row.get("status") != "kept" or row.get("reason") not in OWN_NAME_REASONS:
+        return ""
+    tag = _name_tag(row, layout)
+    if not tag or _norm(os.path.dirname(folder)) not in layout.libraries:
+        return ""
+    return _tag_target(folder, tag, layout)
 
 
 def _hold_unsure(row: dict, code: str) -> None:
-    """A row whose old ``code`` stands for several types its folder holds: it stays where it is under its
-    own name, unticked, flagged for the user (and restorable like a row that moved with its folder)."""
+    """A row whose old ``code`` two types shared, with nothing to say which (``_unsure``): it stays where
+    it is under its own name, unticked, flagged for the user (and restorable like a row that moved with
+    its folder)."""
     row[BEFORE_MOVE] = {key: copy.deepcopy(row[key]) for key in _UNNAMED_FIELDS if key in row}
     flags = list(row.get("flags") or [])
     flags.append(f"base-unsure:{code}")
@@ -675,14 +700,18 @@ def plan_moves(
         if row.get("status") not in NAMED:
             if doubtful or row.get("status") == "duplicate":
                 continue
-            along = layout.moving.get(here) or layout.following.get(here) or ""
-            own_tag = _own_tag(row, layout) if along else ""
-            # Going anyway: to the folder of the tag it ends in, when that is another (a mixed folder splits).
-            along = (_tag_target(folder, own_tag, layout) if own_tag else "") or along
-            tag, unsure = _new_tag(row, folder, along, layout)
+            unsure = _unsure(row, layout)
             if unsure:
                 _hold_unsure(row, unsure)
                 continue
+            along = layout.moving.get(here) or layout.following.get(here) or ""
+            if along:
+                # Going anyway: to the folder of the tag it stands for, when that is another (a mixed folder splits).
+                own_tag = _own_tag(row, layout)
+                along = (_tag_target(folder, own_tag, layout) if own_tag else "") or along
+            else:
+                along = _stray_target(row, folder, layout)
+            tag = _new_tag(row, folder, along, layout)
             if along or tag:
                 old_target, found, old_stem = earlier.get(id(row), ("", [], ""))
                 # Folder flags found for this very move still hold; for another target or name they do not apply.

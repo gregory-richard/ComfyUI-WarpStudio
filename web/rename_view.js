@@ -219,7 +219,7 @@ export function flagInfo(flag, row, rows, caseSensitive) {
     case "base-unsure":
       return {
         level: "warn",
-        text: `Its name ends in "${arg}", the old code of more than one base type, and its folder holds files of more than one of them, so it stays where it is. End its name in the right tag, then run a dry run again`,
+        text: `Its name ends in "${arg}", the old code of more than one base type, and nothing says which it is, so it stays where it is. Rename the file so its name ends in the right tag, then run a dry run again`,
       };
     case "base-from-folder":
       return { level: "info", text: `Its info names no base model: the tag "${parts.base || ""}" is its folder's` };

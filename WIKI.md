@@ -1028,6 +1028,8 @@ Two kinds are left alone without being listed:
   id, as with merges, conversions and your own trainings. Run **Fetch Missing
   Metadata** first, so every file Civitai knows has one. A file that only
   the [preview fallback](#previews-from-other-sources) identified is named from the info it found.
+  Such a file is listed, as **No Civitai info**, only when its folder moves or
+  its name ends in an old code two types shared: see **Folders follow tags**.
 - The VAE folder. One VAE serves several base models, and Civitai matches it by
   hash to whoever attached it to their release.
 
@@ -1134,26 +1136,38 @@ such a library:
   stay where they are.
 - Model files without Civitai info (your own trainings, say) in a folder that
   moves are listed as **No Civitai info** and go along, so the old folder can be
-  removed.
+  removed. So is one whose name ends in an old code two types shared, wherever
+  it is (below).
 - A file that keeps its own name goes along with its folder, unless its name
-  ends in another tag (or an old code that became one): then it goes to that
-  tag's folder, as the named files do. A mixed folder splits: `Lora\flux2`
-  becomes the Klein 9B folder, and its Klein 9B-base, 4B and Z-Image Base files
-  go to theirs, yours too when their names end in their tag.
-- A file that keeps its own name (not on Civitai, its release gone, not the
-  release's main file, its Civitai type does not fit the folder, or no Civitai
-  info) and ends in an old code takes the current tag when it moves, or sits in
-  the folder of a current tag, and that tag is certain: the old code became
-  exactly one tag (`(krea2)` becomes `(krea-2)`), or the folder it ends up in is
-  named after one of the tags the code became (`flux2k9b` was the code of Klein
-  9B and Klein 9B-base) and its folder holds no named files of the other. The
-  rest of its name stays, and it is listed as a change. A name you chose to
+  ends in another tag (or an old code whose tag is certain, below): then it goes
+  to that tag's folder, as the named files do. A mixed folder splits:
+  `Lora\flux2` becomes the Klein 9B folder, and its Klein 9B-base, 4B and
+  Z-Image Base files go to theirs, yours too when their names end in their tag.
+- A file that keeps its own name and has Civitai info (not on Civitai, its
+  release gone, not the release's main file, or its Civitai type does not fit
+  the folder) and whose name ends in a current tag goes to that tag's folder
+  from any folder of the library, also from a folder of yours that does not
+  move: its name says where it belongs. In the folder of that tag, or in the
+  tag's home, it stays. A name you chose to keep goes only with its folder.
+- A file that keeps its own name (as above, or no Civitai info) and ends in an
+  old code takes the current tag when it moves, or sits in the folder of a
+  current tag, and that tag is certain: the old code became exactly one tag
+  (`(krea2)` becomes `(krea-2)`), or the file's own info names the base of one
+  of the tags the code became (a `(flux2k9b)` file whose `.civitai.info` says
+  Flux.2 Klein 9B-base; `flux2k9b` was the code of Klein 9B and Klein 9B-base).
+  The rest of its name stays, and it is listed as a change. A name you chose to
   keep, and a file in a folder of your own that does not move, keep their tag.
-- When its folder holds named files of more than one of the tags its old code
-  became (`(flux2k9b)` in a `Lora\flux2` of Klein 9B and 9B-base LoRAs), the
-  file is not guessed into either: it stays where it is under its name, under
-  **Needs a look**, and so does the old folder. End its name in the right tag
-  and run the dry run again; it then goes to that tag's folder.
+- When its old code was two types' and its own info does not say which (it has
+  none, or names no base, or another), the file is never guessed into either:
+  not from its folder, nor from the files beside it, nor from what an earlier
+  Apply moved. Every dry run lists it under **Needs a look**, unticked, and
+  leaves it where it is under its name; its old folder stays while it is there.
+  Rename the file so its name ends in the right tag (`(flux.2-klein-9b-base)`)
+  and run the dry run again: it then goes to that tag's folder as above, also
+  after the rest of its old folder was applied and moved. A file without
+  Civitai info is listed then only when its folder moves: one left in a folder
+  that stays, move yourself. All this holds in any library, kept one folder
+  per tag or not, except the move to the tag's folder.
 
 The dry run lists each move as a line, "from → to · N files", or "N of M files"
 when Apply will move fewer (rows unticked or blocked). **Apply** creates the new

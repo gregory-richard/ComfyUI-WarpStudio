@@ -255,9 +255,10 @@ class TagFolderTests(unittest.TestCase):
         rows = zit_library(*own)
         self.assertEqual({_norm(folder("zit")): folder("z-image-turbo")}, tag_folder_moves(rows))
         plan_moves(rows + [named])
-        self.assertFalse(any("newFolder" in r for r in own))
-        self.assertEqual({"kept"}, {r["status"] for r in own})
+        self.assertFalse(any("newFolder" in r for r in own[:4]))
+        self.assertEqual({"kept"}, {r["status"] for r in own[:4]})
         self.assertEqual(folder("anima"), named["newFolder"])  # a named stray still goes to its tag's home
+        self.assertEqual(folder("anima"), own[4]["newFolder"])  # and so does a file of yours of that tag
 
     def test_a_split_never_leaves_a_folder_of_files_with_a_stale_tag(self) -> None:
         own = [kept_row(f"GR - my training {n} (zit)", "GR") for n in range(4)]
@@ -502,6 +503,17 @@ class CurrentTagTests(_TypedRows, unittest.TestCase):
         own = [kept_row(f"me - pony training {n} (pny)", "pny") for n in range(3)]
         self.assert_nothing_moves(self.others() + own + self.noobai(), {"Pony": "pny", "NoobAI": "pny"})
 
+    def test_a_file_listed_only_for_its_unsure_code_makes_no_folder_follow(self) -> None:
+        # "krea2" holds no file the dry run covers, only one without Civitai info listed because its name
+        # ends in a code two types shared (renamer._two_type_rows): nothing there goes along on its account.
+        done = self.based([row(f"krea {n}", "krea-2", "krea-2", status="unchanged") for n in range(6)], "Krea 2")
+        raw = kept_row("me - raw (flux2k9b)", "krea2", reason=UNTRACKED)
+        rows = self.others() + done + [raw]
+        learned, old = {"Krea 2": "krea2"}, {"flux2k9b": {"flux.2-klein-9b", "flux.2-klein-9b-base"}}
+        self.assertEqual({}, folder_moves(rows, roots=[ROOT], learned=learned, old_codes=old))
+        plan_moves(rows, roots=[ROOT], learned=learned, old_codes=old)
+        self.assertEqual(["base-unsure:flux2k9b"], raw["flags"])
+
     def test_an_old_code_two_bases_of_one_type_shared_still_follows(self) -> None:
         # Krea 2 and Krea 2 Turbo were both "krea2"; both are type krea-2 now.
         done = self.based([row(f"krea {n}", "krea-2", "krea-2", status="unchanged") for n in range(6)], "Krea 2")
@@ -600,17 +612,52 @@ class OwnNameTagTests(unittest.TestCase):
         self.assertEqual(("change", ["base"]), (stuck["status"], stuck["changed"]))
         self.assertTrue(stuck["selected"])
 
-    def test_an_old_code_of_two_types_goes_only_by_the_folder(self) -> None:
+    def klein_rows(self, *own) -> list:
+        """Lora\\flux2, the Klein 9B home (it moves to flux.2-klein-9b), beside anima; and ``own``."""
         klein = [row(f"klein {n}", "flux2", "flux.2-klein-9b", old_base="flux2k9b") for n in range(4)]
+        return klein + [row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(3)] + list(own)
+
+    def test_an_old_code_of_two_types_is_never_guessed_wherever_the_file_is(self) -> None:
+        # Moving with a Klein 9B folder, in the 9B-base folder, in a folder of your own: nothing says which.
         along = kept_row("me - klein (flux2k9b)", "flux2")
         sits = kept_row("me - klein base (flux2k9b)", "flux.2-klein-9b-base")
         elsewhere = kept_row("me - klein mine (flux2k9b)", "Mine")
-        rows = klein + [row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(3)]
-        plan_moves(rows + [along, sits, elsewhere], old_codes=self.OLD)
-        self.assertEqual((folder("flux.2-klein-9b"), "me - klein (flux.2-klein-9b)"), (along["newFolder"], along["newStem"]))
-        self.assertEqual("me - klein base (flux.2-klein-9b-base)", sits["newStem"])
-        self.assertNotIn("newFolder", sits)
-        self.assertEqual(kept_row("me - klein mine (flux2k9b)", "Mine"), elsewhere)
+        untracked = kept_row("me - klein raw (flux2k9b)", "flux2", reason=UNTRACKED)
+        plan_moves(self.klein_rows(along, sits, elsewhere, untracked), old_codes=self.OLD)
+        for own in (along, sits, elsewhere, untracked):
+            with self.subTest(own["oldStem"]):
+                self.assertEqual((own["oldStem"], "kept", ["base-unsure:flux2k9b"], False),
+                                 (own["newStem"], own["status"], own["flags"], own["selected"]))
+                self.assertNotIn("newFolder", own)
+
+    def test_its_own_info_settles_an_old_code_of_two_types(self) -> None:
+        # Its sidecar names the 9B-base (infoTag, from BaseCodeStore.code): it is that type's, wherever it is.
+        along = dict(kept_row("me - klein (flux2k9b)", "flux2"), infoTag="flux.2-klein-9b-base")
+        sits = dict(kept_row("me - klein base (flux2k9b)", "flux.2-klein-9b-base"), infoTag="flux.2-klein-9b-base")
+        elsewhere = dict(kept_row("me - klein mine (flux2k9b)", "Mine"), infoTag="flux.2-klein-9b-base")
+        odd = dict(kept_row("me - klein odd (flux2k9b)", "Mine"), infoTag="sdxl")  # not one of its types: unsure
+        plan_moves(self.klein_rows(along, sits, elsewhere, odd), old_codes=self.OLD)
+        self.assertEqual((folder("flux.2-klein-9b-base"), "me - klein (flux.2-klein-9b-base)", True),
+                         (along["newFolder"], along["newStem"], along["selected"]))
+        self.assertEqual(("me - klein base (flux.2-klein-9b-base)", None), (sits["newStem"], sits.get("newFolder")))
+        # Settled, but in a folder of your own that stays: it keeps its name there, like "(zit)" in Lora\\GR.
+        self.assertEqual(([], "me - klein mine (flux2k9b)"), (elsewhere["flags"], elsewhere["newStem"]))
+        self.assertEqual(["base-unsure:flux2k9b"], odd["flags"])
+
+    def test_a_file_of_yours_ending_in_a_current_tag_goes_to_its_folder(self) -> None:
+        # In a library kept one folder per tag, wherever it is: in Lora\\Mine, in another tag's folder.
+        mine = kept_row("me - style (anima)", "Mine")
+        astray = kept_row("me - other style (anima)", "z-image-turbo", reason="release-gone")
+        home = kept_row("me - third style (anima)", "anima")
+        yours = kept_row("me - kept (anima)", "Mine", reason="kept-by-you")  # a name you chose to keep
+        stale = kept_row("me - stale (zit)", "Mine")  # an old code: like "(zit)" in Lora\\GR
+        plan_moves(zit_library(mine, astray, home, yours, stale), old_codes=self.OLD)
+        self.assertEqual((folder("anima"), "me - style (anima)", ["folder"], True),
+                         (mine["newFolder"], mine["newStem"], mine["changed"], mine["selected"]))
+        self.assertEqual(folder("anima"), astray["newFolder"])
+        for stays in (home, yours, stale):
+            self.assertNotIn("newFolder", stays)
+            self.assertEqual("kept", stays["status"])
 
     def test_everything_else_in_the_name_stays(self) -> None:
         own = kept_row("Me -  My Training_V2  (zit)", "zit")
@@ -797,6 +844,31 @@ class MixedFolderTests(unittest.TestCase):
                 self.assertEqual(first[f"maker - {tag} {n} ({old_base})"][0], again[f"maker - {tag} {n} ({tag})"][0])
         self.assertEqual({k: v for k, v in first.items() if k.startswith("me -")},
                          {k: v for k, v in again.items() if k.startswith("me -")})
+
+    def applied(self) -> list:
+        """The named rows once the first dry run was applied: renamed, in their tags' folders."""
+        return [row(f"{tag} {n}", tag, tag, status="unchanged") for tag, count in self.TAGS.items() for n in range(count)]
+
+    def test_a_held_file_is_held_after_the_rest_was_applied(self) -> None:
+        own = self.stale()
+        plan_moves(self.named(renamed=False) + own + self.others(), old_codes=self.OLD)
+        self.assertEqual(["base-unsure:flux2k9b"] * 4, [flags for each in own[:4] for flags in each["flags"]])
+        # Applied: the named files left Lora\\flux2, which no longer moves; the held files are still there.
+        own = self.stale()
+        plan_moves(self.applied() + own + self.others(), old_codes=self.OLD)
+        for held in own[:4]:
+            self.assertEqual(("kept", ["base-unsure:flux2k9b"], False), (held["status"], held["flags"], held["selected"]))
+            self.assertNotIn("newFolder", held)
+
+    def test_a_held_file_you_gave_its_tag_goes_to_its_folder_after_the_rest_was_applied(self) -> None:
+        own = [kept_row("me - klein 0 (flux.2-klein-9b-base)", "flux2")] + self.stale()[1:]
+        for named in (self.named(renamed=False), self.applied()):  # before and after the rest was applied
+            with self.subTest(applied=named[0]["status"] == "unchanged"):
+                own = [kept_row("me - klein 0 (flux.2-klein-9b-base)", "flux2")] + self.stale()[1:]
+                plan_moves(named + own + self.others(), old_codes=self.OLD)
+                self.assertEqual((folder("flux.2-klein-9b-base"), "me - klein 0 (flux.2-klein-9b-base)", []),
+                                 (own[0]["newFolder"], own[0]["newStem"], own[0]["flags"]))
+                self.assertEqual(["base-unsure:flux2k9b"], own[1]["flags"])
 
     def test_files_you_gave_a_current_tag_go_to_their_tags_folder(self) -> None:
         # Between the runs the user retagged the files that keep their own names.

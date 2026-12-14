@@ -134,7 +134,7 @@ test("the tag of a file whose info names no base is only a hint", () => {
   });
 });
 
-test("a file whose old code was two types' and whose folder held both needs a look", () => {
+test("a file whose old code was two types' and whose own info does not say which needs a look", () => {
   const unsure = { status: "kept", reason: "not-on-civitai", oldStem: "me - k (flux2k9b)", newStem: "me - k (flux2k9b)", flags: ["base-unsure:flux2k9b"] };
   assert.equal(sectionOf(unsure), "look");
   assert.equal(sectionOf({ ...unsure, flags: [] }), "kept");
@@ -143,6 +143,9 @@ test("a file whose old code was two types' and whose folder held both needs a lo
   const info = flagInfo("base-unsure:flux2k9b", unsure);
   assert.equal(info.level, "warn");
   assert.match(info.text, /"flux2k9b"/);
+  // Held wherever it is, whatever its folder holds: the hint names no folder as the reason.
+  assert.doesNotMatch(info.text, /its folder holds/);
+  assert.match(info.text, /Rename the file so its name ends in the right tag/);
 });
 
 test("a found file listed without its found flag still opens its source from the Found label", () => {

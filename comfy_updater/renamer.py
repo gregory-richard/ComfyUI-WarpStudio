@@ -57,7 +57,14 @@ from .naming_scheme import (
 from .path_identity import path_key
 from .path_resolver import list_model_files
 from .rename_apply import assign_siblings, file_identity, removable_copy_files
-from .rename_folders import BEFORE_MOVE, UNTRACKED, folder_moves, plan_moves, recheck_folder_flags
+from .rename_folders import (
+    BEFORE_MOVE,
+    OWN_NAME_REASONS,
+    UNTRACKED,
+    folder_moves,
+    plan_moves,
+    recheck_folder_flags,
+)
 from .updater_service import _first_preview
 from .rename_store import AnswerCache, BaseCodeStore, DecisionStore
 from .sidecar import read_json
@@ -1762,6 +1769,44 @@ def _untracked_rows(rows: List[dict], moves: Dict[str, str], listed: Iterable[Pa
     return added
 
 
+def _two_type_rows(roots: Dict[str, List[Path]], rows: List[dict], listed: Iterable[Path], old_codes) -> List[dict]:
+    """A kept row ("No Civitai info") for each model file without Civitai info, anywhere under the renamed
+    ``roots``, whose name ends in an old code two types shared (``old_codes``: {old code: the tags it
+    became}): such a file is held wherever it is (``rename_folders.plan_moves``), so every dry run lists
+    it, not only one whose folder moves."""
+    shared = {str(code).lower() for code, tags in (old_codes or {}).items() if len(set(tags)) > 1}
+    if not shared:
+        return []
+    known = {path_key(str(path)) for path in listed}
+    known.update(path_key(str(row.get("modelPath") or "")) for row in rows)
+    rename_roots = {model_type: paths for model_type, paths in roots.items() if model_type in RENAME_TYPES}
+    added: List[dict] = []
+    for item in _dedupe_model_files(list_model_files(rename_roots)):
+        path: Path = item["path"]
+        stem = path.name[: -len(path.suffix)]
+        if path_key(str(path)) in known or parse_stem(stem).base.lower() not in shared:
+            continue
+        entry = Entry(
+            path=path, folder=path.parent, stem=stem, model_type=item["modelType"], metadata_only=False, info={},
+            model_id="", version_id="", sha256="", has_weights=True, identity=_identity(path),
+        )
+        added.append(_finished_row(entry, path_file_key(path), "kept", UNTRACKED))
+    return added
+
+
+def _mark_info_tags(rows: List[dict], entries: List[Entry], base_codes: BaseCodeStore) -> None:
+    """The tag of the base a kept file's own sidecar names (``infoTag``): it says which type a name ending
+    in an old code two types shared is (``rename_folders``). Only for files that keep their own name."""
+    bases = {_entry_key(entry): _text(entry.info.get("baseModel")).strip() for entry in entries}
+    for row in rows:
+        if row.get("status") != "kept" or row.get("reason") not in OWN_NAME_REASONS:
+            continue
+        base = bases.get(str(row.get("key") or ""))
+        code = base_codes.code(base) if base else None
+        if code:
+            row["infoTag"] = format_part(code)
+
+
 def place_moves(
     rows: List[dict],
     roots: Iterable[Path] = (),
@@ -1958,6 +2003,11 @@ def run_dry_run(
             learned = base_codes.raw_codes()
             listed = [entry.path for entry in entries]
             old_codes = base_codes.old_codes()
+            _mark_info_tags(rows, entries, base_codes)
+            unsure = _two_type_rows(roots, rows, listed, old_codes)
+            rows.extend(unsure)
+            for row in unsure:
+                emit(row)  # a file without Civitai info whose name ends in an old code two types shared
             for row in place_moves(rows, renamed_roots(roots), learned=learned, listed=listed, old_codes=old_codes):
                 emit(row)  # a file without Civitai info, listed because its folder moves
             stop.set()

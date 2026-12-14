@@ -559,6 +559,58 @@ class NamingTests(unittest.TestCase):
         self.assertEqual(str(self.lora / "z-image-turbo"), gone["newFolder"])
         self.assertTrue(gone["selected"])
 
+    def klein_library(self) -> dict:
+        """Lora\\flux2, the Klein 9B home (it moves to flux.2-klein-9b), beside Lora\\anima; "flux2k9b" was the
+        code of Klein 9B and Klein 9B-base before the table."""
+        self.base_codes.learn("Flux.2 Klein 9B", "flux2k9b")
+        self.base_codes.learn("Flux.2 Klein 9B-base", "flux2k9b")
+        flux2, anima = self.lora / "flux2", self.lora / "anima"
+        versions = []
+        for n in range(1, 4):
+            write_entry(flux2, f"maker - glow - v{n} (flux2k9b)", 600, 6000 + n, f"g{n}", base="Flux.2 Klein 9B")
+            versions.append(live_version(6000 + n, f"v{n}", "Flux.2 Klein 9B", [live_file(n, f"g{n}")]))
+            write_entry(anima, f"maker - dawn - v{n} (anima)", 601, 6010 + n, f"h{n}", base="Anima")
+        return {
+            600: live_model(600, "Glow", "maker", "LORA", versions),
+            601: live_model(601, "Dawn", "maker", "LORA", [
+                live_version(6010 + n, f"v{n}", "Anima", [live_file(10 + n, f"h{n}")]) for n in range(1, 4)
+            ]),
+            602: CivitaiRequestError("404 Not Found.", status=404),
+            603: CivitaiRequestError("404 Not Found.", status=404),
+        }
+
+    KLEIN_ANSWERS = {
+        "Glow": "title: glow\noriginal:\nversion 1: v1\nversion 2: v2\nversion 3: v3",
+        "Dawn": "title: dawn\noriginal:\nversion 1: v1\nversion 2: v2\nversion 3: v3",
+    }
+
+    def test_a_file_in_an_old_code_of_two_types_takes_the_tag_its_own_info_names(self) -> None:
+        models = self.klein_library()
+        write_entry(self.lora / "flux2", "other - gone - v1 (flux2k9b)", 602, 6021, "gz", base="Flux.2 Klein 9B-base")
+        write_entry(self.lora / "flux2", "other - lost - v1 (flux2k9b)", 603, 6031, "gy")  # its info names no base
+        _summary, rows = self.dry_run(models, FakeGenerator(self.KLEIN_ANSWERS))
+        gone, lost = self.row(rows, "other - gone"), self.row(rows, "other - lost")
+        self.assertEqual(("change", "other - gone - v1 (flux.2-klein-9b-base)", str(self.lora / "flux.2-klein-9b-base")),
+                         (gone["status"], gone["newStem"], gone["newFolder"]))
+        self.assertTrue(gone["selected"])
+        self.assertEqual(("kept", ["base-unsure:flux2k9b"], False), (lost["status"], lost["flags"], lost["selected"]))
+        self.assertNotIn("newFolder", lost)
+
+    def test_a_file_without_civitai_info_in_an_old_code_of_two_types_is_listed_wherever_it_is(self) -> None:
+        models = self.klein_library()
+        mine = self.lora / "Mine"
+        mine.mkdir()
+        (mine / "my klein (flux2k9b).safetensors").write_bytes(b"mine")
+        (mine / "my anima (anima).safetensors").write_bytes(b"mine")  # nothing to say about it: not listed
+        (self.lora / "flux2" / "raw klein (flux2k9b).safetensors").write_bytes(b"mine")
+        summary, rows = self.dry_run(models, FakeGenerator(self.KLEIN_ANSWERS))
+        for stem in ("my klein", "raw klein"):
+            own = self.row(rows, stem)
+            self.assertEqual(("kept", "no-civitai-info", ["base-unsure:flux2k9b"]), (own["status"], own["reason"], own["flags"]))
+            self.assertNotIn("newFolder", own)
+        self.assertEqual([], [row for row in rows if row["oldStem"].startswith("my anima")])
+        self.assertEqual(rows, self.emitted)
+
     def test_seed_runs_before_naming(self) -> None:
         base_codes = BaseCodeStore(self.root / "fresh")
         self.base_codes = base_codes
