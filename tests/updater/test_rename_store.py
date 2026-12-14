@@ -160,6 +160,31 @@ class RenameStoreTests(unittest.TestCase):
             self.assertEqual({"ZImageTurbo": "zit", "Pony": "pn"}, store.raw_codes())
             self.assertEqual("z-image-turbo", store.code("ZImageTurbo"))
 
+    def test_old_codes_say_which_tags_a_code_from_before_the_table_became(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            store.learn("ZImageTurbo", "zit")
+            store.learn("Krea 2", "krea2")
+            store.learn("Krea 2 Turbo", "krea2")  # two bases of one type: still one tag
+            store.learn("Flux.2 Klein 9B", "flux2k9b")
+            store.learn("Flux.2 Klein 9B-base", "flux2k9b")
+            store.learn("Pony", "pony")
+            store.learn("NoobAI", "pony")  # still Pony's tag, so no old code
+            store.learn("Zork 9", "zork")  # a base the table does not know keeps its learned code as its tag
+            self.assertEqual(
+                {"zit": {"z-image-turbo"}, "krea2": {"krea-2"}, "flux2k9b": {"flux.2-klein-9b", "flux.2-klein-9b-base"}},
+                store.old_codes(),
+            )
+
+    def test_an_old_code_becomes_the_tag_you_typed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            store.learn("Krea 2", "krea2")
+            store.override("Krea 2", "kr")
+            store.learn("ZImageTurbo", "ZIT")
+            store.override("ZImageTurbo", "zit")  # typed back by hand: a tag again
+            self.assertEqual({"krea2": {"kr"}}, store.old_codes())
+
     def test_all_includes_the_table(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             store = BaseCodeStore(Path(tmpdir))

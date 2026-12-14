@@ -2824,7 +2824,10 @@ def reassemble_rows(
     # Before the moves: a file that only goes along with its folder keeps its name, so no title clash.
     _recheck_title_clashes(rows, decisions)
     # A base that changed (the version's own name, a new code) moves the file as on the dry run.
-    plan_moves(rows, roots=[str(root) for root in roots], learned=base_codes.raw_codes(), earlier=moved_before)
+    plan_moves(
+        rows, roots=[str(root) for root in roots], learned=base_codes.raw_codes(), earlier=moved_before,
+        old_codes=base_codes.old_codes(),
+    )
     for row in mine:
         target = str(row.get("newFolder") or "")
         if target:

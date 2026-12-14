@@ -570,6 +570,94 @@ class TypeNamedHomeTests(_TypedRows, unittest.TestCase):
         self.assertEqual({folder("illustrious")}, {r.get("newFolder") for r in characters + [own]})
 
 
+class OwnNameTagTests(unittest.TestCase):
+    """A file that keeps its own name takes the current tag for the old code its name ends in when it
+    moves or sits in a folder named after a current tag, and only where that tag is certain."""
+
+    OLD = {"zit": {"z-image-turbo"}, "krea2": {"krea-2"}, "flux2k9b": {"flux.2-klein-9b", "flux.2-klein-9b-base"}}
+
+    def test_a_file_moving_with_its_folder_takes_the_new_tag(self) -> None:
+        reasons = ("not-on-civitai", "release-gone", "not-main-file", "type-mismatch", UNTRACKED)
+        moving = [kept_row(f"me - training {n} (zit)", "zit", reason=reason) for n, reason in enumerate(reasons)]
+        plan_moves(zit_library(*moving), old_codes=self.OLD)
+        for n, (own, reason) in enumerate(zip(moving, reasons)):
+            with self.subTest(reason=reason):
+                self.assertEqual(f"me - training {n} (z-image-turbo)", own["newStem"])
+                self.assertEqual(folder("z-image-turbo"), own["newFolder"])
+                self.assertEqual(("change", reason), (own["status"], own["reason"]))
+                self.assertEqual(["base", "folder"], own["changed"])
+                self.assertEqual("z-image-turbo", own["parts"]["base"])
+                self.assertTrue(own["selected"])
+
+    def test_a_file_in_the_folder_of_a_current_tag_takes_it(self) -> None:
+        # An earlier apply moved it along with its folder but left the old code in its name.
+        stuck = kept_row("me - my krea (krea2)", "krea-2")
+        plan_moves(zit_library(stuck), old_codes=self.OLD)
+        self.assertEqual("me - my krea (krea-2)", stuck["newStem"])
+        self.assertNotIn("newFolder", stuck)
+        self.assertEqual(("change", ["base"]), (stuck["status"], stuck["changed"]))
+        self.assertTrue(stuck["selected"])
+
+    def test_an_old_code_of_two_types_goes_only_by_the_folder(self) -> None:
+        klein = [row(f"klein {n}", "flux2", "flux.2-klein-9b", old_base="flux2k9b") for n in range(4)]
+        along = kept_row("me - klein (flux2k9b)", "flux2")
+        sits = kept_row("me - klein base (flux2k9b)", "flux.2-klein-9b-base")
+        elsewhere = kept_row("me - klein mine (flux2k9b)", "Mine")
+        rows = klein + [row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(3)]
+        plan_moves(rows + [along, sits, elsewhere], old_codes=self.OLD)
+        self.assertEqual((folder("flux.2-klein-9b"), "me - klein (flux.2-klein-9b)"), (along["newFolder"], along["newStem"]))
+        self.assertEqual("me - klein base (flux.2-klein-9b-base)", sits["newStem"])
+        self.assertNotIn("newFolder", sits)
+        self.assertEqual(kept_row("me - klein mine (flux2k9b)", "Mine"), elsewhere)
+
+    def test_everything_else_in_the_name_stays(self) -> None:
+        own = kept_row("Me -  My Training_V2  (zit)", "zit")
+        plan_moves(zit_library(own), old_codes=self.OLD)
+        self.assertEqual("Me -  My Training_V2  (z-image-turbo)", own["newStem"])
+
+    def test_what_keeps_its_name(self) -> None:
+        yours = kept_row("me - kept (zit)", "zit", reason="kept-by-you")
+        unknown = kept_row("me - odd (zitty)", "zit")
+        error = kept_row("maker - lost (zit)", "zit", status="error", reason="Civitai did not answer")
+        plan_moves(zit_library(yours, unknown, error), old_codes=self.OLD)
+        for moving in (yours, unknown, error):
+            self.assertEqual(moving["oldStem"], moving["newStem"])
+            self.assertEqual(folder("z-image-turbo"), moving["newFolder"])
+            self.assertEqual(["folder"], moving["changed"])
+
+    def test_a_file_in_a_folder_of_its_own_that_stays_keeps_its_name(self) -> None:
+        # The user's own folder holds files of an old tag: nothing about it is certain enough.
+        own = [kept_row(f"GR - my training {n} (zit)", "GR") for n in range(4)]
+        plan_moves(zit_library(*own), old_codes=self.OLD)
+        self.assertEqual([kept_row(f"GR - my training {n} (zit)", "GR") for n in range(4)], own)
+
+    def test_planning_again_keeps_the_new_tag_and_its_flags(self) -> None:
+        stuck = kept_row("me - my krea (krea2)", "krea-2")
+        rows = zit_library(stuck)
+        plan_moves(rows, old_codes=self.OLD)
+        stuck["flags"] = ["exists"]  # as recheck_folder_flags finds the new name taken
+        stuck["selected"] = False
+        plan_moves(rows, old_codes=self.OLD)
+        self.assertEqual(("me - my krea (krea-2)", ["exists"], False), (stuck["newStem"], stuck["flags"], stuck["selected"]))
+        plan_moves(rows)  # without the old codes: as the dry run listed it
+        self.assertEqual(kept_row("me - my krea (krea2)", "krea-2"), stuck)
+
+    def test_a_new_name_already_on_disk_is_flagged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "loras"
+            krea = root / "krea-2"
+            krea.mkdir(parents=True)
+            for stem in ("me - k (krea2)", "me - k (krea-2)"):
+                (krea / (stem + ".safetensors")).write_text("x", encoding="utf-8")
+            path = str(krea / "me - k (krea2).safetensors")
+            stuck = dict(kept_row("me - k (krea2)", "krea-2"), key=path_key(path), modelPath=path, folder=str(krea))
+            rows = [stuck]
+            place_moves(rows, [root], listed=[Path(path)], old_codes=self.OLD)
+            self.assertEqual("me - k (krea-2)", stuck["newStem"])
+            self.assertIn("exists", stuck["flags"])
+            self.assertFalse(stuck["selected"])
+
+
 class FolderFlagTests(unittest.TestCase):
     def test_a_name_taken_in_the_target_folder_is_flagged(self) -> None:
         stray = row("stray", "ill", "pony", old_base="ill")

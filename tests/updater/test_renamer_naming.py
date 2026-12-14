@@ -533,6 +533,32 @@ class NamingTests(unittest.TestCase):
         self.assertEqual(rows, self.emitted)
         self.assertEqual(6, summary["entries"])
 
+    def test_a_file_that_keeps_its_own_name_takes_the_new_tag_as_it_moves(self) -> None:
+        zit, anima = self.lora / "zit", self.lora / "anima"
+        versions = []
+        for n in range(1, 4):
+            write_entry(zit, f"maker - glow - v{n} (zit)", 600, 6000 + n, f"g{n}", base="ZImageTurbo")
+            versions.append(live_version(6000 + n, f"v{n}", "ZImageTurbo", [live_file(n, f"g{n}")]))
+            write_entry(anima, f"maker - dawn - v{n} (anima)", 601, 6010 + n, f"h{n}", base="Anima")
+        write_entry(zit, "other - gone - v1 (zit)", 602, 6021, "gz", base="ZImageTurbo")
+        models = {
+            600: live_model(600, "Glow", "maker", "LORA", versions),
+            601: live_model(601, "Dawn", "maker", "LORA", [
+                live_version(6010 + n, f"v{n}", "Anima", [live_file(10 + n, f"h{n}")]) for n in range(1, 4)
+            ]),
+            602: CivitaiRequestError("404 Not Found.", status=404),
+        }
+        generator = FakeGenerator({
+            "Glow": "title: glow\noriginal:\nversion 1: v1\nversion 2: v2\nversion 3: v3",
+            "Dawn": "title: dawn\noriginal:\nversion 1: v1\nversion 2: v2\nversion 3: v3",
+        })
+        _summary, rows = self.dry_run(models, generator)
+        gone = self.row(rows, "other - gone")
+        self.assertEqual(("change", "not-on-civitai"), (gone["status"], gone["reason"]))
+        self.assertEqual("other - gone - v1 (z-image-turbo)", gone["newStem"])
+        self.assertEqual(str(self.lora / "z-image-turbo"), gone["newFolder"])
+        self.assertTrue(gone["selected"])
+
     def test_seed_runs_before_naming(self) -> None:
         base_codes = BaseCodeStore(self.root / "fresh")
         self.base_codes = base_codes

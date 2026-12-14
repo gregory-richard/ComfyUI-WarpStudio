@@ -711,6 +711,19 @@ class RenameRouteHelperTests(unittest.TestCase):
         self.assertEqual(("kept", "dry-run-again"), (a["status"], a["reason"]))
         self.assertFalse(a["selected"])
 
+    def test_an_edit_keeps_the_new_tag_of_a_file_that_keeps_its_own_name(self) -> None:
+        # An earlier apply moved it along with its folder but left the old code in its name.
+        stem = "me - k (krea2)"
+        stuck = _row(self.root / "krea-2", stem, stem, model_id="", version_id="", file_key="path:k", status="kept",
+                     reason="not-on-civitai", selected=False,
+                     parts={"creator": "me", "title": "k", "version": "", "precision": "", "base": "krea2"})
+        a = _row(self.folder, "old a", "maker - title - v1 (sdxl)")
+        self.base_codes.learn("Krea 2", "krea2")
+        self.decisions.set_model("1", title="Better")
+        reassemble_rows([a, stuck], self.decisions, self.base_codes, {}, model_id="1")
+        self.assertEqual(("change", "me - k (krea-2)"), (stuck["status"], stuck["newStem"]))
+        self.assertTrue(stuck["selected"])
+
     def test_other_statuses_are_left_alone(self) -> None:
         dup = _row(self.folder, "old d", "old d", status="duplicate", reason="duplicate", selected=False)
         before = dict(dup)

@@ -1103,6 +1103,14 @@ are named after their tag. In such a library:
 - Model files without Civitai info (your own trainings, say) in a folder that
   moves are listed as **No Civitai info** and go along, so the old folder can be
   removed.
+- A file that keeps its own name (not on Civitai, its release gone, not the
+  release's main file, or no Civitai info) and ends in an old code takes the
+  current tag when it moves, or sits in the folder of a current tag, and that
+  tag is certain: the old code became exactly one tag (`(krea2)` becomes
+  `(krea-2)`), or the folder it ends up in is named after one of the tags the
+  code became (`flux2k9b` was the code of Klein 9B and Klein 9B-base). The rest
+  of its name stays, and it is listed as a change. A name you chose to keep,
+  and a file in a folder of your own that does not move, keep their tag.
 
 The dry run lists each move as a line, "from → to · N files", or "N of M files"
 when Apply will move fewer (rows unticked or blocked). **Apply** creates the new

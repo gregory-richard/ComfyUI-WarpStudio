@@ -633,8 +633,9 @@ export function folderMoveText(move) {
   return `${move.from} → ${move.to} · ${files}`;
 }
 
-/* A file that only moves with its folder keeps its name; editing or re-asking
-   about it would be undone by the next plan, so its card offers neither. */
+/* A file that only moves with its folder keeps its name (only an old code at its
+   end may give way to the current tag); editing or re-asking about it would be
+   undone by the next plan, so its card offers neither. */
 export function canEditName(row) {
   return !row.beforeMove;
 }

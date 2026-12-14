@@ -302,6 +302,22 @@ class BaseCodeStore(_JsonStore):
         with self._lock:
             return {**self._codes, **self._overrides}
 
+    def old_codes(self) -> dict[str, set[str]]:
+        """{a code learned before the table that no base carries any more, lowercased: the tags its
+        bases carry now, lowercased}: "zit" -> {"z-image-turbo"}; a code two types shared names both
+        ("flux2k9b" -> the Klein 9B and 9B-base tags). A code that is still a tag ("pony", NoobAI's
+        old code and Pony's tag) is no old code."""
+        with self._lock:
+            now = {base: self._resolve(base) or "" for base in {*self._codes, *self._overrides, *self._seen}}
+            current = {base_type.tag.lower() for base_type in all_types()}
+            current.update(tag.lower() for tag in now.values() if tag)
+            old: dict[str, set[str]] = {}
+            for base, code in self._codes.items():
+                key = code.lower()
+                if key not in current and now[base]:
+                    old.setdefault(key, set()).add(now[base].lower())
+            return old
+
     def meet(self, bases: Iterable[str]) -> None:
         """Remember bases this library has files or versions of; saved only when the list grows."""
         with self._lock:

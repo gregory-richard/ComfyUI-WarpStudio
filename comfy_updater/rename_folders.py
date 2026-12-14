@@ -28,6 +28,14 @@ was "pony" too) is no old tag's folder, and files in the folder of their own
 tag stay there. A home already named after a type's tag never moves as a
 whole: when another type is most of it (NoobAI LoRAs in ``pony``), their files
 split out to their own tag's folder and the rest stays.
+
+A file that keeps its own name (its release is gone, it is not the release's
+main file...) and ends in an old code (``(krea2)``, a code the library learned
+before the table) takes the current tag for it when it moves, or sits in a
+folder named after a current tag, and that tag is certain: the old code became
+exactly one tag, or the folder it ends up in is named after one of the tags the
+code became (``flux2k9b`` was Klein 9B's and 9B-base's). Everything else in its
+name stays.
 """
 
 from __future__ import annotations
@@ -39,7 +47,7 @@ from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from .base_types import type_by_tag, type_of
 from .naming_check import needs_review
-from .naming_scheme import bare_name, parse_stem
+from .naming_scheme import _BASE_SUFFIX, bare_name, parse_stem
 from .path_identity import path_key
 
 NAMED = ("change", "unchanged")
@@ -58,6 +66,10 @@ MIN_SHARE_OF_FOLDER = 0.5
 # restore it whatever happened to it since (a model edit re-assembles "change" rows).
 BEFORE_MOVE = "beforeMove"
 _UNNAMED_FIELDS = ("status", "reason", "newStem", "parts", "changed", "flags", "selected", "beforeKeep")
+
+# Kept rows whose files keep their own names: an old code at the end of the name may give way to the
+# current tag (``_new_tag``). Not "kept-by-you": that name is the user's choice.
+OWN_NAME_REASONS = frozenset({"not-on-civitai", "release-gone", "not-main-file", "type-mismatch", UNTRACKED})
 
 
 def _norm(path: str) -> str:
@@ -158,6 +170,8 @@ class _Layout(NamedTuple):
     learned: Dict[str, str]  # {base model: its learned code}, the code its files had before the table
     following: Dict[str, str]  # {normalised folder named after an old tag: where its files go} (see _following)
     paths: Dict[str, str]  # {normalised folder: the folder as the rows spell it}
+    old_codes: Dict[str, Set[str]]  # {old code: the tags it became}, lowercased (BaseCodeStore.old_codes)
+    current: Set[str]  # the tags bases carry now besides the table's, lowercased: the named rows' and old_codes'
 
 
 def _live(homes: dict, rows: List[dict]) -> Set[Tuple[str, str]]:
@@ -180,9 +194,17 @@ def _as_listed(row: dict) -> dict:
     return listed
 
 
-def _layout(rows: List[dict], roots: Iterable, learned: Optional[Dict[str, str]] = None) -> _Layout:
+def _layout(
+    rows: List[dict],
+    roots: Iterable,
+    learned: Optional[Dict[str, str]] = None,
+    old_codes: Optional[Dict[str, Iterable[str]]] = None,
+) -> _Layout:
     # The files listed only because their folder moves say nothing about where the homes are.
     tracked = [_as_listed(row) for row in rows if row.get("reason") != UNTRACKED]
+    olds = {str(code).lower(): {str(tag).lower() for tag in tags} for code, tags in (old_codes or {}).items()}
+    current = {_code(row).lower() for row in tracked if row.get("status") in NAMED and _code(row)}
+    current.update(tag for tags in olds.values() for tag in tags)
     homes = home_folders(tracked)
     libraries = tag_libraries(homes, tracked)
     live = _live(homes, tracked)
@@ -195,7 +217,8 @@ def _layout(rows: List[dict], roots: Iterable, learned: Optional[Dict[str, str]]
         if folder:
             paths.setdefault(_norm(folder), folder)
     layout = _Layout(
-        homes, libraries, home_keys, {key for key, _tag in live}, moving, tops, dict(learned or {}), {}, paths
+        homes, libraries, home_keys, {key for key, _tag in live}, moving, tops, dict(learned or {}), {}, paths,
+        olds, current - set(olds),
     )
     return layout._replace(following=_following(tracked, layout))
 
@@ -406,35 +429,38 @@ def _named_target(row: dict, folder: str, layout: _Layout) -> str:
     return ""
 
 
-def _restore_unnamed(row: dict) -> Optional[Tuple[str, List[str]]]:
-    """Undo an earlier plan's move of an unnamed row with its folder.
+def _restore_unnamed(row: dict) -> Optional[Tuple[str, List[str], str]]:
+    """Undo an earlier plan's move of an unnamed row with its folder (or its new tag).
 
-    Returns the folder it was moving to and the folder flags ("exists",
-    "collision") found for that move since; None for a row that was not moved so.
+    Returns the folder it was moving to (or ""), the folder flags ("exists",
+    "collision") found for that move since, and the name it was taking; None for
+    a row that was not planned so.
     """
     before = row.pop(BEFORE_MOVE, None)
     if not isinstance(before, dict):
         return None
     found = [flag for flag in row.get("flags") or [] if flag in FOLDER_FLAGS]
     target = str(row.pop("newFolder", None) or "")
+    stem = str(row.get("newStem") or "")
     for key in _UNNAMED_FIELDS:
         if key in before:
             row[key] = before[key]
         else:
             row.pop(key, None)
-    return target, found
+    return target, found, stem
 
 
-def restore_moved_rows(rows: Iterable[dict]) -> Dict[int, Tuple[str, List[str]]]:
-    """Give the unnamed rows an earlier ``plan_moves`` moved with their folder their own fields back.
+def restore_moved_rows(rows: Iterable[dict]) -> Dict[int, Tuple[str, List[str], str]]:
+    """Give the unnamed rows an earlier ``plan_moves`` moved with their folder (or gave their new tag)
+    their own fields back.
 
     For a caller that changes rows before planning again (a model edit), so it
     sees them as the dry run listed them. Returns, by ``id(row)``, the folder
-    each was moving to and the "exists"/"collision" flags found for that move
-    since: pass it to ``plan_moves(..., earlier=...)`` so a row moving there
-    again keeps them.
+    each was moving to, the "exists"/"collision" flags found for that move
+    since and the name it was taking: pass it to ``plan_moves(..., earlier=...)``
+    so a row planned the same way again keeps them.
     """
-    earlier: Dict[int, Tuple[str, List[str]]] = {}
+    earlier: Dict[int, Tuple[str, List[str], str]] = {}
     for row in rows:
         restored = _restore_unnamed(row)
         if restored is not None:
@@ -442,19 +468,51 @@ def restore_moved_rows(rows: Iterable[dict]) -> Dict[int, Tuple[str, List[str]]]
     return earlier
 
 
-def _move_with_folder(row: dict, target: str, folder_flags: List[str]) -> None:
-    """An unnamed row moves with its folder under its own name: a "change" of the folder only."""
+def _move_with_folder(row: dict, target: str, folder_flags: List[str], tag: str = "") -> None:
+    """An unnamed row moves with its folder (to ``target``, "" for none) under its own name, its old code
+    swapped for the current ``tag`` when one is given: a "change" of the folder and the tag only."""
     row[BEFORE_MOVE] = {key: copy.deepcopy(row[key]) for key in _UNNAMED_FIELDS if key in row}
     flags = list(row.get("flags") or [])
     flags += [flag for flag in folder_flags if flag not in flags]
-    row.update(
-        newFolder=target,
-        status="change",
-        newStem=row.get("oldStem"),
-        changed=["folder"],
-        flags=flags,
-        selected=not needs_review(flags),
-    )
+    old = str(row.get("oldStem") or "")
+    new = _with_tag(old, tag) if tag else old
+    changed = (["base"] if new != old else []) + (["folder"] if target else [])
+    row.update(status="change", newStem=new, changed=changed, flags=flags, selected=not needs_review(flags))
+    if target:
+        row["newFolder"] = target
+    if new != old:
+        row["parts"] = dict(row.get("parts") or {}, base=tag)
+
+
+def _with_tag(stem: str, tag: str) -> str:
+    """The stem with the tag in its closing "(...)" replaced, and nothing else."""
+    match = _BASE_SUFFIX.match(stem)
+    return stem[: match.start(2)] + tag + stem[match.end(2):] if match else stem
+
+
+def _is_tag(name: str, layout: _Layout) -> bool:
+    """Whether a name, lowercased, is a tag some base carries now: a type's, or one the rows and the
+    learned codes show; never an old code."""
+    return name not in layout.old_codes and (name in layout.current or type_by_tag(name) is not None)
+
+
+def _new_tag(row: dict, folder: str, target: str, layout: _Layout) -> str:
+    """The current tag for the old code at the end of an unnamed row's name, or "".
+
+    Only for a file that keeps its own name (``OWN_NAME_REASONS``), and only when it
+    moves (to ``target``) or sits in a folder named after a current tag, and the tag
+    is certain: the old code became exactly one tag, or the folder it ends up in is
+    named after one of the tags it became.
+    """
+    tags = layout.old_codes.get(parse_stem(str(row.get("oldStem") or "")).base.lower())
+    if not tags or row.get("status") != "kept" or row.get("reason") not in OWN_NAME_REASONS:
+        return ""
+    if not target and not _is_tag(_name(folder), layout):
+        return ""
+    if len(tags) == 1:
+        return next(iter(tags))
+    ends_in = _name(target or folder)
+    return ends_in if ends_in in tags else ""
 
 
 def plan_moves(
@@ -463,7 +521,8 @@ def plan_moves(
     skip_flags: Iterable[str] = ("base-conflict",),
     roots: Iterable = (),
     learned: Optional[Dict[str, str]] = None,
-    earlier: Optional[Dict[int, Tuple[str, List[str]]]] = None,
+    earlier: Optional[Dict[int, Tuple[str, List[str], str]]] = None,
+    old_codes: Optional[Dict[str, Iterable[str]]] = None,
 ) -> None:
     """Set ``newFolder`` on the rows that move (and drop it elsewhere).
 
@@ -485,23 +544,31 @@ def plan_moves(
     code its base had before the table) is no live home: the row goes where its
     new tag's files are, and the unnamed rows there follow when that old tag
     became one new tag. So a re-sort that only partly happened is finished.
+
+    ``old_codes`` is {old code: the tags it became} (``BaseCodeStore.old_codes``):
+    a file that keeps its own name takes the current tag for the old code its
+    name ends in where that is certain (``_new_tag``), and is then a "change".
     """
     skip = set(skip_flags)
     earlier = dict(earlier or {})
     earlier.update(restore_moved_rows(rows))
-    layout = _layout(rows, roots, learned)
+    layout = _layout(rows, roots, learned, old_codes)
     for row in rows:
         moved = bool(row.pop("newFolder", None))
         folder = str(row.get("folder") or "")
         here = _norm(folder)
         doubtful = any(str(flag).split(":", 1)[0] in skip for flag in row.get("flags") or [])
         if row.get("status") not in NAMED:
-            along = layout.moving.get(here) or layout.following.get(here)
-            if along and not doubtful and row.get("status") != "duplicate":
-                old_target, found = earlier.get(id(row), ("", []))
-                # Folder flags found for this very move still hold; for another target they do not apply.
-                same = bool(old_target) and _norm(old_target) == _norm(along)
-                _move_with_folder(row, along, found if same else [])
+            if doubtful or row.get("status") == "duplicate":
+                continue
+            along = layout.moving.get(here) or layout.following.get(here) or ""
+            tag = _new_tag(row, folder, along, layout)
+            if along or tag:
+                old_target, found, old_stem = earlier.get(id(row), ("", [], ""))
+                # Folder flags found for this very move still hold; for another target or name they do not apply.
+                same = id(row) in earlier and _norm(old_target) == _norm(along)
+                same = same and old_stem == (_with_tag(str(row.get("oldStem") or ""), tag) if tag else row.get("oldStem"))
+                _move_with_folder(row, along, found if same else [], tag)
             continue
         target = "" if doubtful else _row_target(row, folder, layout)
         if target and _norm(target) != here:
