@@ -415,7 +415,9 @@ def users_own_words(flags: List[str], decided: Set[str], title: str, version: st
 
 
 # Hints that only tell where a part of the name came from: the file stays ticked.
-INFO_FLAG_KINDS = frozenset({"maker-from-description", "creator-from-file-name", "file-not-in-release"})
+INFO_FLAG_KINDS = frozenset(
+    {"maker-from-description", "creator-from-file-name", "file-not-in-release", "base-from-folder", "base-from-name"}
+)
 
 
 def needs_review(flags) -> bool:

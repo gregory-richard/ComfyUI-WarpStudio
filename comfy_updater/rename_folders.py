@@ -35,7 +35,8 @@ before the table) takes the current tag for it when it moves, or sits in a
 folder named after a current tag, and that tag is certain: the old code became
 exactly one tag, or the folder it ends up in is named after one of the tags the
 code became (``flux2k9b`` was Klein 9B's and 9B-base's). Everything else in its
-name stays.
+name stays. A named file whose info has no base (found elsewhere) and that goes
+along with its folder into a folder named after a current tag takes that tag.
 """
 
 from __future__ import annotations
@@ -47,7 +48,7 @@ from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from .base_types import type_by_tag, type_of
 from .naming_check import needs_review
-from .naming_scheme import _BASE_SUFFIX, bare_name, parse_stem
+from .naming_scheme import _BASE_SUFFIX, PART_NAMES, NameParts, assemble, bare_name, parse_stem
 from .path_identity import path_key
 
 NAMED = ("change", "unchanged")
@@ -170,7 +171,7 @@ class _Layout(NamedTuple):
     learned: Dict[str, str]  # {base model: its learned code}, the code its files had before the table
     following: Dict[str, str]  # {normalised folder named after an old tag: where its files go} (see _following)
     paths: Dict[str, str]  # {normalised folder: the folder as the rows spell it}
-    old_codes: Dict[str, Set[str]]  # {old code: the tags it became}, lowercased (BaseCodeStore.old_codes)
+    old_codes: Dict[str, Dict[str, str]]  # {old code: {tag it became, lowercased: the tag}} (BaseCodeStore.old_codes)
     current: Set[str]  # the tags bases carry now besides the table's, lowercased: the named rows' and old_codes'
 
 
@@ -202,7 +203,7 @@ def _layout(
 ) -> _Layout:
     # The files listed only because their folder moves say nothing about where the homes are.
     tracked = [_as_listed(row) for row in rows if row.get("reason") != UNTRACKED]
-    olds = {str(code).lower(): {str(tag).lower() for tag in tags} for code, tags in (old_codes or {}).items()}
+    olds = {str(code).lower(): {str(tag).lower(): str(tag) for tag in tags} for code, tags in (old_codes or {}).items()}
     current = {_code(row).lower() for row in tracked if row.get("status") in NAMED and _code(row)}
     current.update(tag for tags in olds.values() for tag in tags)
     homes = home_folders(tracked)
@@ -510,9 +511,25 @@ def _new_tag(row: dict, folder: str, target: str, layout: _Layout) -> str:
     if not target and not _is_tag(_name(folder), layout):
         return ""
     if len(tags) == 1:
-        return next(iter(tags))
-    ends_in = _name(target or folder)
-    return ends_in if ends_in in tags else ""
+        return next(iter(tags.values()))
+    return tags.get(_name(target or folder), "")
+
+
+def _take_folder_tag(row: dict, target: str) -> None:
+    """A named row whose info has no base goes along with its folder to ``target``, named after a current
+    tag: it takes that tag, with a hint saying so."""
+    tag = os.path.basename(os.path.normpath(target))
+    parts = dict(row.get("parts") or {}, base=tag)
+    new = assemble(NameParts(**{name: str(parts.get(name) or "") for name in PART_NAMES}))
+    flags = [flag for flag in row.get("flags") or [] if flag != "empty:base"]
+    flags.append("base-from-folder")
+    changed = [part for part in row.get("changed") or [] if part not in ("base", "folder")]
+    if parse_stem(str(row.get("oldStem") or "")).base != tag:
+        changed.append("base")
+    row.update(
+        parts=parts, newStem=new, newFolder=target, changed=changed + ["folder"], flags=list(dict.fromkeys(flags)),
+        status="change", selected=not needs_review(flags),
+    )
 
 
 def plan_moves(
@@ -570,6 +587,11 @@ def plan_moves(
                 same = same and old_stem == (_with_tag(str(row.get("oldStem") or ""), tag) if tag else row.get("oldStem"))
                 _move_with_folder(row, along, found if same else [], tag)
             continue
+        if not doubtful and not _code(row):
+            along = layout.moving.get(here) or layout.following.get(here) or ""
+            if along and _is_tag(_name(along), layout):
+                _take_folder_tag(row, along)
+                continue
         target = "" if doubtful else _row_target(row, folder, layout)
         if target and _norm(target) != here:
             row["newFolder"] = target

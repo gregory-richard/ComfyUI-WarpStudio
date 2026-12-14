@@ -119,3 +119,13 @@ test("a found file whose applied name stays is unchanged and still labelled Foun
   assert.equal(isFound(fresh), true);
   assert.equal(isFound({ ...found, flags: [] }), false);
 });
+
+test("the tag of a file whose info names no base is only a hint", () => {
+  const tagged = { parts: { base: "qwen-2.1" }, status: "change", flags: ["base-from-folder"] };
+  assert.deepEqual(flagInfo("base-from-folder", tagged), {
+    level: "info",
+    text: 'Its info names no base model: the tag "qwen-2.1" is its folder\'s',
+  });
+  assert.equal(flagInfo("base-from-name", tagged).level, "info");
+  assert.equal(flagInfo("base-from-name", tagged).text, 'Its info names no base model: the tag "qwen-2.1" is the one its name ends in');
+});

@@ -307,7 +307,7 @@ class AppliedFoundTests(FoundCase):
         self.assertEqual(("unchanged", ["found:huggingface"]), (row["status"], row["flags"]))
 
     def test_an_applied_found_file_that_only_moves_is_ticked(self) -> None:
-        # Applied in Lora\\krea, which the next dry run moves to Lora\\krea2 (a library kept one folder per tag).
+        # Applied in Lora\krea, which the next dry run moves to Lora\krea2 (a library kept one folder per tag).
         krea, zit = self.lora / "krea", self.lora / "zit"
         titles = ("mirahollow", "miraglade", "mirafen")
         for n, title in enumerate(titles):
@@ -326,6 +326,83 @@ class AppliedFoundTests(FoundCase):
         self.assertEqual(("change", [], ["folder"]), (row["status"], row["flags"], row["changed"]))
         self.assertEqual(str(self.lora / "krea2"), row["newFolder"])
         self.assertTrue(row["selected"])
+
+
+class NoBaseTests(FoundCase):
+    """Info found elsewhere without a base: the tag is the folder's or the name's, if it is a current one."""
+
+    ANSWER = "title: lightning\noriginal:\nversion 1: 4step"
+    NAME = "lightx2v - lightning - 4step"
+
+    def found(self, where: str, stem: str) -> dict:
+        write_found(self.lora / where, stem, base="", creator="lightx2v", title="lightning", version="4step")
+        _client, rows = self.dry_run(FakeGenerator({"lightning": self.ANSWER}))
+        return self.row(rows, stem)
+
+    def test_the_tag_of_a_folder_named_after_a_current_tag(self) -> None:
+        row = self.found("qwen-2.1", "lightx2v - lightning 4step (qwen2.1)")
+        self.assertEqual(f"{self.NAME} (qwen-2.1)", row["newStem"])
+        self.assertEqual(["base-from-folder", "found:huggingface"], row["flags"])
+        self.assertEqual("", row["baseModel"])
+
+    def test_the_tag_its_name_ends_in(self) -> None:
+        row = self.found("misc", "lightx2v - lightning 4step (qwen-2.1)")
+        self.assertEqual(f"{self.NAME} (qwen-2.1)", row["newStem"])
+        self.assertEqual(["base-from-name", "found:huggingface"], row["flags"])
+
+    def test_the_folder_wins_over_the_name(self) -> None:
+        row = self.found("qwen-2", "lightx2v - lightning 4step (qwen-2.1)")
+        self.assertEqual(f"{self.NAME} (qwen-2)", row["newStem"])
+
+    def test_an_old_code_that_became_one_tag_gives_that_tag(self) -> None:
+        self.base_codes.learn("MiniMax H3", "mmh3")
+        row = self.found("mmh3", "lightx2v - lightning 4step (mmh3)")
+        self.assertEqual(f"{self.NAME} (minimax-h3)", row["newStem"])
+        self.assertIn("base-from-folder", row["flags"])
+
+    def test_never_an_old_code_of_two_types(self) -> None:
+        self.base_codes.learn("Qwen 2", "qwen2.1")
+        self.base_codes.learn("Qwen 2.1", "qwen2.1")
+        row = self.found("misc", "lightx2v - lightning 4step (qwen2.1)")
+        self.assertEqual(self.NAME, row["newStem"])
+        self.assertEqual(["empty:base", "found:huggingface"], row["flags"])
+
+    def test_an_unknown_tag_is_no_tag(self) -> None:
+        row = self.found("misc", "lightx2v - lightning 4step (zorkish)")
+        self.assertEqual(self.NAME, row["newStem"])
+        self.assertIn("empty:base", row["flags"])
+        self.assertNotIn("new-base-code", row["flags"])
+
+    def test_a_tag_only_a_hint_needs_no_look_once_applied(self) -> None:
+        stem = f"{self.NAME} (qwen-2.1)"
+        row = self.found("qwen-2.1", stem)
+        self.assertEqual(("unchanged", ["found:huggingface"]), (row["status"], row["flags"]))
+        self.decisions.lock_applied(row["modelId"], "lightning", "lightx2v", {row["versionId"]: "4step"}, {})
+        _client, rows = self.dry_run(FakeGenerator({"lightning": self.ANSWER}))
+        self.assertEqual([], self.row(rows, stem)["flags"])
+
+    def pruna(self, where: str) -> list:
+        """Two versions the naming model cannot tell apart, which keep their own names."""
+        self.base_codes.learn("Qwen 2", "qwen2.1")
+        self.base_codes.learn("Qwen 2.1", "qwen2.1")
+        for n, sha in enumerate((SHA_A, SHA_B)):
+            write_found(self.lora / where, f"prunaai - {n}step - v0.2 (qwen2.1)", base="", creator="prunaai",
+                        title="pqimage", version=f"pq v{n}", sha256=sha)
+        generator = FakeGenerator({"pqimage": "title: pq image\noriginal:\nversion 1: v0.2\nversion 2: v0.2"})
+        _client, rows = self.dry_run(generator)
+        named = [self.row(rows, f"prunaai - {n}step - v0.2 (qwen2.1)") for n in range(2)]
+        self.assertEqual(["file", "file"], [row.get("nameSource") for row in named])
+        return named
+
+    def test_versions_named_after_their_files_take_no_old_code(self) -> None:
+        for n, row in enumerate(self.pruna("misc")):
+            self.assertEqual(f"prunaai - {n}step - v0.2", row["newStem"])
+            self.assertIn("empty:base", row["flags"])
+
+    def test_versions_named_after_their_files_take_the_tag_of_their_folder(self) -> None:
+        for n, row in enumerate(self.pruna("qwen-2.1")):
+            self.assertEqual(f"prunaai - {n}step - v0.2 (qwen-2.1)", row["newStem"])
+            self.assertEqual(["base-from-folder", "found:huggingface"], row["flags"])
 
 
 class RunTogetherTitleTests(FoundCase):

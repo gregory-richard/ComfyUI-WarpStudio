@@ -302,20 +302,31 @@ class BaseCodeStore(_JsonStore):
         with self._lock:
             return {**self._codes, **self._overrides}
 
+    def _now(self) -> dict[str, str]:
+        """{base model the library knows: the tag it carries now}. Call with the lock held."""
+        return {base: self._resolve(base) or "" for base in {*self._codes, *self._overrides, *self._seen}}
+
+    def current_tags(self) -> dict[str, str]:
+        """{tag, lowercased: the tag} for every tag a base carries now: the table's types', and the
+        tags of the bases this library knows (one you typed as you typed it). Never an old code."""
+        with self._lock:
+            tags = {base_type.tag.lower(): base_type.tag for base_type in all_types()}
+            tags.update((tag.lower(), tag) for tag in self._now().values() if tag)
+            return tags
+
     def old_codes(self) -> dict[str, set[str]]:
         """{a code learned before the table that no base carries any more, lowercased: the tags its
-        bases carry now, lowercased}: "zit" -> {"z-image-turbo"}; a code two types shared names both
-        ("flux2k9b" -> the Klein 9B and 9B-base tags). A code that is still a tag ("pony", NoobAI's
-        old code and Pony's tag) is no old code."""
+        bases carry now}: "zit" -> {"z-image-turbo"}; a code two types shared names both ("flux2k9b"
+        -> the Klein 9B and 9B-base tags). A code that is still a tag ("pony", NoobAI's old code and
+        Pony's tag) is no old code."""
+        current = self.current_tags()
         with self._lock:
-            now = {base: self._resolve(base) or "" for base in {*self._codes, *self._overrides, *self._seen}}
-            current = {base_type.tag.lower() for base_type in all_types()}
-            current.update(tag.lower() for tag in now.values() if tag)
+            now = self._now()
             old: dict[str, set[str]] = {}
             for base, code in self._codes.items():
                 key = code.lower()
-                if key not in current and now[base]:
-                    old.setdefault(key, set()).add(now[base].lower())
+                if key not in current and now.get(base):
+                    old.setdefault(key, set()).add(now[base])
             return old
 
     def meet(self, bases: Iterable[str]) -> None:

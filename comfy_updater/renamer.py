@@ -1053,6 +1053,8 @@ def _group_rows(
     # ("zit"), which version names still use.
     known_bases = base_codes.met()
     old_codes = base_codes.raw_codes()
+    # For a file whose info names no base: the tags it may be filed under.
+    current_tags, old_tags = base_codes.current_tags(), base_codes.old_codes()
     rows: List[dict] = []
     for slot, members in pending.slot_members:
         version_live = _find_version(group.model, slot.version_id) or {}
@@ -1090,7 +1092,11 @@ def _group_rows(
             )
             row_base = named_base or slot.base_model
             code = base_codes.code(row_base) if row_base else None
-            if code is None:
+            if not row_base:
+                # No base in its info (found elsewhere, say): the tag it is filed under, when that is certain.
+                code, hint = _tag_of_file(entry.folder.name, entry.stem, current_tags, old_tags)
+                flags.extend([hint] if hint else [])
+            elif code is None:
                 code = answer.bases.get(row_base, "")
                 flags.append("new-base-code")
             parts = NameParts(
@@ -1157,12 +1163,37 @@ def _group_rows(
     _names_from_files(rows, lambda row: bool(set(model_decision) & {"title", "creator"}) or row["key"] in decided_keys)
     applied = model_decision.get("locked") is True
     for row in rows:
-        if row["status"] == "unchanged" and (applied or row["key"] in decided_keys):
-            # Found elsewhere, but its name was applied (or is the version you typed) and stays:
-            # nothing left to judge.
-            row["flags"] = [flag for flag in row["flags"] if not flag.startswith(FOUND_FLAG)]
+        if row["status"] == "unchanged":
+            # Where a tag came from says nothing about a name that stays.
+            row["flags"] = [flag for flag in row["flags"] if flag not in _TAG_HINTS]
+            if applied or row["key"] in decided_keys:
+                # Found elsewhere, but its name was applied (or is the version you typed) and stays:
+                # nothing left to judge.
+                row["flags"] = [flag for flag in row["flags"] if not flag.startswith(FOUND_FLAG)]
         row["selected"] = row["status"] == "change" and not needs_review(row["flags"])
     return rows
+
+
+# Hints on a row whose info names no base, saying where its tag came from (``_tag_of_file``).
+_TAG_HINTS = ("base-from-folder", "base-from-name")
+
+
+def _tag_of_file(folder: str, stem: str, current: Dict[str, str], old: Dict[str, Set[str]]) -> Tuple[str, str]:
+    """The tag a file whose info names no base is filed under, and the hint saying where it came from.
+
+    Its folder's name, else the tag its current name ends in: when that is a tag a
+    base carries now (``current``, ``BaseCodeStore.current_tags``), or an old code
+    that became exactly one (``old``, ``BaseCodeStore.old_codes``). Never an old
+    code itself. ("", "") when neither gives one.
+    """
+    for name, hint in ((folder, _TAG_HINTS[0]), (parse_stem(stem).base, _TAG_HINTS[1])):
+        key = name.lower()
+        if key in current:
+            return current[key], hint
+        tags = old.get(key) or set()
+        if len(tags) == 1:
+            return next(iter(tags)), hint
+    return "", ""
 
 
 def _names_from_files(rows: List[dict], decided: Optional[Callable[[dict], bool]] = None) -> None:
@@ -1170,7 +1201,8 @@ def _names_from_files(rows: List[dict], decided: Optional[Callable[[dict], bool]
 
     Only when every clashing file's current name has a creator and a title and
     the names that come out differ from each other; otherwise the clash stays
-    flagged. The base code is still Civitai's. A name the user decided (a title,
+    flagged. The base code is still Civitai's (or the tag the file is filed
+    under, ``_tag_of_file``), never the code the name ends in. A name the user decided (a title,
     creator or version) is never replaced: then the clash stays flagged.
     """
     clashing = [row for row in rows if "version-clash" in (row.get("flags") or [])]
@@ -1181,11 +1213,12 @@ def _names_from_files(rows: List[dict], decided: Optional[Callable[[dict], bool]
         own = parse_stem(str(row.get("oldStem") or ""))
         if not own.creator or not own.title:
             return
-        base = str((row.get("parts") or {}).get("base") or own.base)
+        # Civitai's tag (or the one the file is filed under): never the code its name ends in, maybe an old one.
+        base = str((row.get("parts") or {}).get("base") or "")
         parts = NameParts(
             creator=format_part(own.creator), title=format_part(own.title), version=format_part(own.version), base=base,
         )
-        if _parts_flags(parts):
+        if [flag for flag in _parts_flags(parts) if flag != "empty:base"]:  # no tag stays flagged as it was
             return
         named.append((row, parts))
     stems = [assemble(parts).lower() for _row, parts in named]

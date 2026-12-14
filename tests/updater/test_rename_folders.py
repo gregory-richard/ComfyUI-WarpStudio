@@ -658,6 +658,50 @@ class OwnNameTagTests(unittest.TestCase):
             self.assertFalse(stuck["selected"])
 
 
+class TaglessRowTests(unittest.TestCase):
+    """A named file whose info has no base takes the tag of the folder named after a current tag it moves into."""
+
+    OLD = {"qwen2.1": {"qwen-2", "qwen-2.1"}}
+
+    def tagless(self, where: str) -> dict:
+        found = row("lightning", where, "", flags=["empty:base", "found:huggingface"], old_base="qwen2.1")
+        found["newStem"] = "lightx2v - lightning"
+        found["parts"]["creator"] = "lightx2v"
+        return found
+
+    def qwen_library(self, *extra) -> list:
+        rows = [row(f"qwen {n}", "qwen2.1", "qwen-2.1", old_base="qwen2.1") for n in range(4)]
+        rows += [row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(3)]
+        return rows + list(extra)
+
+    def test_it_takes_the_tag_of_the_folder_it_moves_into(self) -> None:
+        found = self.tagless("qwen2.1")
+        plan_moves(self.qwen_library(found), old_codes=self.OLD)
+        self.assertEqual(folder("qwen-2.1"), found["newFolder"])
+        self.assertEqual("lightx2v - lightning (qwen-2.1)", found["newStem"])
+        self.assertEqual("qwen-2.1", found["parts"]["base"])
+        self.assertEqual(["found:huggingface", "base-from-folder"], found["flags"])
+        self.assertEqual(["base", "folder"], found["changed"])
+        self.assertFalse(found["selected"])  # found elsewhere: still the user's to judge
+
+    def test_a_folder_that_stays_gives_no_tag(self) -> None:
+        found = self.tagless("misc")
+        plan_moves(self.qwen_library(found), old_codes=self.OLD)
+        self.assertNotIn("newFolder", found)
+        self.assertEqual(("lightx2v - lightning", ""), (found["newStem"], found["parts"]["base"]))
+        self.assertIn("empty:base", found["flags"])
+
+    def test_a_folder_of_your_own_moving_to_its_tag_gives_that_tag(self) -> None:
+        # Lora\chars is the Illustrious home and becomes Lora\illustrious.
+        found = self.tagless("chars")
+        rows = [row(f"ill {n}", "chars", "illustrious", old_base="ill") for n in range(4)]
+        rows += [row(f"pony {n}", "pony", "pony", status="unchanged") for n in range(4)]
+        plan_moves(rows + [found])
+        self.assertEqual(folder("illustrious"), rows[0]["newFolder"])
+        self.assertEqual(folder("illustrious"), found["newFolder"])
+        self.assertEqual("lightx2v - lightning (illustrious)", found["newStem"])
+
+
 class FolderFlagTests(unittest.TestCase):
     def test_a_name_taken_in_the_target_folder_is_flagged(self) -> None:
         stray = row("stray", "ill", "pony", old_base="ill")

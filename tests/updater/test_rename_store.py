@@ -185,6 +185,26 @@ class RenameStoreTests(unittest.TestCase):
             store.override("ZImageTurbo", "zit")  # typed back by hand: a tag again
             self.assertEqual({"krea2": {"kr"}}, store.old_codes())
 
+    def test_current_tags_are_the_tags_bases_carry_now(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            store.learn("ZImageTurbo", "zit")  # an old code: the table's tag now
+            store.learn("Zork 9", "zork")  # a base the table does not know
+            store.override("SDXL 1.0", "SDXL")  # typed by hand, as typed
+            tags = store.current_tags()
+            self.assertEqual("z-image-turbo", tags["z-image-turbo"])
+            self.assertEqual("qwen-2.1", tags["qwen-2.1"])  # a type of the table the library never met
+            self.assertEqual("zork", tags["zork"])
+            self.assertEqual("SDXL", tags["sdxl"])
+            self.assertNotIn("zit", tags)
+
+    def test_old_codes_keep_the_case_of_a_tag_you_typed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            store.learn("SDXL 1.0", "xl")
+            store.override("SDXL 1.0", "SDXL")
+            self.assertEqual({"xl": {"SDXL"}}, store.old_codes())
+
     def test_all_includes_the_table(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             store = BaseCodeStore(Path(tmpdir))

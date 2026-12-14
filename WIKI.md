@@ -967,8 +967,9 @@ too old to have Generate Text cannot run the renamer; the view says so.
    name, two versions or two models by one creator that would get the same name
    or title (the naming model is asked once more first), a version whose own
    name names another base, a new base code. A maker taken from the
-   description, a creator taken from your file name, or a file that is not in
-   the Civitai release is only a hint: the row stays ticked. Some fixes have one
+   description, a creator taken from your file name, a file that is not in the
+   Civitai release, or a tag taken from the folder or the file's own name (its
+   info names no base) is only a hint: the row stays ticked. Some fixes have one
    right answer and are made without asking: "v1.0" becomes "v1", "high noise"
    becomes "high", and a version that only names the base is left out. The new
    name is under the current one, with the changed words marked. You can **Edit**
@@ -1070,6 +1071,15 @@ Which tag a file gets, in order:
 3. for a base model the table does not know, the tag the rename learned or the
    rule suggests. Bases the library has met are remembered, so the Base codes
    list shows them.
+
+A file whose info names no base model (info found outside Civitai, say) keeps
+the tag it is filed under: its folder's name when that is a tag some base
+carries now, else the tag its name ends in when that is one. An old code counts
+only when it became exactly one tag (`mmh3` gives `minimax-h3`); one that two
+types shared (`qwen2.1`) gives no tag, unless the file goes along with its
+folder into a folder named after a tag. A hint under the row says where the tag
+came from; the hint alone leaves the row ticked. With no tag from either, the
+name has no tag and is not applied until you give it one.
 
 `base_codes.json` holds your codes. The first start with this version copies an
 old file to `base_codes.before-types.json` beside it.

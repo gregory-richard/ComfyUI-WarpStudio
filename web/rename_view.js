@@ -216,6 +216,10 @@ export function flagInfo(flag, row, rows, caseSensitive) {
       };
     case "file-not-in-release":
       return { level: "info", text: "This file is not in the Civitai release (a conversion or a re-upload?)" };
+    case "base-from-folder":
+      return { level: "info", text: `Its info names no base model: the tag "${parts.base || ""}" is its folder's` };
+    case "base-from-name":
+      return { level: "info", text: `Its info names no base model: the tag "${parts.base || ""}" is the one its name ends in` };
     case "found":
       return {
         level: "info",
