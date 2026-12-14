@@ -2876,6 +2876,9 @@ def _reassemble_row(row: dict, model_decision: dict, decisions, base_codes) -> N
         if name in model_decision:
             parts[name] = format_part(model_decision[name])
             decided.add(name)
+    if decided:
+        # The model's name is yours now, no longer the file's: Apply locks it as for any name you typed.
+        row.pop("nameSource", None)
     version = file_decision.get("version")
     if version is None:
         version = decisions.version(row.get("versionId") or "")

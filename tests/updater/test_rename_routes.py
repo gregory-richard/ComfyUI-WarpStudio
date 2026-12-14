@@ -1023,6 +1023,79 @@ class RenameRouteHelperTests(unittest.TestCase):
         self.assertEqual({}, recovered_path_mapping(None, {"done": ["a"], "skipped": []}, "finish"))
 
 
+class ApplyRoundTripTests(unittest.TestCase):
+    """Dry run, edit, Apply, dry run again: what was applied is what the next dry run lists, unchanged."""
+
+    def setUp(self) -> None:
+        from comfy_updater.rename_store import AnswerCache
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.data = root / "data"
+        self.data.mkdir()
+        self.lora = root / "loras"
+        self.roots = {"lora": [self.lora]}
+        self.decisions = DecisionStore(self.data)
+        self.base_codes = BaseCodeStore(self.data)
+        self.base_codes.override("Krea 2", "krea2")
+        self.cache = AnswerCache(self.data)
+
+    def dry_run(self, models, generator) -> list:
+        from comfy_updater.renamer import run_dry_run
+        from test_renamer_naming import FakeClient, no_progress
+
+        _summary, rows = run_dry_run(
+            self.roots, FakeClient(models), generator, decisions=self.decisions, base_codes=self.base_codes,
+            cache=self.cache, clip_name="q.safetensors", progress=no_progress, emit=lambda row: None, control=None,
+        )
+        return rows
+
+    def apply(self, rows: list) -> None:
+        """What Apply does for the ticked change rows: rename the files, then the follow-ups."""
+        steps = []
+        for row in rows:
+            if row["status"] != "change":
+                continue
+            folder = Path(row["folder"])
+            for suffix in (".safetensors", ".civitai.info"):
+                source = folder / (row["oldStem"] + suffix)
+                target = Path(row.get("newFolder") or folder) / (row["newStem"] + suffix)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source.rename(target)
+                steps.append({"kind": "rename", "from": str(source), "to": str(target), "entry": row["key"]})
+        done = sorted({step["entry"] for step in steps})
+        apply_followups(rows, steps, {"done": done, "skipped": []}, data_dir=self.data, decisions=self.decisions,
+                        base_codes=self.base_codes)
+
+    def pinewave(self) -> tuple:
+        """Two versions the naming model cannot tell apart: they keep their own names."""
+        from test_renamer_naming import FakeGenerator, live_file, live_model, live_version, write_entry
+
+        write_entry(self.lora, "maker - pine - high (krea2)", 830, 8301, "h1")
+        write_entry(self.lora, "maker - pine - low (krea2)", 830, 8302, "h2")
+        models = {830: live_model(830, "Pinewave", "maker", "LORA", [
+            live_version(8301, "V1 - High", "Krea 2", [live_file(1, "h1")]),
+            live_version(8302, "V1 - Low", "Krea 2", [live_file(2, "h2")]),
+        ])}
+        generator = FakeGenerator({"Pinewave": "title: pinewave\noriginal:\nversion 1: v1\nversion 2: v1"})
+        rows = self.dry_run(models, generator)
+        self.assertEqual(["file", "file"], [row.get("nameSource") for row in rows])
+        return models, generator, rows
+
+    def test_a_title_you_typed_for_versions_named_after_their_files_stays_applied(self) -> None:
+        models, generator, rows = self.pinewave()
+        self.decisions.set_model("830", title="Pine Wave")
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="830")
+        self.assertEqual(["maker - pine wave - high (krea2)", "maker - pine wave - low (krea2)"],
+                         sorted(row["newStem"] for row in rows))
+        self.apply(rows)
+        again = self.dry_run(models, generator)
+        self.assertEqual([("unchanged", [])] * 2, [(row["status"], row["flags"]) for row in again])
+        self.assertEqual(["maker - pine wave - high (krea2)", "maker - pine wave - low (krea2)"],
+                         sorted(row["oldStem"] for row in again))
+
+
 class _Response:
     def __init__(self, chunks, status=200, length=None) -> None:
         self.chunks = chunks
