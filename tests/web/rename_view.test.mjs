@@ -129,3 +129,12 @@ test("the tag of a file whose info names no base is only a hint", () => {
   assert.equal(flagInfo("base-from-name", tagged).level, "info");
   assert.equal(flagInfo("base-from-name", tagged).text, 'Its info names no base model: the tag "qwen-2.1" is the one its name ends in');
 });
+
+test("a file whose old code was two types' and whose folder held both needs a look", () => {
+  const unsure = { status: "kept", reason: "not-on-civitai", oldStem: "me - k (flux2k9b)", newStem: "me - k (flux2k9b)", flags: ["base-unsure:flux2k9b"] };
+  assert.equal(sectionOf(unsure), "look");
+  assert.equal(sectionOf({ ...unsure, flags: [] }), "kept");
+  const info = flagInfo("base-unsure:flux2k9b", unsure);
+  assert.equal(info.level, "warn");
+  assert.match(info.text, /"flux2k9b"/);
+});

@@ -216,6 +216,11 @@ export function flagInfo(flag, row, rows, caseSensitive) {
       };
     case "file-not-in-release":
       return { level: "info", text: "This file is not in the Civitai release (a conversion or a re-upload?)" };
+    case "base-unsure":
+      return {
+        level: "warn",
+        text: `Its name ends in "${arg}", the old code of more than one base type, and its folder holds files of more than one of them, so it stays where it is. End its name in the right tag, then run a dry run again`,
+      };
     case "base-from-folder":
       return { level: "info", text: `Its info names no base model: the tag "${parts.base || ""}" is its folder's` };
     case "base-from-name":
@@ -292,7 +297,8 @@ export function isFound(row) {
 export function sectionOf(row) {
   const status = row?.status;
   if (status === "error" || status === "duplicate") return "look";
-  if (status === "kept") return "kept";
+  // A kept file is flagged only when it needs you (base-unsure): then it needs a look.
+  if (status === "kept") return (row.flags || []).length ? "look" : "kept";
   if ((row.flags || []).length) return "look";
   if (status === "change") return "change";
   return "unchanged";

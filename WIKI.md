@@ -1011,6 +1011,10 @@ The dry run lists these as kept, with the reason:
   Civitai type does not fit the folder (a text encoder in `unet`, say).
 - Files kept with **Keep current name** in an earlier version; ticking one renames it after all.
 
+A file of the first two kinds whose name ends in an old code still gets the
+current tag where that is certain, and is then listed as a change: see
+**Folders follow tags** below.
+
 Two kinds are left alone without being listed:
 
 - Files without Civitai metadata: no `.civitai.info` with a model and version
@@ -1121,16 +1125,22 @@ it. In such a library:
 - A file that keeps its own name goes along with its folder, unless its name
   ends in another tag (or an old code that became one): then it goes to that
   tag's folder, as the named files do. A mixed folder splits: `Lora\flux2`
-  becomes the Klein 9B folder, and its Klein 9B-base, 4B and Z-Image Base files,
-  yours too, go to theirs.
+  becomes the Klein 9B folder, and its Klein 9B-base, 4B and Z-Image Base files
+  go to theirs, yours too when their names end in their tag.
 - A file that keeps its own name (not on Civitai, its release gone, not the
-  release's main file, or no Civitai info) and ends in an old code takes the
-  current tag when it moves, or sits in the folder of a current tag, and that
-  tag is certain: the old code became exactly one tag (`(krea2)` becomes
-  `(krea-2)`), or the folder it ends up in is named after one of the tags the
-  code became (`flux2k9b` was the code of Klein 9B and Klein 9B-base). The rest
-  of its name stays, and it is listed as a change. A name you chose to keep,
-  and a file in a folder of your own that does not move, keep their tag.
+  release's main file, its Civitai type does not fit the folder, or no Civitai
+  info) and ends in an old code takes the current tag when it moves, or sits in
+  the folder of a current tag, and that tag is certain: the old code became
+  exactly one tag (`(krea2)` becomes `(krea-2)`), or the folder it ends up in is
+  named after one of the tags the code became (`flux2k9b` was the code of Klein
+  9B and Klein 9B-base) and its folder holds no named files of the other. The
+  rest of its name stays, and it is listed as a change. A name you chose to
+  keep, and a file in a folder of your own that does not move, keep their tag.
+- When its folder holds named files of more than one of the tags its old code
+  became (`(flux2k9b)` in a `Lora\flux2` of Klein 9B and 9B-base LoRAs), the
+  file is not guessed into either: it stays where it is under its name, under
+  **Needs a look**, and so does the old folder. End its name in the right tag
+  and run the dry run again; it then goes to that tag's folder.
 
 The dry run lists each move as a line, "from → to · N files", or "N of M files"
 when Apply will move fewer (rows unticked or blocked). **Apply** creates the new

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from comfy_updater.base_types import type_of
 from comfy_updater.path_identity import path_key
-from comfy_updater.naming_check import base_conflict, base_named_by
+from comfy_updater.naming_check import base_conflict, base_named_by, needs_review
 from comfy_updater.naming_scheme import bare_name, parse_stem
 from comfy_updater.rename_apply import apply_steps, plan
 from comfy_updater.rename_folders import (
@@ -737,9 +737,30 @@ class MixedFolderTests(unittest.TestCase):
         for r in named:
             with self.subTest(r["oldStem"]):
                 self.assertEqual(folder(r["parts"]["base"]), r["newFolder"])
-        # The folder becomes Klein 9B's: what keeps its name goes along, an old code of two types taking that tag.
-        self.assertEqual((folder("flux.2-klein-9b"), "me - klein 0 (flux.2-klein-9b)"), planned["me - klein 0 (flux2k9b)"])
+        # The folder becomes Klein 9B's, but held 9B-base files too: a file whose old code was both
+        # types' is not guessed into either. It stays, for you to look at.
+        unsure = own[0]
+        self.assertEqual((None, "me - klein 0 (flux2k9b)"), planned["me - klein 0 (flux2k9b)"])
+        self.assertEqual(("kept", ["base-unsure:flux2k9b"], False), (unsure["status"], unsure["flags"], unsure["selected"]))
+        self.assertTrue(needs_review(unsure["flags"]))
+        # A code that is no old code goes along under its own name, as before.
         self.assertEqual((folder("flux.2-klein-9b"), "me - odd (flux1k9b)"), planned["me - odd (flux1k9b)"])
+
+    def test_a_file_unsure_of_its_type_is_listed_as_it_was_when_planned_again(self) -> None:
+        own = self.stale()
+        rows = self.named(renamed=False) + own + self.others()
+        plan_moves(rows, old_codes=self.OLD)
+        plan_moves(rows)  # without the old codes: nothing is known about "flux2k9b"
+        self.assertEqual(kept_row("me - klein 0 (flux2k9b)", "flux2"), own[0])
+
+    def test_a_file_in_a_tag_folder_that_holds_both_its_types_keeps_its_tag(self) -> None:
+        # Lora\flux.2-klein-9b holds a 9B-base file too (it splits out): "flux2k9b" is not certain there.
+        named = [row(f"klein {n}", "flux.2-klein-9b", "flux.2-klein-9b", status="unchanged") for n in range(4)]
+        named.append(row("klein base", "flux.2-klein-9b", "flux.2-klein-9b-base", old_base="flux.2-klein-9b"))
+        sits = kept_row("me - klein (flux2k9b)", "flux.2-klein-9b")
+        plan_moves(named + [sits] + self.others(), old_codes=self.OLD)
+        self.assertEqual(("kept", "me - klein (flux2k9b)", ["base-unsure:flux2k9b"]), (sits["status"], sits["newStem"], sits["flags"]))
+        self.assertNotIn("newFolder", sits)
 
     def test_a_later_dry_run_plans_the_same(self) -> None:
         first = self.plan(self.named(renamed=False), self.stale())
