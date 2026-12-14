@@ -119,14 +119,15 @@
       "architecture": "Flux",
       "textEncoders": ["CLIP-L", "T5-XXL"],
       "vae": "Flux.1 VAE",
-      "loraFrom": [],
+      "loraFrom": ["flux.1"],
       "local": true,
       "sources": [
         "Civitai basemodel.constants.ts: ecosystem Flux1Kontext",
         "ComfyUI supported_models.py: Flux",
-        "https://huggingface.co/black-forest-labs/FLUX.1-Kontext-dev"
+        "https://huggingface.co/black-forest-labs/FLUX.1-Kontext-dev",
+        "https://huggingface.co/black-forest-labs/FLUX.1-Kontext-dev/discussions/19"
       ],
-      "notes": "Editing model; [dev] weights are downloadable (Civitai's hosted generation is external). Uncertain: Flux.1 dev LoRAs are often reported to work partly on Kontext, but Civitai records no crossover, so none is recorded."
+      "notes": "Editing model; [dev] weights are downloadable (Civitai's hosted generation is external). Flux.1 D LoRAs load on Kontext; style and speed LoRAs are reported to apply (huggingface.co/black-forest-labs/FLUX.1-Kontext-dev/discussions/19); character LoRAs untested. One way only: Civitai records no crossover, and none for Kontext LoRAs on Flux.1."
     },
     {
       "tag": "flux.2-dev",
@@ -429,15 +430,16 @@
       "architecture": "Ideogram46",
       "textEncoders": ["Qwen3-VL 8B"],
       "vae": "Flux.2 VAE (own latent statistics)",
-      "loraFrom": [],
+      "loraFrom": ["ideogram-4.0"],
       "local": true,
       "sources": [
         "Civitai basemodel.constants.ts: ecosystem Ideogram",
         "ComfyUI supported_models.py: Ideogram46",
+        "ComfyUI supported_models.py: Ideogram46 extends Ideogram4 (same image model, adds ref_in_channels)",
         "comfy/latent_formats.py: Ideogram46",
         "https://huggingface.co/ideogram-ai/ideogram-4.6-dev"
       ],
-      "notes": "Ideogram 4.6 Dev, 9.3B, weights released 2026-12-09 (gated, non-commercial). Own latent normalisation and a reference-image input. Uncertain: whether 4.0 LoRAs partly work on it; no crossover recorded."
+      "notes": "Ideogram 4.6 Dev, 9.3B, weights released 2026-12-09 (gated, non-commercial). Own latent normalisation and a reference-image input. 4.0 LoRAs load on 4.6 (ComfyUI's Ideogram46 extends Ideogram4); no published reports on output quality yet. One way only: a 4.6 LoRA may carry keys for the reference input, which 4.0 lacks."
     },
     {
       "tag": "boogu-image",

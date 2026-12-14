@@ -149,6 +149,16 @@ def test_distilled_and_base_cross_both_ways():
         assert lora_fits(base_tag, distilled_tag) is True, base
 
 
+def test_decided_one_way_crossovers():
+    # Ideogram 4.6 extends ComfyUI's Ideogram4 (adding a reference input), so 4.0 LoRAs load on it;
+    # Flux.1 D LoRAs load on Kontext. Neither goes the other way round, and Civitai records neither.
+    pairs = [("Ideogram 4.0", "Ideogram 4.6"), ("Flux.1 D", "Flux.1 Kontext")]
+    for lora_base, model_base in pairs:
+        lora_tag, model_tag = type_of(lora_base).tag, type_of(model_base).tag
+        assert lora_fits(lora_tag, model_tag) is True, (lora_base, model_base)
+        assert lora_fits(model_tag, lora_tag) is False, (model_base, lora_base)
+
+
 def test_civitai_crossovers_are_kept():
     wan21, wan22 = type_of("Wan Video 14B t2v").tag, type_of("Wan Video 2.2 T2V-A14B").tag
     assert lora_fits(wan21, wan22) is True
