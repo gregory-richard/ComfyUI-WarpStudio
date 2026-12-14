@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { canEditName, flagInfo, folderMoveText, folderMoves, foundLink, isFound, listsFlags, reasonText, sectionOf } from "../../web/rename_view.js";
+import { canEditName, cardIdOf, flagInfo, folderMoveText, folderMoves, foundLink, isFound, listsFlags, modelCards, reasonText, sectionOf, tagChoiceText, tagPayload } from "../../web/rename_view.js";
 
 const row = (key, folder, oldStem, newStem) => ({
   key,
@@ -145,7 +145,33 @@ test("a file whose old code was two types' and whose own info does not say which
   assert.match(info.text, /"flux2k9b"/);
   // Held wherever it is, whatever its folder holds: the hint names no folder as the reason.
   assert.doesNotMatch(info.text, /its folder holds/);
-  assert.match(info.text, /Rename the file so its name ends in the right tag/);
+  assert.match(info.text, /Pick its tag, or keep it as it is/);
+  assert.equal(info.action, "pick-tag"); // the line offers the code's tags (row.baseTags) and a keep
+});
+
+test("your choice for a held file goes for the file alone, and its line says what you chose", () => {
+  const held = {
+    status: "kept", reason: "no-civitai-info", key: "path:k", fileKey: "path:k", modelId: "", oldStem: "me - k (flux2k9b)",
+    newStem: "me - k (flux2k9b)", flags: ["base-unsure:flux2k9b"], baseTags: ["flux.2-klein-9b", "flux.2-klein-9b-base"],
+  };
+  // Never its model's decision: a file without Civitai info has none.
+  assert.deepEqual(tagPayload("j", held, "flux.2-klein-9b-base"), { jobId: "j", fileKey: "path:k", tag: "flux.2-klein-9b-base" });
+  assert.deepEqual(tagPayload("j", held, ""), { jobId: "j", fileKey: "path:k", tag: "" });
+  assert.deepEqual(tagPayload("j", held, null), { jobId: "j", fileKey: "path:k", askAgain: true });
+  assert.equal(tagChoiceText(held), ""); // still held: its flag says so
+  const picked = { ...held, status: "change", newStem: "me - k (flux.2-klein-9b-base)", flags: [], tagChoice: "flux.2-klein-9b-base" };
+  assert.equal(sectionOf(picked), "change");
+  assert.match(tagChoiceText(picked), /You picked its tag: flux\.2-klein-9b-base/);
+  const kept = { ...held, flags: [], tagChoice: "" };
+  assert.equal(sectionOf(kept), "kept");
+  assert.match(tagChoiceText(kept), /You keep it as it is/);
+  assert.equal(tagChoiceText({ ...held, flags: [], tagChoice: undefined }), "");
+});
+
+test("a file without a model is a card of its own, drawn again by that card's id", () => {
+  assert.equal(cardIdOf({ modelId: "602", key: "a" }), "m:602");
+  assert.equal(cardIdOf({ modelId: "", key: "path:x" }), "r:path:x");
+  assert.deepEqual(modelCards([{ modelId: "", key: "path:x", status: "kept", flags: [] }]).map((card) => card.id), ["r:path:x"]);
 });
 
 test("a found file listed without its found flag still opens its source from the Found label", () => {

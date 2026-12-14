@@ -1807,6 +1807,20 @@ def _mark_info_tags(rows: List[dict], entries: List[Entry], base_codes: BaseCode
             row["infoTag"] = format_part(code)
 
 
+def mark_tag_choices(rows: Iterable[dict], decisions: DecisionStore) -> None:
+    """Your per-file decision for a file that keeps its own name and ends in an old code two types shared
+    (``tagChoice``): the tag you picked for it, or "" to keep it as it is (``DecisionStore.set_file(tag=...)``);
+    dropped when there is none. ``rename_folders.plan_moves`` checks the code and the tag."""
+    for row in rows:
+        if row.get("reason") not in OWN_NAME_REASONS:
+            continue
+        tag = decisions.file(str(row.get("fileKey") or "")).get("tag")
+        if isinstance(tag, str):
+            row["tagChoice"] = tag
+        else:
+            row.pop("tagChoice", None)
+
+
 def place_moves(
     rows: List[dict],
     roots: Iterable[Path] = (),
@@ -2008,6 +2022,7 @@ def run_dry_run(
             rows.extend(unsure)
             for row in unsure:
                 emit(row)  # a file without Civitai info whose name ends in an old code two types shared
+            mark_tag_choices(rows, decisions)
             for row in place_moves(rows, renamed_roots(roots), learned=learned, listed=listed, old_codes=old_codes):
                 emit(row)  # a file without Civitai info, listed because its folder moves
             stop.set()

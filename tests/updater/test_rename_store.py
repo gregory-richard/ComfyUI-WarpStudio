@@ -77,6 +77,22 @@ class RenameStoreTests(unittest.TestCase):
             reloaded.ask_again("7", [], ["file:700"])
             self.assertEqual({}, DecisionStore(Path(tmpdir)).file("file:700"))
 
+    def test_the_tag_you_pick_for_a_file_is_kept_per_file(self) -> None:
+        # A file whose name ends in an old code two types shared: the tag you picked, or "" to keep it as it is.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = DecisionStore(Path(tmpdir))
+            store.set_file("path:d:\\loras\\flux2\\me - k (flux2k9b).safetensors", tag="flux.2-klein-9b-base")
+            store.set_file("file:900", version="v1")
+            store.set_file("file:900", tag="")
+            reloaded = DecisionStore(Path(tmpdir))
+            self.assertEqual({"tag": "flux.2-klein-9b-base"}, reloaded.file("path:d:\\loras\\flux2\\me - k (flux2k9b).safetensors"))
+            self.assertEqual({"version": "v1", "tag": ""}, reloaded.file("file:900"))
+            reloaded.forget_tag("file:900")  # Ask again on the file
+            self.assertEqual({"version": "v1"}, DecisionStore(Path(tmpdir)).file("file:900"))
+            reloaded.set_file("file:900", tag="flux.2-klein-9b")
+            reloaded.ask_again("9", [], ["file:900"])  # Ask again on its model forgets it too
+            self.assertEqual({}, DecisionStore(Path(tmpdir)).file("file:900"))
+
     def test_empty_locked_versions_survive_reload(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             store = DecisionStore(Path(tmpdir))

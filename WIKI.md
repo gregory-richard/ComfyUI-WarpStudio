@@ -1168,13 +1168,22 @@ such a library:
   not from its folder, nor from the files beside it, nor from what an earlier
   Apply moved. Every dry run lists it under **Needs a look**, unticked, and
   leaves it where it is under its name; its old folder stays while it is there.
-  Rename the file so its name ends in the right tag (`(flux.2-klein-9b-base)`)
-  and run the dry run again: it then goes to that tag's folder as above (its
-  home, or a folder of that tag that holds files), also after the rest of its
-  old folder was applied and moved. A file without
-  Civitai info is listed then only when its folder moves: one left in a folder
-  that stays, move yourself. All this holds in any library, kept one folder
-  per tag or not, except the move to the tag's folder.
+  You decide it on its line (open its **!**):
+  - Click one of the tags its code became (`flux.2-klein-9b`,
+    `flux.2-klein-9b-base`): the file is renamed to end in that tag, ticked,
+    and filed like your other files of that tag, as above.
+  - Or click **Keep as it is**: it keeps its name and its place, and leaves
+    **Needs a look**.
+
+  Your choice is kept for that file, by later dry runs too, and its line says
+  what you chose. **Ask again** on that line (or on its model) forgets it, and
+  the file is held again. Renaming the file yourself so its name ends in the
+  right tag (`(flux.2-klein-9b-base)`) works too: run the dry run again and it
+  goes to that tag's folder as above (its home, or a folder of that tag that
+  holds files), also after the rest of its old folder was applied and moved. A
+  file without Civitai info is listed then only when its folder moves: one left
+  in a folder that stays, move yourself. All this holds in any library, kept
+  one folder per tag or not, except the move to the tag's folder.
 
 The dry run lists each move as a line, "from → to · N files", or "N of M files"
 when Apply will move fewer (rows unticked or blocked). **Apply** creates the new

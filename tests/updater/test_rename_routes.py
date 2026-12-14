@@ -27,6 +27,7 @@ from comfy_updater.routes import (
     _normalize_config_payload,
     _normalize_decision_payload,
     _short_error,
+    _tag_problem,
     RENAME_DRY_RUN_JOB,
     apply_followups,
     download_naming_model,
@@ -38,6 +39,8 @@ from comfy_updater.routes import (
     run_apply,
     update_check_job_paths,
     reassemble_rows,
+    retag_rows,
+    save_tag_decision,
     recovered_path_mapping,
     rename_job_problem,
     rename_status,
@@ -1244,6 +1247,119 @@ class ApplyRoundTripTests(unittest.TestCase):
             ["me - pine - high (krea2)", "me - pine - low (krea2)"],
             sorted(row["newStem"] for row in self.dry_run(models, apart) if row["versionId"] != "8303"),
         )
+
+
+class HeldFileDecisionTests(unittest.TestCase):
+    """A file held for its old code of two types (base-unsure): you pick one of its tags, or keep it as it
+    is, per file; Ask again undoes it."""
+
+    def setUp(self) -> None:
+        from comfy_updater.civitai_client import CivitaiRequestError
+        from comfy_updater.rename_store import AnswerCache
+        from test_renamer_naming import live_file, live_model, live_version, write_entry
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        data = root / "data"
+        data.mkdir()
+        self.lora = root / "loras"
+        self.roots = {"lora": [self.lora]}
+        self.decisions = DecisionStore(data)
+        self.base_codes = BaseCodeStore(data)
+        self.base_codes.learn("Flux.2 Klein 9B", "flux2k9b")
+        self.base_codes.learn("Flux.2 Klein 9B-base", "flux2k9b")
+        self.cache = AnswerCache(data)
+        # Lora\flux2, the Klein 9B home (it moves), beside Lora\anima; a file gone from Civitai in it, and
+        # one of yours without Civitai info in Lora\Mine, both ending in "flux2k9b".
+        flux2, anima, mine = self.lora / "flux2", self.lora / "anima", self.lora / "Mine"
+        versions = []
+        for n in range(1, 4):
+            write_entry(flux2, f"maker - glow - v{n} (flux2k9b)", 600, 6000 + n, f"g{n}", base="Flux.2 Klein 9B")
+            versions.append(live_version(6000 + n, f"v{n}", "Flux.2 Klein 9B", [live_file(n, f"g{n}")]))
+            write_entry(anima, f"maker - dawn - v{n} (anima)", 601, 6010 + n, f"h{n}", base="Anima")
+        write_entry(flux2, "other - gone - v1 (flux2k9b)", 602, 6021, "gz")
+        mine.mkdir()
+        (mine / "my klein (flux2k9b).safetensors").write_bytes(b"mine")
+        self.models = {
+            600: live_model(600, "Glow", "maker", "LORA", versions),
+            601: live_model(601, "Dawn", "maker", "LORA", [
+                live_version(6010 + n, f"v{n}", "Anima", [live_file(10 + n, f"h{n}")]) for n in range(1, 4)
+            ]),
+            602: CivitaiRequestError("404 Not Found.", status=404),
+        }
+
+    def dry_run(self) -> list:
+        from comfy_updater.renamer import run_dry_run
+        from test_renamer_naming import FakeClient, FakeGenerator, no_progress
+
+        generator = FakeGenerator({
+            "Glow": "title: glow\noriginal:\nversion 1: v1\nversion 2: v2\nversion 3: v3",
+            "Dawn": "title: dawn\noriginal:\nversion 1: v1\nversion 2: v2\nversion 3: v3",
+        })
+        _summary, rows = run_dry_run(
+            self.roots, FakeClient(self.models), generator, decisions=self.decisions, base_codes=self.base_codes,
+            cache=self.cache, clip_name="q.safetensors", progress=no_progress, emit=lambda row: None, control=None,
+        )
+        return rows
+
+    @staticmethod
+    def row(rows: list, start: str) -> dict:
+        return next(row for row in rows if row["oldStem"].startswith(start))
+
+    def decide(self, rows: list, file_key: str, **payload) -> list:
+        """What the panel's choice on the file does: checked, saved, the dry run planned again."""
+        payload = _normalize_decision_payload(dict(payload, jobId="j", fileKey=file_key))
+        mine = [row for row in rows if row.get("fileKey") == file_key]
+        self.assertEqual("", _tag_problem(payload, mine, self.base_codes.old_codes()))
+        save_tag_decision(self.decisions, payload)
+        return retag_rows(rows, self.decisions, self.base_codes, {}, file_key=file_key)
+
+    def test_a_tag_you_pick_renames_the_file_now_and_on_the_next_dry_run(self) -> None:
+        rows = self.dry_run()
+        gone = self.row(rows, "other - gone")
+        self.assertEqual((["base-unsure:flux2k9b"], ["flux.2-klein-9b", "flux.2-klein-9b-base"]), (gone["flags"], gone["baseTags"]))
+        changed = self.decide(rows, gone["fileKey"], tag="flux.2-klein-9b-base")
+        self.assertIn(gone, changed)
+        # Its folder moves: it goes where its tag's files go, as a named 9B-base file there would.
+        picked = ("change", "other - gone - v1 (flux.2-klein-9b-base)", str(self.lora / "flux.2-klein-9b-base"), [], True)
+        state = lambda row: (row["status"], row["newStem"], row.get("newFolder"), row["flags"], row["selected"])  # noqa: E731
+        self.assertEqual(picked, state(gone))
+        self.assertEqual(picked, state(self.row(self.dry_run(), "other - gone")))
+        # Ask again on the file: held again, now and on the next dry run.
+        self.decide(rows, gone["fileKey"], askAgain=True)
+        self.assertEqual(("kept", ["base-unsure:flux2k9b"], None), (gone["status"], gone["flags"], gone.get("tagChoice")))
+        self.assertEqual(["base-unsure:flux2k9b"], self.row(self.dry_run(), "other - gone")["flags"])
+
+    def test_a_file_you_keep_as_it_is_leaves_needs_a_look(self) -> None:
+        rows = self.dry_run()
+        mine = self.row(rows, "my klein")
+        self.assertEqual(("no-civitai-info", "", ["base-unsure:flux2k9b"]), (mine["reason"], mine["modelId"], mine["flags"]))
+        self.decide(rows, mine["fileKey"], tag="")
+        kept = ("kept", "my klein (flux2k9b)", None, [], "")
+        state = lambda row: (row["status"], row["newStem"], row.get("newFolder"), row["flags"], row.get("tagChoice"))  # noqa: E731
+        self.assertEqual(kept, state(mine))
+        self.assertEqual(kept, state(self.row(self.dry_run(), "my klein")))
+
+    def test_ask_again_on_its_model_forgets_the_tag_too(self) -> None:
+        rows = self.dry_run()
+        gone = self.row(rows, "other - gone")
+        self.decide(rows, gone["fileKey"], tag="flux.2-klein-9b")
+        model_rows = [row for row in rows if str(row.get("modelId")) == gone["modelId"]]
+        save_decision(self.decisions, {"modelId": gone["modelId"], "askAgain": True}, model_rows)
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id=gone["modelId"])
+        self.assertEqual(("kept", ["base-unsure:flux2k9b"]), (gone["status"], gone["flags"]))
+
+    def test_a_choice_must_be_one_of_the_tags_of_a_held_files_code(self) -> None:
+        rows = self.dry_run()
+        old = self.base_codes.old_codes()
+        gone, glow = self.row(rows, "other - gone"), self.row(rows, "maker - glow - v1")
+        self.assertTrue(_tag_problem({"fileKey": gone["fileKey"], "tag": "sdxl"}, [gone], old))
+        self.assertTrue(_tag_problem({"fileKey": glow["fileKey"], "tag": "flux.2-klein-9b"}, [glow], old))  # named
+        self.assertTrue(_tag_problem({"fileKey": "path:nowhere", "tag": ""}, [], old))
+        self.assertEqual("", _tag_problem({"fileKey": gone["fileKey"], "askAgain": True}, [gone], old))
+        self.assertEqual("", _tag_problem({"fileKey": gone["fileKey"], "tag": "FLUX.2-Klein-9B"}, [gone], old))
+        self.assertEqual({"jobId": "j", "fileKey": "f", "tag": ""}, _normalize_decision_payload({"jobId": "j", "fileKey": "f", "tag": ""}))
 
 
 class _Response:

@@ -84,7 +84,7 @@ MIN_SHARE_OF_FOLDER = 0.5
 # An unnamed row that moves with its folder keeps its own fields here, so planning again can
 # restore it whatever happened to it since (a model edit re-assembles "change" rows).
 BEFORE_MOVE = "beforeMove"
-_UNNAMED_FIELDS = ("status", "reason", "newStem", "parts", "changed", "flags", "selected", "beforeKeep")
+_UNNAMED_FIELDS = ("status", "reason", "newStem", "parts", "changed", "flags", "selected", "beforeKeep", "baseTags")
 # A named row whose info has no base that took the tag of the folder it moves into keeps its own fields
 # here, for the same reason (``_take_folder_tag``). Not ``BEFORE_MOVE``: its name is still a named one.
 BEFORE_TAG = "beforeTag"
@@ -589,18 +589,33 @@ def _old_code_tag(row: dict, layout: _Layout) -> Tuple[str, str]:
     return (tags[info], "") if info in tags else ("", code)
 
 
+def _your_tag(row: dict, layout: _Layout) -> Optional[str]:
+    """Your decision for a file whose name ends in an old code two types shared (``tagChoice``, stamped
+    from ``DecisionStore.set_file(tag=...)``): the one of the tags that code became you picked, or "" to
+    keep it as it is. None without one, or for one that names none of those tags."""
+    choice = row.get("tagChoice")
+    if not isinstance(choice, str):
+        return None
+    tags = layout.old_codes.get(parse_stem(str(row.get("oldStem") or "")).base.lower()) or {}
+    if len(tags) < 2:
+        return None
+    return tags.get(choice.lower()) if choice else ""
+
+
 def _own_tag(row: dict, layout: _Layout) -> str:
-    """The current tag an unnamed row's name stands for: the tag it ends in, or the one its old code
-    stands for certainly (``_old_code_tag``). "" for a code no base carries, or an old code of two tags
-    nothing settles."""
-    return _name_tag(row, layout) or _old_code_tag(row, layout)[0]
+    """The current tag an unnamed row's name stands for: the tag it ends in, the one you picked for its
+    old code (``_your_tag``), or the one its old code stands for certainly (``_old_code_tag``). "" for a
+    code no base carries, or an old code of two tags nothing settles."""
+    return _name_tag(row, layout) or _your_tag(row, layout) or _old_code_tag(row, layout)[0]
 
 
 def _unsure(row: dict, layout: _Layout) -> str:
     """The old code a file that keeps its own name (``OWN_NAME_REASONS``) ends in when two types shared it
-    and its own info does not say which, or "". Such a file is held wherever it is (``_hold_unsure``):
-    where it sits, and what was applied beside it, say nothing about its type."""
+    and neither its own info nor you say which, or "". Such a file is held wherever it is
+    (``_hold_unsure``): where it sits, and what was applied beside it, say nothing about its type."""
     if row.get("status") != "kept" or row.get("reason") not in OWN_NAME_REASONS:
+        return ""
+    if _your_tag(row, layout) is not None:
         return ""
     return _old_code_tag(row, layout)[1]
 
@@ -608,12 +623,15 @@ def _unsure(row: dict, layout: _Layout) -> str:
 def _new_tag(row: dict, folder: str, target: str, layout: _Layout) -> str:
     """The current tag for the old code at the end of an unnamed row's name, or "".
 
-    Only for a file that keeps its own name (``OWN_NAME_REASONS``), and only when it
-    moves (to ``target``) or sits in a folder named after a current tag, and the tag
-    is certain (``_old_code_tag``).
+    Only for a file that keeps its own name (``OWN_NAME_REASONS``): the tag you
+    picked for it, wherever it is; else only when it moves (to ``target``) or sits in
+    a folder named after a current tag, and the tag is certain (``_old_code_tag``).
     """
     if row.get("status") != "kept" or row.get("reason") not in OWN_NAME_REASONS:
         return ""
+    picked = _your_tag(row, layout)
+    if picked:
+        return picked
     if not target and not _is_tag(_name(folder), layout):
         return ""
     return _old_code_tag(row, layout)[0]
@@ -628,7 +646,7 @@ def _stray_target(row: dict, folder: str, layout: _Layout) -> str:
     the tag that the rows know of, never to a new one. "" where it stays."""
     if row.get("status") != "kept" or row.get("reason") not in OWN_NAME_REASONS:
         return ""
-    tag = _name_tag(row, layout)
+    tag = _name_tag(row, layout) or _your_tag(row, layout) or ""
     parent = _norm(os.path.dirname(folder))
     if not tag or parent not in layout.libraries:
         return ""
@@ -644,14 +662,14 @@ def _stray_target(row: dict, folder: str, layout: _Layout) -> str:
     return "" if not target or _norm(target) == here else target
 
 
-def _hold_unsure(row: dict, code: str) -> None:
+def _hold_unsure(row: dict, code: str, tags: Iterable[str]) -> None:
     """A row whose old ``code`` two types shared, with nothing to say which (``_unsure``): it stays where
-    it is under its own name, unticked, flagged for the user (and restorable like a row that moved with
-    its folder)."""
+    it is under its own name, unticked, flagged for the user, who may pick one of the ``tags`` the code
+    became (``baseTags``) or keep it as it is (and restorable like a row that moved with its folder)."""
     row[BEFORE_MOVE] = {key: copy.deepcopy(row[key]) for key in _UNNAMED_FIELDS if key in row}
     flags = list(row.get("flags") or [])
     flags.append(f"base-unsure:{code}")
-    row.update(flags=list(dict.fromkeys(flags)), selected=False)
+    row.update(flags=list(dict.fromkeys(flags)), selected=False, baseTags=sorted(tags))
 
 
 def _take_folder_tag(row: dict, target: str) -> None:
@@ -718,9 +736,11 @@ def plan_moves(
         if row.get("status") not in NAMED:
             if doubtful or row.get("status") == "duplicate":
                 continue
+            if _your_tag(row, layout) == "":
+                continue  # you keep it as it is: where it is, under its name
             unsure = _unsure(row, layout)
             if unsure:
-                _hold_unsure(row, unsure)
+                _hold_unsure(row, unsure, layout.old_codes[unsure.lower()].values())
                 continue
             along = layout.moving.get(here) or layout.following.get(here) or ""
             if along:

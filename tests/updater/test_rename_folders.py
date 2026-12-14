@@ -644,6 +644,51 @@ class OwnNameTagTests(unittest.TestCase):
         self.assertEqual(([], "me - klein mine (flux2k9b)"), (elsewhere["flags"], elsewhere["newStem"]))
         self.assertEqual(["base-unsure:flux2k9b"], odd["flags"])
 
+    def test_a_held_file_offers_the_tags_its_code_became(self) -> None:
+        held = kept_row("me - klein (flux2k9b)", "Mine")
+        rows = self.klein_rows(held)
+        plan_moves(rows, old_codes=self.OLD)
+        self.assertEqual(["flux.2-klein-9b", "flux.2-klein-9b-base"], held["baseTags"])
+        restore_moved_rows(rows)
+        self.assertEqual(kept_row("me - klein (flux2k9b)", "Mine"), held)
+
+    def test_a_tag_you_picked_renames_the_file_and_files_it_like_that_tag(self) -> None:
+        # tagChoice is your per-file decision (DecisionStore.set_file(tag=...)): wherever the file is.
+        pick = "flux.2-klein-9b-base"
+        along = dict(kept_row("me - klein (flux2k9b)", "flux2"), tagChoice=pick)  # its folder moves: it splits out
+        mine = dict(kept_row("me - klein mine (flux2k9b)", "Mine"), tagChoice=pick)  # no folder of its tag yet
+        favorite = dict(kept_row("me - klein fav (flux2k9b)", "Favorites"), tagChoice="FLUX.2-Klein-9B")
+        fav = [row("fav anima", "Favorites", "anima", status="unchanged")]
+        plan_moves(self.klein_rows(along, mine, favorite, *fav), old_codes=self.OLD)
+        self.assertEqual((folder(pick), "me - klein (flux.2-klein-9b-base)", ["base", "folder"], [], True),
+                         (along["newFolder"], along["newStem"], along["changed"], along["flags"], along["selected"]))
+        for renamed, tag in ((mine, pick), (favorite, "flux.2-klein-9b")):  # renamed where they are
+            with self.subTest(renamed["oldStem"]):
+                self.assertEqual(("change", ["base"], [], True), (renamed["status"], renamed["changed"], renamed["flags"], renamed["selected"]))
+                self.assertTrue(renamed["newStem"].endswith(f"({tag})"))
+                self.assertNotIn("newFolder", renamed)
+
+    def test_a_file_you_keep_as_it_is_stays_where_it_is_under_its_name(self) -> None:
+        kept = dict(kept_row("me - klein (flux2k9b)", "flux2"), tagChoice="")  # though its folder moves
+        mine = dict(kept_row("me - klein mine (flux2k9b)", "Mine", reason=UNTRACKED), tagChoice="")
+        plan_moves(self.klein_rows(kept, mine), old_codes=self.OLD)
+        self.assertEqual(dict(kept_row("me - klein (flux2k9b)", "flux2"), tagChoice=""), kept)
+        self.assertEqual(dict(kept_row("me - klein mine (flux2k9b)", "Mine", reason=UNTRACKED), tagChoice=""), mine)
+
+    def test_a_choice_that_is_no_tag_of_the_code_holds_it_still(self) -> None:
+        odd = dict(kept_row("me - klein (flux2k9b)", "Mine"), tagChoice="sdxl")
+        rows = self.klein_rows(odd)
+        plan_moves(rows, old_codes=self.OLD)
+        self.assertEqual(["base-unsure:flux2k9b"], odd["flags"])
+        # Ask again: the choice forgotten, the next plan holds the file again.
+        picked = dict(kept_row("me - klein mine (flux2k9b)", "Mine"), tagChoice="flux.2-klein-9b")
+        rows = self.klein_rows(picked)
+        plan_moves(rows, old_codes=self.OLD)
+        self.assertEqual("change", picked["status"])
+        picked.pop("tagChoice")
+        plan_moves(rows, old_codes=self.OLD)
+        self.assertEqual(("kept", ["base-unsure:flux2k9b"]), (picked["status"], picked["flags"]))
+
     def test_a_file_of_yours_ending_in_a_current_tag_stays_where_named_files_of_its_tag_stay(self) -> None:
         # Lora\\Favorites is a folder of yours holding named LoRAs of several tags, and no home: they stay,
         # and so do your files of those tags beside them. No folder is made for them.

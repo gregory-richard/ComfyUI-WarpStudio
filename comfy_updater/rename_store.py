@@ -154,7 +154,11 @@ class DecisionStore(_JsonStore):
         with self._lock:
             return dict(self._files.get(_clean(file_key), {}))
 
-    def set_file(self, file_key: str, *, version: Optional[str] = None, keep: Optional[bool] = None) -> None:
+    def set_file(
+        self, file_key: str, *, version: Optional[str] = None, keep: Optional[bool] = None, tag: Optional[str] = None
+    ) -> None:
+        """``tag``: for a file whose name ends in an old code two types shared, the tag you picked for it,
+        or "" to keep it as it is (``rename_folders.plan_moves``)."""
         key = _clean(file_key)
         if not key:
             return
@@ -164,7 +168,22 @@ class DecisionStore(_JsonStore):
                 record["version"] = version
             if keep is not None:
                 record["keep"] = bool(keep)
+            if tag is not None:
+                record["tag"] = tag
             self._files[key] = record
+            self._save()
+
+    def forget_tag(self, file_key: str) -> None:
+        """Ask again on a file you picked a tag for (or kept as it is): it waits for you to decide again."""
+        key = _clean(file_key)
+        with self._lock:
+            if key not in self._files or "tag" not in self._files[key]:
+                return
+            record = {name: value for name, value in self._files[key].items() if name != "tag"}
+            if record:
+                self._files[key] = record
+            else:
+                self._files.pop(key)
             self._save()
 
     def lock_applied(
@@ -246,6 +265,8 @@ def _file_record(record: Any) -> dict:
         cleaned["keep"] = record["keep"]
     if record.get("ownName") is True:
         cleaned["ownName"] = True
+    if isinstance(record.get("tag"), str):
+        cleaned["tag"] = record["tag"]
     return cleaned
 
 

@@ -219,7 +219,8 @@ export function flagInfo(flag, row, rows, caseSensitive) {
     case "base-unsure":
       return {
         level: "warn",
-        text: `Its name ends in "${arg}", the old code of more than one base type, and nothing says which it is, so it stays where it is. Rename the file so its name ends in the right tag, then run a dry run again`,
+        text: `Its name ends in "${arg}", the old code of more than one base type, and nothing says which it is, so it stays where it is. Pick its tag, or keep it as it is:`,
+        action: "pick-tag",
       };
     case "base-from-folder":
       return { level: "info", text: `Its info names no base model: the tag "${parts.base || ""}" is its folder's` };
@@ -356,12 +357,35 @@ function cardOrder(rows) {
 
 /* One card per model, in the order the models first appear; a row without a
    model id gets a card of its own. {id, rows, section, rank} */
+/* A row's card: its model's, or its own for a file without a model (no Civitai info). */
+export function cardIdOf(row) {
+  const model = row?.modelId == null ? "" : String(row.modelId);
+  return model ? `m:${model}` : `r:${row?.key}`;
+}
+
+/* What you chose for a file whose name ends in an old code two types shared (row.tagChoice: the tag
+   you picked, or "" for as it is), once it is no longer held; "" while it is, or without a choice. */
+export function tagChoiceText(row) {
+  if (typeof row?.tagChoice !== "string" || (row.flags || []).some((flag) => flagParts(flag)[0] === "base-unsure")) return "";
+  return row.tagChoice
+    ? `You picked its tag: ${row.tagChoice}. Ask again to decide anew.`
+    : "You keep it as it is, under its name and where it is. Ask again to decide anew.";
+}
+
+/* The decision for that file alone, never its model's (a file without Civitai info has none):
+   a tag of its code, "" to keep it as it is, or null to ask again. */
+export function tagPayload(jobId, row, choice) {
+  const payload = { jobId, fileKey: row.fileKey };
+  if (choice === null) payload.askAgain = true;
+  else payload.tag = choice;
+  return payload;
+}
+
 export function modelCards(rows) {
   const cards = new Map();
   for (const row of rows || []) {
     if (!row) continue;
-    const model = row.modelId == null ? "" : String(row.modelId);
-    const id = model ? `m:${model}` : `r:${row.key}`;
+    const id = cardIdOf(row);
     if (!cards.has(id)) cards.set(id, { id, rows: [] });
     cards.get(id).rows.push(row);
   }
@@ -952,18 +976,17 @@ export function renderRenameView(container, deps) {
     saveSelection();
     if (done) done();
     notify(null);
-    redrawCards(new Set((data.rows || []).map((row) => String(row.modelId))));
+    redrawCards(new Set((data.rows || []).map(cardIdOf)));
     updateSelectionUi();
   }
 
-  /* The cards of these models drawn again in place, from the rows as they are now. */
-  function redrawCards(modelIds) {
+  /* These cards drawn again in place, from the rows as they are now. */
+  function redrawCards(cardIds) {
     const visible = filterRows(store.rows, deps.filter?.(), store.byKey);
-    for (const id of modelIds) {
-      const cardId = `m:${id}`;
+    for (const cardId of cardIds) {
       const el = container.querySelector(`[data-rn-card="${cssEscape(cardId)}"]`);
       if (!el) continue; // not on screen: a later render shows it
-      const card = modelCards(visible.filter((row) => String(row.modelId) === id))[0];
+      const card = modelCards(visible.filter((row) => cardIdOf(row) === cardId))[0];
       if (!card) {
         el.remove();
         continue;
@@ -1501,6 +1524,11 @@ export function renderRenameView(container, deps) {
       messages.push(`<div class="cu-issue-msg"${row.status === "error" ? ' data-level="block"' : ""}>${esc(reasonText(row, store.byKey))}</div>`);
       if (listsFlags(row)) for (const flag of row.flags || []) messages.push(flagHtml(flag, row, isLocked));
     }
+    const chosen = tagChoiceText(row);
+    if (chosen && !removing) {
+      messages.push(`<div class="cu-issue-msg" data-level="info">${esc(chosen)}</div>`);
+      actions.push(iconButton("forget-tag", "refresh", "Ask again (forget your choice: the file waits for you to decide)"));
+    }
     const quiet = row.status === "unchanged" || row.status === "kept";
     // A line that needs a look shows its buttons; the others show them on hover.
     const attention = messages.length > 0 || removing || store.editing === row.key;
@@ -1546,6 +1574,10 @@ export function renderRenameView(container, deps) {
       }
     } else if (info.action === "base-link") {
       action = ` <button class="cu-text-btn" data-rn-action="base-link" data-rn-base="${esc(row.baseModel || "")}">Base codes</button>`;
+    } else if (info.action === "pick-tag" && row.fileKey) {
+      const tags = (row.baseTags || []).filter((tag) => typeof tag === "string" && tag);
+      action = tags.map((tag) => ` <button class="cu-inline-btn" data-rn-action="pick-tag" data-rn-tag="${esc(tag)}"${disabledIf(isLocked)} title="${esc(`End its name in (${tag}) and file it with that tag's files`)}">${esc(tag)}</button>`).join("");
+      action += ` <button class="cu-inline-btn" data-rn-action="keep-tag"${disabledIf(isLocked)} title="Keep its name and its place, and stop asking">Keep as it is</button>`;
     } else if (info.action === "found-link") {
       action = ` <a class="cu-text-btn" href="${esc(row.foundUrl)}" target="_blank" rel="noreferrer noopener" title="${esc(row.foundUrl)}">Open</a>`;
     }
@@ -1706,6 +1738,9 @@ export function renderRenameView(container, deps) {
       case "keep": if (row) decide({ jobId: store.jobId, modelId: row.modelId, fileKey: row.fileKey, keep: true }); break;
       case "unkeep": if (row) decide({ jobId: store.jobId, modelId: row.modelId, fileKey: row.fileKey, keep: false }); break;
       case "ask-again": if (row) decide({ jobId: store.jobId, modelId: row.modelId, askAgain: true }); break;
+      case "pick-tag": if (row) decide(tagPayload(store.jobId, row, target.dataset.rnTag || "")); break;
+      case "keep-tag": if (row) decide(tagPayload(store.jobId, row, "")); break;
+      case "forget-tag": if (row) decide(tagPayload(store.jobId, row, null)); break;
       case "use-maker":
         if (row) decide({ jobId: store.jobId, modelId: row.modelId, creator: row.parts?.creator || "" });
         break;
