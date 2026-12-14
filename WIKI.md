@@ -997,9 +997,12 @@ Your edits are remembered per model and win over the naming model on every
 later dry run. Applied names are locked: a creator retitling the model on
 Civitai does not bring up a new name for files you already renamed, until you
 click **Ask again**. Only a name taken from Civitai (or from the info found
-elsewhere) or typed by you is locked. A file that keeps its own name, because
-its release is gone or the naming model could not tell its versions apart,
-locks nothing.
+elsewhere) or typed by you locks the model's name. A file whose release is gone
+locks nothing. Versions the naming model could not tell apart keep their own
+names, and never lock the model's: once you applied one, or a name of another
+file of the model, later dry runs keep that file's own name whatever the naming
+model says, until you type a title, creator or version for it or click **Ask
+again**.
 
 #### What is not renamed
 

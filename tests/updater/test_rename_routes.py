@@ -43,6 +43,7 @@ from comfy_updater.routes import (
     rename_status,
     reveal_command,
     reveal_response,
+    save_decision,
 )
 
 
@@ -1041,15 +1042,25 @@ class ApplyRoundTripTests(unittest.TestCase):
         self.base_codes.override("Krea 2", "krea2")
         self.cache = AnswerCache(self.data)
 
-    def dry_run(self, models, generator) -> list:
+    def dry_run(self, models, generator, client=None) -> list:
         from comfy_updater.renamer import run_dry_run
         from test_renamer_naming import FakeClient, no_progress
 
         _summary, rows = run_dry_run(
-            self.roots, FakeClient(models), generator, decisions=self.decisions, base_codes=self.base_codes,
+            self.roots, client or FakeClient(models), generator, decisions=self.decisions, base_codes=self.base_codes,
             cache=self.cache, clip_name="q.safetensors", progress=no_progress, emit=lambda row: None, control=None,
         )
         return rows
+
+    def edit(self, rows: list, model_id: str, **payload) -> None:
+        """What the panel's edit does: the decision saved, the model's rows re-assembled."""
+        model_rows = [row for row in rows if str(row.get("modelId")) == model_id]
+        save_decision(self.decisions, dict(payload, modelId=model_id), model_rows)
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id=model_id)
+
+    @staticmethod
+    def names(rows: list) -> list:
+        return sorted((row["newStem"], row["status"], tuple(row["flags"])) for row in rows)
 
     def apply(self, rows: list) -> None:
         """What Apply does for the ticked change rows: rename the files, then the follow-ups."""
@@ -1094,6 +1105,111 @@ class ApplyRoundTripTests(unittest.TestCase):
         self.assertEqual([("unchanged", [])] * 2, [(row["status"], row["flags"]) for row in again])
         self.assertEqual(["maker - pine wave - high (krea2)", "maker - pine wave - low (krea2)"],
                          sorted(row["oldStem"] for row in again))
+
+    def test_versions_found_elsewhere_and_named_after_their_files_leave_needs_a_look_once_applied(self) -> None:
+        from test_renamer_found import SHA_A, SHA_B, NoCivitai, write_found
+        from test_renamer_naming import FakeGenerator
+
+        self.base_codes.learn("Qwen 2", "qwen2.1")
+        self.base_codes.learn("Qwen 2.1", "qwen2.1")
+        for n, sha in enumerate((SHA_A, SHA_B)):
+            write_found(self.lora / "qwen-2.1", f"prunaai - {n}step - v0.2 (qwen2.1)", base="", creator="prunaai",
+                        title="pqimage", version=f"pq v{n}", sha256=sha)
+        generator = FakeGenerator({"pqimage": "title: pq image\noriginal:\nversion 1: v0.2\nversion 2: v0.2"})
+        rows = self.dry_run({}, generator, NoCivitai())
+        self.assertEqual([("change", "file")] * 2, [(row["status"], row.get("nameSource")) for row in rows])
+        self.apply(rows)
+        self.assertEqual({}, self.decisions.model(rows[0]["modelId"]))  # never the model's name
+        again = self.dry_run({}, generator, NoCivitai())
+        self.assertEqual(
+            [("prunaai - 0step - v0.2 (qwen-2.1)", "unchanged", ()), ("prunaai - 1step - v0.2 (qwen-2.1)", "unchanged", ())],
+            self.names(again),
+        )
+        self.assertTrue(all(row["foundUrl"] for row in again))  # still labelled Found
+
+    def renamed_pinewave(self) -> tuple:
+        """Two versions named after their files, renamed for the new tag, and applied."""
+        from test_renamer_naming import FakeGenerator, live_file, live_model, live_version, write_entry
+
+        write_entry(self.lora, "maker - pine - high (k2)", 830, 8301, "h1")
+        write_entry(self.lora, "maker - pine - low (k2)", 830, 8302, "h2")
+        models = {830: live_model(830, "Pinewave", "maker", "LORA", [
+            live_version(8301, "V1 - High", "Krea 2", [live_file(1, "h1")]),
+            live_version(8302, "V1 - Low", "Krea 2", [live_file(2, "h2")]),
+        ])}
+        generator = FakeGenerator({"Pinewave": "title: pinewave\noriginal:\nversion 1: v1\nversion 2: v1"})
+        rows = self.dry_run(models, generator)
+        self.assertEqual([("change", "file")] * 2, [(row["status"], row.get("nameSource")) for row in rows])
+        self.apply(rows)
+        return models, rows
+
+    def test_an_applied_own_name_stays_when_the_naming_model_tells_the_versions_apart(self) -> None:
+        from test_renamer_naming import FakeGenerator
+
+        models, _rows = self.renamed_pinewave()
+        self.cache.drop_model("830")
+        apart = FakeGenerator({"Pinewave": "title: pinewave\noriginal:\nversion 1: v1 high\nversion 2: v1 low"})
+        again = self.dry_run(models, apart)
+        self.assertEqual(
+            [("maker - pine - high (krea2)", "unchanged", ()), ("maker - pine - low (krea2)", "unchanged", ())],
+            self.names(again),
+        )
+
+    def test_a_title_you_type_ends_an_applied_own_name(self) -> None:
+        from test_renamer_naming import FakeGenerator
+
+        models, _rows = self.renamed_pinewave()
+        rows = self.dry_run(models, FakeGenerator({"Pinewave": "title: pinewave\noriginal:\nversion 1: v1\nversion 2: v1"}))
+        self.edit(rows, "830", title="Pine Wave")
+        self.assertEqual(
+            [("maker - pine wave - high (krea2)", "change", ()), ("maker - pine wave - low (krea2)", "change", ())],
+            self.names(rows),
+        )
+        self.assertEqual([{}, {}], [self.decisions.file(row["fileKey"]) for row in rows])
+
+    def test_a_version_you_type_ends_the_own_name_of_its_files_only(self) -> None:
+        from test_renamer_naming import FakeGenerator
+
+        models, _rows = self.renamed_pinewave()
+        rows = self.dry_run(models, FakeGenerator({"Pinewave": "title: pinewave\noriginal:\nversion 1: v1\nversion 2: v1"}))
+        high = next(row for row in rows if row["versionId"] == "8301")
+        self.edit(rows, "830", versionId="8301", version="v1 high")
+        self.assertEqual("maker - pine - v1 high (krea2)", high["newStem"])
+        self.assertEqual(
+            [{}, {"ownName": True}], [self.decisions.file(row["fileKey"]) for row in sorted(rows, key=lambda r: r["versionId"])]
+        )
+        low = next(row for row in rows if row["versionId"] == "8302")
+        self.edit(rows, "830", fileKey=low["fileKey"], versionId="8302", version="v1 low")
+        self.assertEqual({"version": "v1 low"}, self.decisions.file(low["fileKey"]))
+
+    def test_versions_named_after_their_files_keep_their_names_once_a_sibling_is_applied(self) -> None:
+        from test_renamer_naming import FakeGenerator, live_file, live_model, live_version, write_entry
+
+        write_entry(self.lora, "me - pine - high (krea2)", 830, 8301, "h1")
+        write_entry(self.lora, "me - pine - low (krea2)", 830, 8302, "h2")
+        write_entry(self.lora, "me - pine - two (krea2)", 830, 8303, "h3")
+        models = {830: live_model(830, "Pinewave", "maker", "LORA", [
+            live_version(8301, "V1 - High", "Krea 2", [live_file(1, "h1")]),
+            live_version(8302, "V1 - Low", "Krea 2", [live_file(2, "h2")]),
+            live_version(8303, "v2", "Krea 2", [live_file(3, "h3")]),
+        ])}
+        generator = FakeGenerator({"Pinewave": "title: pinewave\noriginal:\nversion 1: v1\nversion 2: v1\nversion 3: v2"})
+        rows = self.dry_run(models, generator)
+        self.assertEqual(
+            [("maker - pinewave - v2 (krea2)", "change", ()), ("me - pine - high (krea2)", "unchanged", ()),
+             ("me - pine - low (krea2)", "unchanged", ())],
+            self.names(rows),
+        )
+        self.apply(rows)  # renames only the Civitai-named one, and locks the model's name
+        again = self.dry_run(models, generator)
+        expected = [("maker - pinewave - v2 (krea2)", "unchanged", ()), ("me - pine - high (krea2)", "unchanged", ()),
+                    ("me - pine - low (krea2)", "unchanged", ())]
+        self.assertEqual(expected, self.names(again))
+        # An edit of the model's other file re-assembles them all: the own names stay.
+        two = next(row for row in again if row["versionId"] == "8303")
+        self.edit(again, "830", versionId="8303", version="v2")
+        self.assertEqual(expected, self.names(again))
+        self.assertEqual("unchanged", two["status"])
 
 
 class _Response:

@@ -62,6 +62,21 @@ class RenameStoreTests(unittest.TestCase):
             self.assertEqual("v3", store.version("71"))
             self.assertEqual({"version": "v2 identity"}, store.file("file:700"))
 
+    def test_an_own_name_kept_by_apply_is_locked_per_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = DecisionStore(Path(tmpdir))
+            store.set_file("file:701", version="v1")
+            store.lock_own_names(["file:700", "file:701"])
+            reloaded = DecisionStore(Path(tmpdir))
+            self.assertEqual({"ownName": True}, reloaded.file("file:700"))
+            self.assertEqual({"version": "v1", "ownName": True}, reloaded.file("file:701"))
+            self.assertEqual({}, reloaded.model("7"))  # never the model's name
+            reloaded.forget_own_names(["file:700", "file:701"])
+            self.assertEqual(({}, {"version": "v1"}), (reloaded.file("file:700"), reloaded.file("file:701")))
+            reloaded.lock_own_names(["file:700"])
+            reloaded.ask_again("7", [], ["file:700"])
+            self.assertEqual({}, DecisionStore(Path(tmpdir)).file("file:700"))
+
     def test_empty_locked_versions_survive_reload(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             store = DecisionStore(Path(tmpdir))

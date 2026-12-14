@@ -189,6 +189,32 @@ class DecisionStore(_JsonStore):
                 self._files[_clean(file_key)] = record
             self._save()
 
+    def lock_own_names(self, file_keys: Iterable[str]) -> None:
+        """Remember that these files keep the name now on disk (their own, which an Apply kept): later
+        runs keep it whatever the model's name or the naming model says. Never the model's name."""
+        self._set_own_names(file_keys, True)
+
+    def forget_own_names(self, file_keys: Iterable[str]) -> None:
+        """A name you typed for these files (their model's or version's) replaces their own."""
+        self._set_own_names(file_keys, False)
+
+    def _set_own_names(self, file_keys: Iterable[str], own: bool) -> None:
+        with self._lock:
+            changed = False
+            for file_key in file_keys:
+                key = _clean(file_key)
+                if not key or (self._files.get(key, {}).get("ownName") is True) == own:
+                    continue
+                record = dict(self._files.get(key, {}))
+                if own:
+                    record["ownName"] = True
+                else:
+                    record.pop("ownName", None)
+                self._files[key] = record
+                changed = True
+            if changed:
+                self._save()
+
     def ask_again(self, model_id: str | int, version_ids: list[str], file_keys: list[str]) -> None:
         """Forget a model's decisions and lock so the AI derives its names afresh."""
         with self._lock:
@@ -218,6 +244,8 @@ def _file_record(record: Any) -> dict:
         cleaned["version"] = record["version"]
     if isinstance(record.get("keep"), bool):
         cleaned["keep"] = record["keep"]
+    if record.get("ownName") is True:
+        cleaned["ownName"] = True
     return cleaned
 
 

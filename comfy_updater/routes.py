@@ -107,6 +107,7 @@ from .renamer import (
     _mark_version_clashes,
     _names_from_files,
     _parts_flags,
+    keep_own_names,
     renamed_roots,
     run_dry_run,
     title_clash_models,
@@ -1245,23 +1246,9 @@ def _register_rename_routes(
 
     async def edit_rows(payload, job, rows, model_rows, model_id, hold):
         asked_again = payload.get("askAgain") is True
+        save_decision(decisions, payload, model_rows)
         if asked_again:
-            decisions.ask_again(
-                model_id,
-                sorted({str(row.get("versionId")) for row in model_rows}),
-                sorted({str(row.get("fileKey")) for row in model_rows}),
-            )
             answer_cache.drop_model(model_id)
-        else:
-            if "title" in payload or "creator" in payload:
-                decisions.set_model(model_id, title=payload.get("title"), creator=payload.get("creator"))
-            if "version" in payload:
-                if payload.get("fileKey"):
-                    decisions.set_file(payload["fileKey"], version=payload["version"])
-                else:
-                    decisions.set_version(payload["versionId"], payload["version"])
-            if "keep" in payload:
-                decisions.set_file(payload["fileKey"], keep=payload["keep"])
 
         # The folders the model's files are in, and the ones they move into.
         folders = sorted(
@@ -2821,6 +2808,7 @@ def reassemble_rows(
 
     # Versions still alike: the user's own names, as on the dry run.
     _names_from_files(mine, decided)
+    keep_own_names(mine, lambda row: decisions.file(row.get("fileKey") or "").get("ownName") is True)
     # Before the moves: a file that only goes along with its folder keeps its name, so no title clash.
     _recheck_title_clashes(rows, decisions)
     # A base that changed (the version's own name, a new code) moves the file as on the dry run.
@@ -2840,6 +2828,38 @@ def reassemble_rows(
         row for row in rows
         if id(row) in mine_ids or (id(row) in before and before[id(row)] != _row_state(row))
     ]
+
+
+def save_decision(decisions, payload: dict, model_rows: list[dict]) -> None:
+    """Remember one edit of the Rename panel (a normalised decision payload) for the model of ``model_rows``.
+
+    A file whose own name an Apply kept (``DecisionStore.lock_own_names``) takes the name
+    you type for its model, its version or itself from then on.
+    """
+    model_id = str(payload.get("modelId") or "")
+    if payload.get("askAgain") is True:
+        decisions.ask_again(
+            model_id,
+            sorted({str(row.get("versionId")) for row in model_rows}),
+            sorted({str(row.get("fileKey")) for row in model_rows}),
+        )
+        return
+    yours: set = set()
+    if "title" in payload or "creator" in payload:
+        decisions.set_model(model_id, title=payload.get("title"), creator=payload.get("creator"))
+        yours.update(str(row.get("fileKey")) for row in model_rows)
+    if "version" in payload:
+        if payload.get("fileKey"):
+            decisions.set_file(payload["fileKey"], version=payload["version"])
+            yours.add(str(payload["fileKey"]))
+        else:
+            decisions.set_version(payload["versionId"], payload["version"])
+            yours.update(
+                str(row.get("fileKey")) for row in model_rows if str(row.get("versionId")) == str(payload["versionId"])
+            )
+    if "keep" in payload:
+        decisions.set_file(payload["fileKey"], keep=payload["keep"])
+    decisions.forget_own_names(sorted(yours))
 
 
 def _row_state(row: dict) -> tuple:
@@ -2872,8 +2892,10 @@ def _reassemble_row(row: dict, model_decision: dict, decisions, base_codes) -> N
 
     parts = dict(row.get("parts") or {})
     decided = set()
+    # An own name an Apply kept stays (``keep_own_names``): the model's name is not this file's.
+    own_name = file_decision.get("ownName") is True
     for name in ("creator", "title"):
-        if name in model_decision:
+        if name in model_decision and not own_name:
             parts[name] = format_part(model_decision[name])
             decided.add(name)
     if decided:
@@ -2882,7 +2904,7 @@ def _reassemble_row(row: dict, model_decision: dict, decisions, base_codes) -> N
     version = file_decision.get("version")
     if version is None:
         version = decisions.version(row.get("versionId") or "")
-    if version is not None:
+    if version is not None and not own_name:
         parts["version"] = format_part(version)
         decided.add("version")
     flags = list(row.get("flags") or [])
@@ -2992,6 +3014,15 @@ def _named_by_civitai_or_you(row: dict) -> bool:
     )
 
 
+def _keeps_own_name(row: dict) -> bool:
+    """Whether a named row is one of the versions named after their own files (``nameSource`` "file")."""
+    return (
+        row.get("status") in _NAMED_STATUSES
+        and not isinstance(row.get(BEFORE_MOVE), dict)
+        and row.get("nameSource") == "file"
+    )
+
+
 def apply_followups(
     rows: list[dict], steps: list[dict], result: dict, *, data_dir, decisions, base_codes, check_jobs=None
 ) -> dict:
@@ -3063,6 +3094,19 @@ def apply_followups(
                 lambda m=model_id, p=parts, v=versions, f=files: decisions.lock_applied(
                     m, p.get("title", ""), p.get("creator", ""), versions=v, files=f
                 ),
+            )
+        # A file that keeps its own name keeps it per file, never as the model's: the ones renamed, and,
+        # once the model's name is locked (which would end them), the ones listed unchanged.
+        own = [row for row in model_rows if _keeps_own_name(row)]
+        if named:
+            own += [
+                row for row in rows
+                if str(row.get("modelId")) == model_id and row.get("status") == "unchanged" and _keeps_own_name(row)
+            ]
+        if own:
+            attempt(
+                f"The own names of model {model_id}'s files were not remembered",
+                lambda keys=sorted({str(row.get("fileKey")) for row in own}): decisions.lock_own_names(keys),
             )
         for row in model_rows:
             base_model = row.get("baseModel") or ""

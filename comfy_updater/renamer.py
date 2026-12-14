@@ -1161,14 +1161,15 @@ def _group_rows(
             )
     _mark_version_clashes(rows)
     _names_from_files(rows, lambda row: bool(set(model_decision) & {"title", "creator"}) or row["key"] in decided_keys)
+    keep_own_names(rows, lambda row: decisions.file(str(row.get("fileKey") or "")).get("ownName") is True)
     applied = model_decision.get("locked") is True
     for row in rows:
         if row["status"] == "unchanged":
             # Where a tag came from says nothing about a name that stays.
             row["flags"] = [flag for flag in row["flags"] if flag not in _TAG_HINTS]
-            if applied or row["key"] in decided_keys:
-                # Found elsewhere, but its name was applied (or is the version you typed) and stays:
-                # nothing left to judge.
+            if applied or row["key"] in decided_keys or row.get("nameSource") == "file":
+                # Found elsewhere, but its name was applied (or is the version you typed, or the file's
+                # own) and stays: nothing left to judge.
                 row["flags"] = [flag for flag in row["flags"] if not flag.startswith(FOUND_FLAG)]
         row["selected"] = row["status"] == "change" and not needs_review(row["flags"])
     return rows
@@ -1210,32 +1211,69 @@ def _names_from_files(rows: List[dict], decided: Optional[Callable[[dict], bool]
         return
     named = []
     for row in clashing:
-        own = parse_stem(str(row.get("oldStem") or ""))
-        if not own.creator or not own.title:
-            return
-        # Civitai's tag (or the one the file is filed under): never the code its name ends in, maybe an old one.
-        base = str((row.get("parts") or {}).get("base") or "")
-        parts = NameParts(
-            creator=format_part(own.creator), title=format_part(own.title), version=format_part(own.version), base=base,
-        )
-        if [flag for flag in _parts_flags(parts) if flag != "empty:base"]:  # no tag stays flagged as it was
+        parts = _own_parts(row)
+        if parts is None:
             return
         named.append((row, parts))
     stems = [assemble(parts).lower() for _row, parts in named]
     if len(set(stems)) != len(stems):
         return
     for row, parts in named:
-        new_stem = assemble(parts)
-        row.update(
-            parts=asdict(parts),
-            newStem=new_stem,
-            changed=_changed(str(row["oldStem"]), parts),
-            status="unchanged" if new_stem == row["oldStem"] else "change",
-            nameSource="file",
-        )
-        # Hints about the naming model's answer no longer apply to the user's own name.
-        row["flags"] = [flag for flag in row["flags"] if flag.split(":", 1)[0] not in _ANSWER_FLAG_KINDS]
+        _use_own_name(row, parts)
 
+
+def keep_own_names(rows: List[dict], locked: Callable[[dict], bool]) -> None:
+    """Files whose own name an Apply kept (``DecisionStore.lock_own_names``) keep it, whatever the model's
+    name (a sibling's applied name, say) or the naming model's answer is now.
+
+    The other rows' version clashes are then counted without them.
+    """
+    kept = False
+    for row in rows:
+        if row.get("status") in ("change", "unchanged") and locked(row):
+            parts = _own_parts(row)
+            if parts is not None:
+                _use_own_name(row, parts)
+                kept = True
+    if kept:
+        _mark_version_clashes([row for row in rows if row.get("nameSource") != "file"])
+
+
+def _own_parts(row: dict) -> Optional[NameParts]:
+    """A row's own name (its current one) in the scheme's shape, or None when it has no creator or title
+    or would be flagged as unsafe. The base code is the row's, never the code its name ends in."""
+    own = parse_stem(str(row.get("oldStem") or ""))
+    if not own.creator or not own.title:
+        return None
+    # Civitai's tag (or the one the file is filed under): never the code its name ends in, maybe an old one.
+    base = str((row.get("parts") or {}).get("base") or "")
+    parts = NameParts(
+        creator=format_part(own.creator), title=format_part(own.title), version=format_part(own.version), base=base,
+    )
+    if [flag for flag in _parts_flags(parts) if flag != "empty:base"]:  # no tag stays flagged as it was
+        return None
+    return parts
+
+
+def _use_own_name(row: dict, parts: NameParts) -> None:
+    new_stem = assemble(parts)
+    row.update(
+        parts=asdict(parts),
+        newStem=new_stem,
+        changed=_changed(str(row["oldStem"]), parts),
+        status="unchanged" if new_stem == row["oldStem"] else "change",
+        nameSource="file",
+    )
+    # Hints about the naming model's answer, and the problems of its name, no longer apply to the user's own.
+    flags = [
+        flag for flag in row.get("flags") or []
+        if flag.split(":", 1)[0] not in _ANSWER_FLAG_KINDS | _PART_PROBLEM_KINDS
+    ]
+    row["flags"] = list(dict.fromkeys(flags + _parts_flags(parts)))
+
+
+# The problems ``_parts_flags`` finds in an assembled name.
+_PART_PROBLEM_KINDS = {"empty", "separator", "forbidden", "reserved", "trailing", "non-ascii"}
 
 # What a row's flags say about the naming model's answer (dropped when the user's own name is used).
 _ANSWER_FLAG_KINDS = {
