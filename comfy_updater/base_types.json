@@ -127,7 +127,7 @@
         "https://huggingface.co/black-forest-labs/FLUX.1-Kontext-dev",
         "https://huggingface.co/black-forest-labs/FLUX.1-Kontext-dev/discussions/19"
       ],
-      "notes": "Editing model; [dev] weights are downloadable (Civitai's hosted generation is external). Flux.1 D LoRAs load on Kontext; style and speed LoRAs are reported to apply (huggingface.co/black-forest-labs/FLUX.1-Kontext-dev/discussions/19); character LoRAs untested. One way only: Civitai records no crossover, and none for Kontext LoRAs on Flux.1."
+      "notes": "Editing model; [dev] weights are downloadable (Civitai's hosted generation is external). Flux.1 D LoRAs load on Kontext; style and speed LoRAs are reported to apply (huggingface.co/black-forest-labs/FLUX.1-Kontext-dev/discussions/19). Tested in ComfyUI 0.48.2 with a Flux.1 D style LoRA on the fp8 [dev] weights: every key loads, it restyles text-to-image output with some loss of coherence, and it barely changes an edit, where the reference image dominates. Character LoRAs untested. One way only: Civitai records no crossover, and none for Kontext LoRAs on Flux.1."
     },
     {
       "tag": "flux.2-dev",
@@ -439,7 +439,7 @@
         "comfy/latent_formats.py: Ideogram46",
         "https://huggingface.co/ideogram-ai/ideogram-4.6-dev"
       ],
-      "notes": "Ideogram 4.6 Dev, 9.3B, weights released 2026-12-09 (gated, non-commercial). Own latent normalisation and a reference-image input. 4.0 LoRAs load on 4.6 (ComfyUI's Ideogram46 extends Ideogram4); no published reports on output quality yet. One way only: a 4.6 LoRA may carry keys for the reference input, which 4.0 lacks."
+      "notes": "Ideogram 4.6 Dev, 9.3B, weights released 2026-12-09 (gated, non-commercial). Own latent normalisation and a reference-image input. 4.0 LoRAs load on 4.6 (ComfyUI's Ideogram46 extends Ideogram4). Tested in ComfyUI 0.48.2 with two 4.0 LoRAs on the int8 weights, a style LoRA and a photorealism LoRA: every key loads and both apply cleanly in text-to-image. One way only: a 4.6 LoRA may carry keys for the reference input, which 4.0 lacks."
     },
     {
       "tag": "boogu-image",
