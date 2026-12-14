@@ -58,7 +58,7 @@ from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tu
 
 from .base_types import type_by_tag, type_of
 from .naming_check import needs_review
-from .naming_scheme import _BASE_SUFFIX, PART_NAMES, NameParts, assemble, bare_name, parse_stem
+from .naming_scheme import _BASE_SUFFIX, PART_NAMES, NameParts, assemble, bare_name, format_part, parse_stem
 from .path_identity import path_key
 
 NAMED = ("change", "unchanged")
@@ -108,10 +108,11 @@ def _may_leave(folder: str, target: str, roots: Set[str]) -> bool:
 
 
 def _code(row: dict) -> str:
-    """The base code a row ends up with: the new name's, or its current name's when it keeps it."""
+    """The base code a row ends up with: the new name's, or its current name's when it keeps it, as
+    names carry it ("(SDXL)" is sdxl)."""
     if row.get("status") in NAMED:
         return str((row.get("parts") or {}).get("base") or "")
-    return parse_stem(str(row.get("oldStem") or "")).base
+    return format_part(parse_stem(str(row.get("oldStem") or "")).base)
 
 
 def home_folders(rows: Iterable[dict], code_of: Optional[Callable[[dict], str]] = None) -> Dict[Tuple[str, str], str]:
@@ -221,7 +222,9 @@ def _layout(
 ) -> _Layout:
     # The files listed only because their folder moves say nothing about where the homes are.
     tracked = [_as_listed(row) for row in rows if row.get("reason") != UNTRACKED]
-    olds = {str(code).lower(): {str(tag).lower(): str(tag) for tag in tags} for code, tags in (old_codes or {}).items()}
+    olds = {
+        str(code).lower(): {str(tag).lower(): format_part(str(tag)) for tag in tags} for code, tags in (old_codes or {}).items()
+    }
     current = {_code(row).lower() for row in tracked if row.get("status") in NAMED and _code(row)}
     current.update(tag for tags in olds.values() for tag in tags)
     # A file the renamer does not name that ends in an old code says nothing certain about its base.
@@ -531,11 +534,11 @@ def _is_tag(name: str, layout: _Layout) -> bool:
 def _own_tag(row: dict, layout: _Layout) -> str:
     """The current tag an unnamed row's name stands for: the tag it ends in, or the one tag its old code
     became. "" for an old code of two tags, or a code no base carries."""
-    tag = parse_stem(str(row.get("oldStem") or "")).base
-    tags = layout.old_codes.get(tag.lower())
+    tag = format_part(parse_stem(str(row.get("oldStem") or "")).base)
+    tags = layout.old_codes.get(tag)
     if tags:
         return next(iter(tags.values())) if len(tags) == 1 else ""
-    return tag if tag and _is_tag(tag.lower(), layout) else ""
+    return tag if tag and _is_tag(tag, layout) else ""
 
 
 def _new_tag(row: dict, folder: str, target: str, layout: _Layout) -> Tuple[str, str]:
@@ -578,7 +581,7 @@ def _hold_unsure(row: dict, code: str) -> None:
 def _take_folder_tag(row: dict, target: str) -> None:
     """A named row whose info has no base goes along with its folder to ``target``, named after a current
     tag: it takes that tag, with a hint saying so."""
-    tag = os.path.basename(os.path.normpath(target))
+    tag = format_part(os.path.basename(os.path.normpath(target)))
     parts = dict(row.get("parts") or {}, base=tag)
     new = assemble(NameParts(**{name: str(parts.get(name) or "") for name in PART_NAMES}))
     flags = [flag for flag in row.get("flags") or [] if flag != "empty:base"]

@@ -796,6 +796,72 @@ class MixedFolderTests(unittest.TestCase):
         self.assertEqual([kept_row(f"GR - mine {n} (zit)", "GR") for n in range(4)], mine)
 
 
+class TagSpellingTests(unittest.TestCase):
+    """A tag read off a file or folder name is the canonical tag whatever its case: "(SDXL)" and
+    Lora\\SDXL mean sdxl, and never make a second folder."""
+
+    @staticmethod
+    def layout(root: str, join) -> tuple:
+        def at(where: str) -> str:
+            return join(root, where)
+
+        def named(name: str, where: str, base: str, old_base: str, status: str = "change") -> dict:
+            old = f"maker - {name} ({old_base})"
+            return {"key": join(at(where), old), "folder": at(where), "oldStem": old, "newStem": f"maker - {name} ({base})",
+                    "parts": {"creator": "maker", "title": name, "version": "", "precision": "", "base": base},
+                    "changed": ["base"], "flags": [], "status": status, "selected": True}
+
+        def own(stem: str, where: str) -> dict:
+            return {"key": join(at(where), stem), "folder": at(where), "oldStem": stem, "newStem": stem, "parts": {},
+                    "changed": [], "flags": [], "status": "kept", "reason": "not-on-civitai", "selected": False}
+
+        rows = [named(f"ill {n}", "Characters", "illustrious", "ill") for n in range(5)]
+        rows += [named(f"sdxl {n}", "sdxl", "sdxl", "sdxl", status="unchanged") for n in range(4)]
+        rows += [named(f"pony {n}", "pony", "pony", "pony", status="unchanged") for n in range(4)]
+        upper, lower = own("me - my char (SDXL)", "Characters"), own("me - my char2 (sdxl)", "Characters")
+        return rows + [upper, lower], upper, lower, at
+
+    def test_a_tag_in_capitals_goes_to_the_tags_folder(self) -> None:
+        # Lora\\Characters is the Illustrious home and becomes Lora\\illustrious; your SDXL trainings in it
+        # go to the SDXL folder, however their names spell the tag.
+        import ntpath
+        import posixpath
+        import types
+        from unittest import mock
+
+        import comfy_updater.rename_folders as rename_folders
+        for system, join, case_sensitive in (("windows", ntpath.join, False), ("posix", posixpath.join, True)):
+            with self.subTest(system):
+                fake_os = types.SimpleNamespace(path=ntpath if system == "windows" else posixpath,
+                                                sep="\\" if system == "windows" else "/")
+                keep_case = (lambda text: text) if case_sensitive else (lambda text: text.lower())
+                with mock.patch.object(rename_folders, "os", fake_os), mock.patch.object(rename_folders, "path_key", keep_case):
+                    root = "D:\\models\\loras" if system == "windows" else "/models/loras"
+                    rows, upper, lower, at = self.layout(root, join)
+                    plan_moves(rows)
+                self.assertEqual(at("illustrious"), rows[0]["newFolder"])
+                self.assertEqual((at("sdxl"), "me - my char (SDXL)"), (upper.get("newFolder"), upper["newStem"]))
+                self.assertEqual(at("sdxl"), lower.get("newFolder"))
+
+    def test_a_tag_taken_from_a_folder_in_capitals_is_the_canonical_tag(self) -> None:
+        # Lora\\xl (an old tag) follows into the SDXL home, spelled Lora\\SDXL.
+        rows = [row(f"sdxl {n}", "SDXL", "sdxl", status="unchanged") for n in range(4)]
+        rows += [row(f"pony {n}", "pony", "pony", status="unchanged") for n in range(4)]
+        rows += [row(f"xl {n}", "xl", "sdxl", old_base="xl") for n in range(2)]
+        found = row("lightning", "xl", "", flags=["empty:base", "found:huggingface"], old_base="xl")
+        found["newStem"] = "maker - lightning"
+        plan_moves(rows + [found])
+        self.assertEqual(folder("SDXL"), found["newFolder"])
+        self.assertEqual(("maker - lightning (sdxl)", "sdxl"), (found["newStem"], found["parts"]["base"]))
+
+    def test_an_old_code_takes_the_tag_as_names_carry_it(self) -> None:
+        own = kept_row("me - mine (xl)", "xl")
+        rows = [row(f"xl {n}", "xl", "sdxl", old_base="xl") for n in range(4)]
+        rows += [row(f"pony {n}", "pony", "pony", status="unchanged") for n in range(4)]
+        plan_moves(rows + [own], old_codes={"xl": {"SDXL"}})  # a tag typed "SDXL" in the Base codes list
+        self.assertEqual("me - mine (sdxl)", own["newStem"])
+
+
 class RenamedInPlaceTests(unittest.TestCase):
     """An apply that renamed the files of an old tag's folder but moved none: the next plan still moves them."""
 

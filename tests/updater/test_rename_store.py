@@ -195,15 +195,15 @@ class RenameStoreTests(unittest.TestCase):
             self.assertEqual("z-image-turbo", tags["z-image-turbo"])
             self.assertEqual("qwen-2.1", tags["qwen-2.1"])  # a type of the table the library never met
             self.assertEqual("zork", tags["zork"])
-            self.assertEqual("SDXL", tags["sdxl"])
+            self.assertEqual("sdxl", tags["sdxl"])  # as names carry it (format_part)
             self.assertNotIn("zit", tags)
 
-    def test_old_codes_keep_the_case_of_a_tag_you_typed(self) -> None:
+    def test_old_codes_give_a_tag_you_typed_as_names_carry_it(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             store = BaseCodeStore(Path(tmpdir))
             store.learn("SDXL 1.0", "xl")
             store.override("SDXL 1.0", "SDXL")
-            self.assertEqual({"xl": {"SDXL"}}, store.old_codes())
+            self.assertEqual({"xl": {"sdxl"}}, store.old_codes())
 
     def test_all_includes_the_table(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
