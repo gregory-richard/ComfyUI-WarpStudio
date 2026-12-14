@@ -761,6 +761,54 @@ class RenameRouteHelperTests(unittest.TestCase):
         self.assertEqual({}, self.decisions.model("3"))
         self.assertEqual("sdxl", self.base_codes.code("SDXL 1.0"))
 
+    def _applied(self, *rows) -> None:
+        steps = [
+            {"kind": "rename", "from": row["modelPath"], "to": str(Path(row.get("newFolder") or row["folder"]) / (row["newStem"] + ".safetensors")), "entry": row["key"]}
+            for row in rows
+        ]
+        apply_followups(list(rows), steps, {"done": [row["key"] for row in rows], "skipped": []}, data_dir=self.data_dir,
+                        decisions=self.decisions, base_codes=self.base_codes)
+
+    def _own_name(self, stem: str, version_id: str, **extra) -> dict:
+        """A row that keeps its own file name and only goes along with its folder (``plan_moves``)."""
+        parts = {"creator": "dawnreel", "title": "v2", "version": "", "precision": "", "base": "flux2k9b"}
+        return _row(self.folder, stem, stem, model_id="7", version_id=version_id, file_key=f"file:{version_id}",
+                    parts=parts, status="change", reason="release-gone", changed=["folder"],
+                    newFolder=str(self.root / "flux.2-klein-9b"),
+                    beforeMove={"status": "kept", "newStem": stem, "parts": dict(parts), "changed": [], "flags": [], "selected": False},
+                    **extra)
+
+    def test_the_lock_takes_no_name_from_a_file_that_keeps_its_own(self) -> None:
+        # Its old releases are gone, so their files keep their names and only move.
+        own = self._own_name("dawnreel - v2 (flux2k9b)", "20")
+        named = _row(self.folder, "lumen_works - dawn reel - v3 int8 (krea2)", "lumen_works - dawn reel - v3 int8 (krea-2)",
+                     model_id="7", version_id="30", file_key="file:30",
+                     parts={"creator": "lumen_works", "title": "dawn reel", "version": "v3", "precision": "int8", "base": "krea-2"})
+        self._applied(own, named)
+        self.assertEqual({"title": "dawn reel", "creator": "lumen_works", "locked": True}, self.decisions.model("7"))
+        self.assertEqual("v3", self.decisions.version("30"))
+        self.assertIsNone(self.decisions.version("20"))
+        self.assertEqual({}, self.decisions.file("file:20"))
+
+    def test_no_lock_when_only_files_that_keep_their_own_names_moved(self) -> None:
+        self._applied(self._own_name("dawnreel - v2 (flux2k9b)", "20"), self._own_name("dawnreel - v1 (zib)", "21"))
+        self.assertEqual({}, self.decisions.model("7"))
+        self.assertIsNone(self.decisions.version("20"))
+        self.assertIsNone(self.decisions.version("21"))
+
+    def test_the_lock_takes_no_name_from_versions_named_after_their_files(self) -> None:
+        # The naming model could not tell these versions apart: each keeps the user's own name.
+        own = [
+            _row(self.folder, f"maker - mine - {v} (sdxl)", f"maker - mine - {v} (sdxl)", version_id=vid, file_key=f"file:{vid}",
+                 status="change", newFolder=str(self.root / "sdxl"), nameSource="file",
+                 parts={"creator": "maker", "title": "mine", "version": v, "precision": "", "base": "sdxl"})
+            for v, vid in (("alpha", "40"), ("beta", "41"))
+        ]
+        self._applied(*own)
+        self.assertEqual({}, self.decisions.model("1"))
+        self.assertIsNone(self.decisions.version("40"))
+        self.assertIsNone(self.decisions.version("41"))
+
     def test_apply_followups_skip_title_refresh_without_live_title(self) -> None:
         new_info = self.folder / "maker - title - v1 (sdxl).civitai.info"
         new_info.write_text(json.dumps({"model": {"name": "Old"}}), encoding="utf-8")

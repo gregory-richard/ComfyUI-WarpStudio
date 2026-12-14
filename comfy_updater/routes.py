@@ -111,7 +111,7 @@ from .renamer import (
     run_dry_run,
     title_clash_models,
 )
-from .rename_folders import plan_moves, recheck_folder_flags, restore_moved_rows
+from .rename_folders import BEFORE_MOVE, plan_moves, recheck_folder_flags, restore_moved_rows
 from .rename_store import RenameLog
 from .request_guard import THIS_PC_ERROR, guarded, this_pc_rejection
 from .sidecar import preview_path_for, read_data_file, write_json
@@ -2975,6 +2975,17 @@ def _recheck_folders(rows: list[dict], folders: set, folder_listing: dict) -> No
     recheck_folder_flags(rows, folders, folder_listing)
 
 
+def _named_by_civitai_or_you(row: dict) -> bool:
+    """Whether a row's name came from Civitai's data (or the info found elsewhere) or from the user's
+    decisions: not a file that keeps its own name and only goes along with its folder, nor versions
+    the naming model could not tell apart, which keep the user's own names (``nameSource`` "file")."""
+    return (
+        row.get("status") in _NAMED_STATUSES
+        and not isinstance(row.get(BEFORE_MOVE), dict)
+        and row.get("nameSource") != "file"
+    )
+
+
 def apply_followups(
     rows: list[dict], steps: list[dict], result: dict, *, data_dir, decisions, base_codes, check_jobs=None
 ) -> dict:
@@ -3019,7 +3030,7 @@ def apply_followups(
     # A version whose files carry different version parts is remembered per file.
     versions_seen: dict = {}
     for row in rows:
-        if row.get("status") in _NAMED_STATUSES:
+        if _named_by_civitai_or_you(row):
             versions_seen.setdefault(str(row.get("versionId")), set()).add((row.get("parts") or {}).get("version", ""))
     by_model: dict = {}
     for entry in renamed:
@@ -3027,22 +3038,26 @@ def apply_followups(
         if row and row.get("modelId"):
             by_model.setdefault(str(row["modelId"]), []).append(row)
     for model_id, model_rows in by_model.items():
-        parts = model_rows[0].get("parts") or {}
-        versions: dict = {}
-        files: dict = {}
-        for row in model_rows:
-            version = (row.get("parts") or {}).get("version", "")
-            version_id = str(row.get("versionId"))
-            if len(versions_seen.get(version_id, ())) > 1:
-                files[str(row.get("fileKey"))] = version
-            else:
-                versions[version_id] = version
-        attempt(
-            f"The names of model {model_id} were not remembered",
-            lambda m=model_id, p=parts, v=versions, f=files: decisions.lock_applied(
-                m, p.get("title", ""), p.get("creator", ""), versions=v, files=f
-            ),
-        )
+        # Only names that came from Civitai (or the info found elsewhere) or from the user are
+        # remembered: a file that keeps its own name says nothing about the model's.
+        named = [row for row in model_rows if _named_by_civitai_or_you(row)]
+        if named:
+            parts = named[0].get("parts") or {}
+            versions: dict = {}
+            files: dict = {}
+            for row in named:
+                version = (row.get("parts") or {}).get("version", "")
+                version_id = str(row.get("versionId"))
+                if len(versions_seen.get(version_id, ())) > 1:
+                    files[str(row.get("fileKey"))] = version
+                else:
+                    versions[version_id] = version
+            attempt(
+                f"The names of model {model_id} were not remembered",
+                lambda m=model_id, p=parts, v=versions, f=files: decisions.lock_applied(
+                    m, p.get("title", ""), p.get("creator", ""), versions=v, files=f
+                ),
+            )
         for row in model_rows:
             base_model = row.get("baseModel") or ""
             code = (row.get("parts") or {}).get("base", "")

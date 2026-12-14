@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- **Apply locks a model's name only from files named after Civitai or by you.** A file that keeps its own name (its release is gone, or the naming model could not tell its versions apart) no longer locks the model's title and creator to its own words, which made the next dry run rename the model's other files after it
 - **A base code that is only dots or ends in a dot or a space is refused.** A code names its base's folder too, and Windows does not keep such a name as written: `...` is the folder above, `x.` is `x`
 
 ## [1.2.1] - 2026-12-11
