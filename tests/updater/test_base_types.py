@@ -20,6 +20,10 @@ from comfy_updater.fallback_hf import HF_BASE_NAMES, MALCOLMREY_REPOS
 # One Civitai base model name per line, in the order of Civitai's `baseModelRecords`.
 CIVITAI_NAMES = Path(__file__).with_name("data") / "civitai_base_models.txt"
 
+# Every released tag, one "tag<TAB>label" per line: a tag names files and folders in users'
+# libraries, so changing one is a re-sort for everybody. Add a line for a new type; never change a tag.
+RELEASED_TAGS = Path(__file__).with_name("data") / "base_type_tags.txt"
+
 # Civitai's crossEcosystemRules that carry LoRAs for generation, as (LoRA's base, model's base).
 # The SD 1 -> SDXL rules carry textual inversions only and are left out.
 CIVITAI_LORA_RULES = [
@@ -84,7 +88,20 @@ def test_tags_are_unique_lowercase_and_valid_names():
         assert naming_scheme.part_problems(naming_scheme.NameParts("creator", "title", base=tag)) == []
         assert naming_scheme.stem_problems(tag) == [], tag
         assert not set(tag) & naming_scheme.FORBIDDEN_CHARS, tag
+        assert naming_scheme.bare_name(tag), tag  # a tag is a folder's name too
         assert type_by_tag(tag.upper()) is type_by_tag(tag) is not None
+
+
+def test_released_tags_never_change():
+    released = {}
+    for line in RELEASED_TAGS.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            tag, label = line.split("\t")
+            released[label] = tag
+    assert len(released) == 107
+    current = {base_type.label: base_type.tag for base_type in all_types()}
+    # A label may be added; none released may go or change its tag.
+    assert {label: current.get(label) for label in released} == released
 
 
 def test_tag_rule_examples():

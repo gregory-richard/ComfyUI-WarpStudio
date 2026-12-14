@@ -392,6 +392,13 @@ class BaseCodeHoldsTheSlotTests(_RouteCase):
     def saved_code(self):
         return BaseCodeStore(self.data_dir).code("Zork 9")
 
+    def test_a_base_code_that_ends_in_a_dot_is_refused_and_not_saved(self) -> None:
+        for code in ("...", "zit."):
+            status, body = self.call("POST", self.PATH, {"baseModel": "Zork 9", "code": code})
+            self.assertEqual(400, status, body)
+            self.assertIn("folder name", body["error"])
+        self.assertIsNone(self.saved_code())
+
     def test_a_base_code_is_busy_and_not_saved_while_a_job_runs(self) -> None:
         _hold_job(self.jobs, routes_module.RENAME_APPLY_JOB, self)
         status, body = self.call("POST", self.PATH, {"baseModel": "Zork 9", "code": "sdxl"})

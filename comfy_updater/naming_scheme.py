@@ -112,9 +112,16 @@ def part_problems(parts: NameParts) -> List[str]:
     return problems
 
 
+def cut_short(name: str) -> bool:
+    """Whether Windows would not keep a name as written: dots only ("..." is the folder above)
+    or ending in a dot or a space ("x." and "x " are "x")."""
+    return bool(name) and (not name.strip(".") or name.endswith((".", " ")))
+
+
 def bare_name(name: str) -> bool:
-    """A plain file name: no folder, no character Windows refuses, not a device name."""
-    if not name or name in (".", "..") or "/" in name or "\\" in name:
+    """A plain file name: no folder, no character Windows refuses, not a device name,
+    nothing Windows would cut short (``cut_short``)."""
+    if not name or cut_short(name) or "/" in name or "\\" in name:
         return False
     if any(ch in FORBIDDEN_CHARS or ord(ch) < 32 or ord(ch) == 127 for ch in name):
         return False

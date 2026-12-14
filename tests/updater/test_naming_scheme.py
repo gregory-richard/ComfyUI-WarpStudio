@@ -7,6 +7,7 @@ from pathlib import Path
 from comfy_updater.naming_scheme import (
     NameParts,
     assemble,
+    bare_name,
     format_part,
     name_tail,
     own_name,
@@ -96,6 +97,13 @@ class NamingSchemeTests(unittest.TestCase):
 
     def test_stem_problems_trailing(self) -> None:
         self.assertEqual(["trailing"], stem_problems("abc."))
+
+    def test_a_name_windows_would_cut_short_is_no_bare_name(self) -> None:
+        # "..." resolves to the folder above, "x." and "x " to "x": a tag folder would land elsewhere.
+        for name in (".", "..", "...", "x.", "x..", "x ", "zit. ", "a.safetensors."):
+            self.assertFalse(bare_name(name), name)
+        for name in ("zit", "z-image-turbo", "flux.2-klein-9b", "sd-3.5-large", ".hidden", "a.safetensors"):
+            self.assertTrue(bare_name(name), name)
 
     def test_stem_problems_clean(self) -> None:
         self.assertEqual([], stem_problems("a - b (x)"))

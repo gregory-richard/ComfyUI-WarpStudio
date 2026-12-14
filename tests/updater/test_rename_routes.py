@@ -19,6 +19,7 @@ from comfy_updater.routes import (
     RENAME_REASON_NO_MODEL,
     RENAME_REASON_NO_TEXTGEN,
     STALE_DRY_RUN_ERROR,
+    _base_code_problem,
     _decision_problem,
     _existing_naming_model,
     _name_check_flags,
@@ -434,6 +435,13 @@ class RenameRouteHelperTests(unittest.TestCase):
         self.assertEqual("Krea 2", row["baseModel"])
         self.assertEqual("version-name", row["baseFrom"])
         self.assertEqual([], row["flags"])
+
+    def test_a_base_code_windows_would_cut_short_is_refused(self) -> None:
+        # A code is a tag folder's name: "..." would be the model root, "x." the folder "x".
+        for code in ("...", ".", "x.", "zit.", "zit "):
+            self.assertIn("folder name", _base_code_problem(code), code)
+        for code in ("zit", "flux.2-klein-9b", "sd-3.5-large"):
+            self.assertEqual("", _base_code_problem(code), code)
 
     def test_a_learned_short_code_names_the_base_of_a_conflict_on_a_recheck(self) -> None:
         self.base_codes.learn("ZImageTurbo", "zit")

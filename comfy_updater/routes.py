@@ -86,7 +86,7 @@ from .model_files import (
 from .naming_ai import SYSTEM_PROMPT
 from .naming_phase import NamingDeps, PhaseControl, naming_tasks, run_naming
 from .naming_check import base_named_by, base_vocabulary, name_check_flags, needs_review, users_own_words, xl_is_base
-from .naming_scheme import NameParts, assemble, format_part, parse_stem
+from .naming_scheme import NameParts, assemble, cut_short, format_part, parse_stem
 from . import path_identity
 from .path_identity import path_key
 from .release_files import owned_file, release_files
@@ -2755,6 +2755,9 @@ def _normalize_apply_payload(payload: dict) -> dict:
 def _base_code_problem(code: str) -> str:
     if not code:
         return "The base code is empty."
+    if cut_short(code):
+        # The code names the base's folder too: Windows would make "x." of "x", "..." the folder above.
+        return f'"{code}" cannot be a folder name: it ends in a dot or a space.'
     if _parts_flags(NameParts(creator="creator", title="title", base=code)):
         return f'"{code}" cannot be used in a file name.'
     return ""
