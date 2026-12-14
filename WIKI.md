@@ -1084,9 +1084,12 @@ the tag it is filed under: its folder's name when that is a tag some base
 carries now, else the tag its name ends in when that is one. An old code counts
 only when it became exactly one tag (`mmh3` gives `minimax-h3`); one that two
 types shared (`qwen2.1`) gives no tag, unless the file goes along with its
-folder into a folder named after a tag. A hint under the row says where the tag
-came from; the hint alone leaves the row ticked. With no tag from either, the
-name has no tag and is not applied until you give it one.
+folder into a folder named after a tag: then it takes that folder's tag. A hint
+under the row says where the tag came from; the hint alone leaves the row
+ticked. With no tag from any of these, the name has no tag and is not applied.
+The Base codes list cannot give it one, since its info names no base: move the
+file into a folder named after its tag, or end its name in the tag (`(qwen-2.1)`),
+and run the dry run again.
 
 `base_codes.json` holds your codes. The first start with this version copies an
 old file to `base_codes.before-types.json` beside it.

@@ -77,6 +77,9 @@ MIN_SHARE_OF_FOLDER = 0.5
 # restore it whatever happened to it since (a model edit re-assembles "change" rows).
 BEFORE_MOVE = "beforeMove"
 _UNNAMED_FIELDS = ("status", "reason", "newStem", "parts", "changed", "flags", "selected", "beforeKeep")
+# A named row whose info has no base that took the tag of the folder it moves into keeps its own fields
+# here, for the same reason (``_take_folder_tag``). Not ``BEFORE_MOVE``: its name is still a named one.
+BEFORE_TAG = "beforeTag"
 
 # Kept rows whose files keep their own names: an old code at the end of the name may give way to the
 # current tag (``_new_tag``). Not "kept-by-you": that name is the user's choice.
@@ -472,6 +475,9 @@ def _restore_unnamed(row: dict) -> Optional[Tuple[str, List[str], str]]:
     a row that was not planned so.
     """
     before = row.pop(BEFORE_MOVE, None)
+    tagged = row.pop(BEFORE_TAG, None)
+    if not isinstance(before, dict):
+        before = tagged
     if not isinstance(before, dict):
         return None
     found = [flag for flag in row.get("flags") or [] if flag in FOLDER_FLAGS]
@@ -580,12 +586,13 @@ def _hold_unsure(row: dict, code: str) -> None:
 
 def _take_folder_tag(row: dict, target: str) -> None:
     """A named row whose info has no base goes along with its folder to ``target``, named after a current
-    tag: it takes that tag, with a hint saying so."""
+    tag: it takes that tag, with a hint saying so (restorable like a move with the folder)."""
+    row[BEFORE_TAG] = {key: copy.deepcopy(row[key]) for key in _UNNAMED_FIELDS if key in row}
     tag = format_part(os.path.basename(os.path.normpath(target)))
     parts = dict(row.get("parts") or {}, base=tag)
     new = assemble(NameParts(**{name: str(parts.get(name) or "") for name in PART_NAMES}))
     flags = [flag for flag in row.get("flags") or [] if flag != "empty:base"]
-    flags.append("base-from-folder")
+    flags.append("base-from-new-folder")
     changed = [part for part in row.get("changed") or [] if part not in ("base", "folder")]
     if parse_stem(str(row.get("oldStem") or "")).base != tag:
         changed.append("base")
@@ -656,7 +663,8 @@ def plan_moves(
                 same = same and old_stem == (_with_tag(str(row.get("oldStem") or ""), tag) if tag else row.get("oldStem"))
                 _move_with_folder(row, along, found if same else [], tag)
             continue
-        if not doubtful and not _code(row):
+        if not doubtful and not _code(row) and not row.get("baseModel"):
+            # Its info names no base (found elsewhere): a base with no tag yet is not the folder's.
             along = layout.moving.get(here) or layout.following.get(here) or ""
             if along and _is_tag(_name(along), layout):
                 _take_folder_tag(row, along)

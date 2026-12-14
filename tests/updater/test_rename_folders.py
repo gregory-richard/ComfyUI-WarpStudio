@@ -1,3 +1,4 @@
+import copy
 import os
 import tempfile
 import unittest
@@ -16,6 +17,7 @@ from comfy_updater.rename_folders import (
     home_folders,
     plan_moves,
     recheck_folder_flags,
+    restore_moved_rows,
     tag_folder_moves,
     tag_libraries,
 )
@@ -680,9 +682,33 @@ class TaglessRowTests(unittest.TestCase):
         self.assertEqual(folder("qwen-2.1"), found["newFolder"])
         self.assertEqual("lightx2v - lightning (qwen-2.1)", found["newStem"])
         self.assertEqual("qwen-2.1", found["parts"]["base"])
-        self.assertEqual(["found:huggingface", "base-from-folder"], found["flags"])
+        # The tag is the folder's it moves into, not its own folder's ("qwen2.1").
+        self.assertEqual(["found:huggingface", "base-from-new-folder"], found["flags"])
         self.assertEqual(["base", "folder"], found["changed"])
         self.assertFalse(found["selected"])  # found elsewhere: still the user's to judge
+        self.assertFalse(needs_review(["base-from-new-folder"]))  # only a hint
+
+    def test_a_tag_taken_from_the_folder_is_undone_when_planned_again(self) -> None:
+        found = self.tagless("qwen2.1")
+        listed = copy.deepcopy(found)
+        rows = self.qwen_library(found)
+        plan_moves(rows, old_codes=self.OLD)
+        restore_moved_rows(rows)
+        self.assertEqual(listed, found)
+        # Planned again where the folder no longer moves (its Qwen files went elsewhere): no tag.
+        plan_moves(rows, old_codes=self.OLD)
+        plan_moves([found] + rows[4:], old_codes=self.OLD)
+        self.assertEqual(listed, found)
+
+    def test_a_file_whose_info_names_a_base_takes_no_folder_tag(self) -> None:
+        # Its base ("Zork 9") has no tag yet: the folder's is not its own, and would be learned for it on Apply.
+        rows = [row(f"ill {n}", "chars", "illustrious", old_base="ill") for n in range(4)]
+        rows += [row(f"pony {n}", "pony", "pony", status="unchanged") for n in range(4)]
+        zork = row("zork thing", "chars", "", old_base="zork", flags=["new-base-code", "empty:base"])
+        zork.update(baseModel="Zork 9", newStem="maker - zork thing")
+        plan_moves(rows + [zork])
+        self.assertEqual(("maker - zork thing", ""), (zork["newStem"], zork["parts"]["base"]))
+        self.assertEqual(["new-base-code", "empty:base"], zork["flags"])
 
     def test_a_folder_that_stays_gives_no_tag(self) -> None:
         found = self.tagless("misc")

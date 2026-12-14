@@ -1176,7 +1176,7 @@ def _group_rows(
 
 
 # Hints on a row whose info names no base, saying where its tag came from (``_tag_of_file``).
-_TAG_HINTS = ("base-from-folder", "base-from-name")
+_TAG_HINTS = ("base-from-folder", "base-from-name", "base-from-new-folder")
 
 
 def _tag_of_file(folder: str, stem: str, current: Dict[str, str], old: Dict[str, Set[str]]) -> Tuple[str, str]:

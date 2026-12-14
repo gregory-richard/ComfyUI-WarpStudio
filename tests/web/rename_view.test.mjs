@@ -128,6 +128,10 @@ test("the tag of a file whose info names no base is only a hint", () => {
   });
   assert.equal(flagInfo("base-from-name", tagged).level, "info");
   assert.equal(flagInfo("base-from-name", tagged).text, 'Its info names no base model: the tag "qwen-2.1" is the one its name ends in');
+  assert.deepEqual(flagInfo("base-from-new-folder", tagged), {
+    level: "info",
+    text: 'Its info names no base model: the tag "qwen-2.1" is the one of the folder it moves to',
+  });
 });
 
 test("a file whose old code was two types' and whose folder held both needs a look", () => {

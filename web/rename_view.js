@@ -223,6 +223,11 @@ export function flagInfo(flag, row, rows, caseSensitive) {
       };
     case "base-from-folder":
       return { level: "info", text: `Its info names no base model: the tag "${parts.base || ""}" is its folder's` };
+    case "base-from-new-folder":
+      return {
+        level: "info",
+        text: `Its info names no base model: the tag "${parts.base || ""}" is the one of the folder it moves to`,
+      };
     case "base-from-name":
       return { level: "info", text: `Its info names no base model: the tag "${parts.base || ""}" is the one its name ends in` };
     case "found":
