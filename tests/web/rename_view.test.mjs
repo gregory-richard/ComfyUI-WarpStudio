@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { canEditName, flagInfo, folderMoveText, folderMoves, isFound, reasonText, sectionOf } from "../../web/rename_view.js";
+import { canEditName, flagInfo, folderMoveText, folderMoves, isFound, listsFlags, reasonText, sectionOf } from "../../web/rename_view.js";
 
 const row = (key, folder, oldStem, newStem) => ({
   key,
@@ -138,6 +138,8 @@ test("a file whose old code was two types' and whose folder held both needs a lo
   const unsure = { status: "kept", reason: "not-on-civitai", oldStem: "me - k (flux2k9b)", newStem: "me - k (flux2k9b)", flags: ["base-unsure:flux2k9b"] };
   assert.equal(sectionOf(unsure), "look");
   assert.equal(sectionOf({ ...unsure, flags: [] }), "kept");
+  assert.equal(listsFlags(unsure), true); // its line says why, under the reason it is kept
+  assert.equal(listsFlags({ status: "duplicate", flags: [] }), false);
   const info = flagInfo("base-unsure:flux2k9b", unsure);
   assert.equal(info.level, "warn");
   assert.match(info.text, /"flux2k9b"/);

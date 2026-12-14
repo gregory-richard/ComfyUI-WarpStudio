@@ -309,6 +309,12 @@ export function sectionOf(row) {
   return "unchanged";
 }
 
+/* Whether a file's line lists its flags: a named file's, and a kept file's (flagged only when it
+   needs you, base-unsure), under the reason it is kept. */
+export function listsFlags(row) {
+  return NAMED.has(row?.status) || row?.status === "kept";
+}
+
 const SECTION_ORDER = ["look", "change", "unchanged", "kept"];
 const lookRank = (row) => (row.status === "error" ? 0 : row.status === "duplicate" ? 1 : 2);
 
@@ -1485,6 +1491,7 @@ export function renderRenameView(container, deps) {
       if (row.nameMatchesInfo === false) messages.push(`<div class="cu-issue-msg" data-level="warn">This name doesn't match its Civitai info.</div>`);
     } else {
       messages.push(`<div class="cu-issue-msg"${row.status === "error" ? ' data-level="block"' : ""}>${esc(reasonText(row, store.byKey))}</div>`);
+      if (listsFlags(row)) for (const flag of row.flags || []) messages.push(flagHtml(flag, row, isLocked));
     }
     const quiet = row.status === "unchanged" || row.status === "kept";
     // A line that needs a look shows its buttons; the others show them on hover.
