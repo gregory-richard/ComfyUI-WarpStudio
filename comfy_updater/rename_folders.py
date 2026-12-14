@@ -43,11 +43,11 @@ info has no base (found elsewhere) and that goes along with its folder into a
 folder named after a current tag takes that tag.
 
 Where a file goes does not depend on whether an earlier dry run renamed it. A
-file the renamer does not name that ends in an old code counts, when the homes
-are found, for the tag the code became when that is one (as it will once the
-code is swapped), and for no base when it became several (it says nothing
-certain about which base it is); a folder named after a base's old code is
-still named after its tag. A file that
+file the renamer does not name that ends in an old code counts for no base when
+the homes are found (it says nothing certain about which base it is), and a
+folder named after a base's old code is still named after its tag. Such a folder
+that would be the home of the one tag its code became, were those files counted
+for it, still counts when deciding whether a library is kept one folder per tag. A file that
 goes along with its folder but ends in another current tag goes to that tag's
 folder instead: a mixed folder splits.
 """
@@ -233,11 +233,13 @@ def _layout(
     }
     current = {_code(row).lower() for row in tracked if row.get("status") in NAMED and _code(row)}
     current.update(tag for tags in olds.values() for tag in tags)
-    homes = home_folders(tracked, lambda row: _counted_code(row, olds))
+    # A file the renamer does not name that ends in an old code says nothing certain about its base:
+    # counted for one, your own folder of "(zit)" trainings could take the Turbo home from the real one.
+    homes = home_folders(tracked, lambda row: "" if row.get("status") not in NAMED and _code(row).lower() in olds else _code(row))
     old_names = {code: set(tags) for code, tags in olds.items()}
     for code, tags in _learned_tags(tracked, dict(learned or {})).items():
         old_names.setdefault(code, set()).update(tags)
-    libraries = tag_libraries(homes, tracked, old_names)
+    libraries = tag_libraries(_with_old_code_homes(homes, tracked, olds), tracked, old_names)
     live = _live(homes, tracked)
     home_keys = {_norm(home) for home in homes.values()}
     tops = _root_keys(roots)
@@ -257,15 +259,27 @@ def _layout(
     return layout._replace(following=_following(tracked, layout))
 
 
-def _counted_code(row: dict, olds: Dict[str, Dict[str, str]]) -> str:
-    """The code a row counts for when the homes are found. A file the renamer does not name that ends in
-    an old code counts for the tag it became when that is one ("zit": Z-Image Turbo), as it will once the
-    code is swapped; for none when it became several ("flux2k9b"): its name says nothing certain."""
-    code = _code(row)
-    tags = olds.get(code.lower()) if row.get("status") not in NAMED else None
-    if tags is None:
-        return code
-    return next(iter(tags.values())) if len(tags) == 1 else ""
+def _with_old_code_homes(homes: dict, rows: List[dict], olds: Dict[str, Dict[str, str]]) -> dict:
+    """``homes``, plus the folders named after an old code that would be the home of the one tag it became
+    if the files there ending in that code counted for it: for ``tag_libraries`` only.
+
+    Lora\\zit holding two Turbo LoRAs and five of your own "(zit)" trainings is no home (your files count
+    for no base), but it still says the library is kept one folder per tag, as it will once the code is
+    swapped.
+    """
+
+    def code_of(row: dict) -> str:
+        code = _code(row)
+        tags = olds.get(code.lower()) if row.get("status") not in NAMED else None
+        if tags is None:
+            return code
+        return next(iter(tags.values())) if len(tags) == 1 else ""
+
+    found = dict(homes)
+    for (parent, code), home in home_folders(rows, code_of).items():
+        if (parent, code) not in found and code.lower() in olds.get(_name(home), {}):
+            found[(parent, code)] = home
+    return found
 
 
 def _old_tags_of(row: dict, learned: Dict[str, str]) -> Set[str]:

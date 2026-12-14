@@ -821,6 +821,16 @@ class MixedFolderTests(unittest.TestCase):
         self.assertEqual(folder("z-image-turbo"), rows[0]["newFolder"])
         self.assertEqual([kept_row(f"GR - mine {n} (zit)", "GR") for n in range(4)], mine)
 
+    def test_your_own_folder_of_an_old_code_takes_no_home_from_the_real_one(self) -> None:
+        # Lora\Turbo holds the Turbo LoRAs (it is no old tag's folder, so only being the home moves it);
+        # Lora\GR holds more of your own "(zit)" trainings than it holds LoRAs.
+        rows = [row(f"zit {n}", "Turbo", "z-image-turbo", old_base="zit") for n in range(5)]
+        rows += [row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(3)]
+        mine = [kept_row(f"GR - mine {n} (zit)", "GR") for n in range(6)]
+        plan_moves(rows + mine, old_codes={"zit": {"z-image-turbo"}})
+        self.assertEqual(folder("z-image-turbo"), rows[0]["newFolder"])
+        self.assertEqual([kept_row(f"GR - mine {n} (zit)", "GR") for n in range(6)], mine)
+
 
 class TagSpellingTests(unittest.TestCase):
     """A tag read off a file or folder name is the canonical tag whatever its case: "(SDXL)" and
