@@ -264,6 +264,70 @@ class NameFoundTests(FoundCase):
         self.assertFalse(row["selected"])
 
 
+class AppliedFoundTests(FoundCase):
+    """Once a found file's name is applied, the next dry run lists it like any file it would not rename."""
+
+    STEM = "quill - mira hollow (krea2)"
+    NAME = "quillmoth - mira hollow - v1 (krea2)"
+    ANSWER = "title: mira hollow\noriginal:\nversion 1: v1"
+
+    def apply(self, row: dict, *, rename: bool = True) -> None:
+        """What Apply leaves: the names locked (routes.apply_followups) and the files renamed."""
+        self.decisions.lock_applied(row["modelId"], "mira hollow", "quillmoth", {row["versionId"]: "v1"}, {})
+        if rename:
+            for suffix in (".safetensors", ".civitai.info"):
+                (self.lora / (self.STEM + suffix)).rename(self.lora / (self.NAME + suffix))
+
+    def test_an_applied_found_file_is_no_longer_flagged(self) -> None:
+        url = "https://huggingface.co/quillmoth/krea2/blob/main/krea2_mirahollow_v1.safetensors"
+        write_found(self.lora, self.STEM, url=url)
+        _client, rows = self.dry_run(FakeGenerator({"mirahollow": self.ANSWER}))
+        self.apply(self.row(rows, self.STEM))
+        _client, rows = self.dry_run(FakeGenerator({"mirahollow": self.ANSWER}))
+        row = self.row(rows, self.NAME)
+        self.assertEqual(("unchanged", []), (row["status"], row["flags"]))
+        self.assertFalse(needs_review(row["flags"]))
+        self.assertEqual(url, row["foundUrl"])  # still says where its info came from
+
+    def test_a_found_file_the_apply_did_not_rename_still_needs_a_look(self) -> None:
+        write_found(self.lora, self.STEM)
+        _client, rows = self.dry_run(FakeGenerator({"mirahollow": self.ANSWER}))
+        self.apply(self.row(rows, self.STEM), rename=False)
+        _client, rows = self.dry_run(FakeGenerator({"mirahollow": self.ANSWER}))
+        row = self.row(rows, self.STEM)
+        self.assertEqual(("change", self.NAME), (row["status"], row["newStem"]))
+        self.assertEqual(["found:huggingface"], row["flags"])
+        self.assertFalse(row["selected"])
+
+    def test_a_found_file_named_so_by_hand_is_still_flagged_until_applied(self) -> None:
+        # Nothing was applied: the name the found info gives is not yet the user's.
+        write_found(self.lora, self.NAME)
+        _client, rows = self.dry_run(FakeGenerator({"mirahollow": self.ANSWER}))
+        row = self.row(rows, self.NAME)
+        self.assertEqual(("unchanged", ["found:huggingface"]), (row["status"], row["flags"]))
+
+    def test_an_applied_found_file_that_only_moves_is_ticked(self) -> None:
+        # Applied in Lora\\krea, which the next dry run moves to Lora\\krea2 (a library kept one folder per tag).
+        krea, zit = self.lora / "krea", self.lora / "zit"
+        titles = ("mirahollow", "miraglade", "mirafen")
+        for n, title in enumerate(titles):
+            write_found(krea, f"quillmoth - {title} - v1 (krea2)", title=title, sha256=str(n) * 64)
+            write_found(zit, f"quillmoth - {title} zit - v1 (zit)", title=title + "zit", sha256=str(n + 3) * 64,
+                        base="ZImageTurbo")
+        generator = FakeGenerator({
+            title: f"title: {title}\noriginal:\nversion 1: v1" for title in titles + tuple(t + "zit" for t in titles)
+        })
+        for _ in range(2):  # the first dry run's names are applied
+            _client, rows = self.dry_run(generator)
+            for row in rows:
+                parts = row["parts"]
+                self.decisions.lock_applied(row["modelId"], parts["title"], parts["creator"], {row["versionId"]: "v1"}, {})
+        row = self.row(rows, "quillmoth - mirahollow - v1 (krea2)")
+        self.assertEqual(("change", [], ["folder"]), (row["status"], row["flags"], row["changed"]))
+        self.assertEqual(str(self.lora / "krea2"), row["newFolder"])
+        self.assertTrue(row["selected"])
+
+
 class RunTogetherTitleTests(FoundCase):
     """A title that is one long lowercase word is asked about once; the AI decides whether to split it."""
 

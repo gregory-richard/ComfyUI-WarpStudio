@@ -279,6 +279,12 @@ export function reasonText(row, byKey) {
   return KEPT_REASONS[row.reason] || String(row.reason || "Kept");
 }
 
+/* Named from info found outside Civitai: the "found:<source>" flag, or, once its
+   name is applied and nothing is left to judge, the link to where it was found. */
+export function isFound(row) {
+  return typeof row?.foundUrl === "string" || (row?.flags || []).some((flag) => flagParts(flag)[0] === "found");
+}
+
 export function sectionOf(row) {
   const status = row?.status;
   if (status === "error" || status === "duplicate") return "look";
@@ -1422,7 +1428,7 @@ export function renderRenameView(container, deps) {
     if (dup) [role, label] = ["duplicate", "Duplicate"];
     else if (row.status === "error") [role, label] = ["error", "Error"];
     // Named from info found outside Civitai: labelled like such a file in Updates.
-    else if ((row.flags || []).some((flag) => flagParts(flag)[0] === "found")) [role, label] = ["nomatch", "Found"];
+    else if (isFound(row)) [role, label] = ["nomatch", "Found"];
     const copyTitle = deps.copyPathTitle ? deps.copyPathTitle(row.modelPath || "") : row.modelPath || "";
     const old = `<span class="cu-ver-link cu-copy-path cu-rn-old" data-rn-action="copy-path" title="${esc(copyTitle)}">${esc(row.oldStem)}</span>`;
     // A file filed under another base's folder moves to its base's: "→ pony/name".

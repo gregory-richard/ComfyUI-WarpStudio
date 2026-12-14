@@ -115,6 +115,7 @@ def _identifier(value) -> str:
 
 
 FOUND_ID_PREFIX = "found:"
+FOUND_FLAG = "found:"  # "found:<source>": a row named from info found outside Civitai
 
 
 def _found_record(info: dict) -> dict:
@@ -1116,7 +1117,7 @@ def _group_rows(
                 flags.append("maker-unknown")
             if group.found:
                 # Not Civitai's data: the user judges it, so the file starts unticked.
-                flags.append(f"found:{entry.found.get('source') or 'elsewhere'}")
+                flags.append(f"{FOUND_FLAG}{entry.found.get('source') or 'elsewhere'}")
             elif placed.file is None and entry.sha256:
                 flags.append("file-not-in-release")
             new_stem = assemble(parts)
@@ -1154,7 +1155,12 @@ def _group_rows(
             )
     _mark_version_clashes(rows)
     _names_from_files(rows, lambda row: bool(set(model_decision) & {"title", "creator"}) or row["key"] in decided_keys)
+    applied = model_decision.get("locked") is True
     for row in rows:
+        if row["status"] == "unchanged" and (applied or row["key"] in decided_keys):
+            # Found elsewhere, but its name was applied (or is the version you typed) and stays:
+            # nothing left to judge.
+            row["flags"] = [flag for flag in row["flags"] if not flag.startswith(FOUND_FLAG)]
         row["selected"] = row["status"] == "change" and not needs_review(row["flags"])
     return rows
 

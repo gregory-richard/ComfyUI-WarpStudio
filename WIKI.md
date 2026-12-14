@@ -900,7 +900,8 @@ A hash that no source knew, or whose answer had no usable picture, is not asked
 about again for 30 days. A failed lookup is never remembered. The result row says
 the file was **Found**, and the line under it names the source. The renamer can
 name these files too, from the info the fallback found; those rows start
-unticked.
+unticked. Once you applied such a name, a later dry run that would keep it
+lists the file under **Unchanged**, still labelled **Found**.
 
 ### Renaming your library
 

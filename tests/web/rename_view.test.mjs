@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { canEditName, flagInfo, folderMoveText, folderMoves, reasonText } from "../../web/rename_view.js";
+import { canEditName, flagInfo, folderMoveText, folderMoves, isFound, reasonText, sectionOf } from "../../web/rename_view.js";
 
 const row = (key, folder, oldStem, newStem) => ({
   key,
@@ -107,4 +107,15 @@ test("canEditName is false for a row that only moves with its folder", () => {
 
 test("reasonText names a file listed only because its folder moves", () => {
   assert.equal(reasonText({ status: "kept", reason: "no-civitai-info" }), "No Civitai info");
+});
+
+test("a found file whose applied name stays is unchanged and still labelled Found", () => {
+  const found = { key: "f", oldStem: "a - b (krea-2)", newStem: "a - b (krea-2)", status: "unchanged" };
+  const judged = { ...found, flags: [], foundUrl: "https://huggingface.co/a/b" };
+  assert.equal(sectionOf(judged), "unchanged");
+  assert.equal(isFound(judged), true);
+  const fresh = { ...found, status: "change", newStem: "a - b - v1 (krea-2)", flags: ["found:huggingface"], foundUrl: "" };
+  assert.equal(sectionOf(fresh), "look");
+  assert.equal(isFound(fresh), true);
+  assert.equal(isFound({ ...found, flags: [] }), false);
 });
