@@ -38,13 +38,16 @@ code became (``flux2k9b`` was Klein 9B's and 9B-base's) and its folder holds
 named files of no other of those tags. Everything else in its name stays. When
 its folder holds named files of another of those tags (a mixed folder that
 splits), the file is not guessed into either: it stays where it is under its
-own name, with a "base-unsure" flag for the user to look at. A named file whose info has no base (found elsewhere) and that goes
-along with its folder into a folder named after a current tag takes that tag.
+own name, with a "base-unsure" flag for the user to look at. A named file whose
+info has no base (found elsewhere) and that goes along with its folder into a
+folder named after a current tag takes that tag.
 
 Where a file goes does not depend on whether an earlier dry run renamed it. A
-file the renamer does not name that ends in an old code counts for no base when
-the homes are found (it says nothing certain about which base it is), and a
-folder named after a base's old code is still named after its tag. A file that
+file the renamer does not name that ends in an old code counts, when the homes
+are found, for the tag the code became when that is one (as it will once the
+code is swapped), and for no base when it became several (it says nothing
+certain about which base it is); a folder named after a base's old code is
+still named after its tag. A file that
 goes along with its folder but ends in another current tag goes to that tag's
 folder instead: a mixed folder splits.
 """
@@ -230,8 +233,7 @@ def _layout(
     }
     current = {_code(row).lower() for row in tracked if row.get("status") in NAMED and _code(row)}
     current.update(tag for tags in olds.values() for tag in tags)
-    # A file the renamer does not name that ends in an old code says nothing certain about its base.
-    homes = home_folders(tracked, lambda row: "" if row.get("status") not in NAMED and _code(row).lower() in olds else _code(row))
+    homes = home_folders(tracked, lambda row: _counted_code(row, olds))
     old_names = {code: set(tags) for code, tags in olds.items()}
     for code, tags in _learned_tags(tracked, dict(learned or {})).items():
         old_names.setdefault(code, set()).update(tags)
@@ -253,6 +255,17 @@ def _layout(
         olds, current - set(olds), named_tags,
     )
     return layout._replace(following=_following(tracked, layout))
+
+
+def _counted_code(row: dict, olds: Dict[str, Dict[str, str]]) -> str:
+    """The code a row counts for when the homes are found. A file the renamer does not name that ends in
+    an old code counts for the tag it became when that is one ("zit": Z-Image Turbo), as it will once the
+    code is swapped; for none when it became several ("flux2k9b"): its name says nothing certain."""
+    code = _code(row)
+    tags = olds.get(code.lower()) if row.get("status") not in NAMED else None
+    if tags is None:
+        return code
+    return next(iter(tags.values())) if len(tags) == 1 else ""
 
 
 def _old_tags_of(row: dict, learned: Dict[str, str]) -> Set[str]:

@@ -1102,10 +1102,12 @@ becomes `Lora\z-image-turbo`. A type that used to share a home with another
 folder that holds at least three of its files and most of them, and mostly that
 base; a library is kept one folder per tag when at least half the homes in it
 are named after their tag (or after their base's code from before the table).
-A file that keeps its own name and still ends in an old code counts for no base
-here: which base it is, its name does not say for certain. So where a file goes
-does not depend on whether an earlier dry run renamed it, or the files beside
-it. In such a library:
+A file that keeps its own name and still ends in an old code counts here for
+the tag the code became, when that is one (`zit` counts for Z-Image Turbo, as
+it will once the dry run swaps the code), and for no base when two types shared
+the code: which of them it is, its name does not say for certain. So where a
+file goes does not depend on whether an earlier dry run renamed it, or the files
+beside it. In such a library:
 
 - A folder that is the home of one base follows that base's tag, whatever you
   named it: `Lora\Characters` becomes `Lora\illustrious` when it is the

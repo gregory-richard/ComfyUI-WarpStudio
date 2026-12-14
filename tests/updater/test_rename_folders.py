@@ -888,6 +888,34 @@ class TagSpellingTests(unittest.TestCase):
         self.assertEqual("me - mine (sdxl)", own["newStem"])
 
 
+class OldCodeOwnFilesTests(unittest.TestCase):
+    """Your own files ending in an old code that became one tag count for that tag: their name says it."""
+
+    LEARNED = {"ZImageTurbo": "zit", "Illustrious": "ill"}
+    OLD = {"zit": {"z-image-turbo"}, "ill": {"illustrious"}}
+
+    def library(self, own_tag: str) -> list:
+        rows = [row(f"t{n}", "zit", "z-image-turbo", old_base="zit") for n in range(2)]
+        rows += [kept_row(f"me - mine {n} ({own_tag})", "zit") for n in range(5)]
+        rows += [row(f"s{n}", "sdxl", "sdxl", status="unchanged") for n in range(4)]
+        rows += [row(f"c{n}", "Characters", "illustrious", old_base="ill") for n in range(4)]
+        rows += [row(f"p{n}", "Styles", "pony", status="unchanged") for n in range(4)]
+        for each in rows:
+            each["baseModel"] = {"z-image-turbo": "ZImageTurbo", "sdxl": "SDXL 1.0", "illustrious": "Illustrious",
+                                 "pony": "Pony"}.get(each["parts"].get("base", ""), "")
+        return rows
+
+    def test_a_folder_mostly_of_your_files_in_an_old_code_is_still_its_tags_home(self) -> None:
+        # Lora\zit holds 2 Turbo LoRAs and 5 of your own "(zit)" trainings: it is the Turbo home, so the
+        # library is kept one folder per tag and is re-sorted.
+        expected = {folder("zit"): folder("z-image-turbo"), folder("Characters"): folder("illustrious"),
+                    folder("Styles"): folder("pony")}
+        for own_tag in ("zit", "z-image-turbo"):  # before and after a dry run swapped the old code
+            with self.subTest(own_tag):
+                moves = folder_moves(self.library(own_tag), learned=self.LEARNED, old_codes=self.OLD)
+                self.assertEqual(expected, moves)
+
+
 class RenamedInPlaceTests(unittest.TestCase):
     """An apply that renamed the files of an old tag's folder but moved none: the next plan still moves them."""
 
