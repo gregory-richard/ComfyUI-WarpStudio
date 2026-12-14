@@ -12,6 +12,7 @@ from comfy_updater.rename_apply import apply_steps, plan
 from comfy_updater.rename_folders import (
     UNTRACKED,
     _norm,
+    folder_moves,
     home_folders,
     plan_moves,
     recheck_folder_flags,
@@ -434,6 +435,76 @@ class PartlySortedTests(unittest.TestCase):
         rows = self.library(*self.sorted_rows(6), *left, own)
         plan_moves(rows, roots=[folder("zit"), folder("z-image-turbo"), folder("anima")])
         self.assertFalse(any(r.get("newFolder") for r in left + [own]))
+
+
+class CurrentTagTests(unittest.TestCase):
+    """A folder named after a tag some base still carries keeps its files: finishing a re-sort
+    (PartlySortedTests) only empties folders named after a tag that is gone."""
+
+    @staticmethod
+    def based(rows: list, base_model: str) -> list:
+        for r in rows:
+            r["baseModel"] = base_model
+        return rows
+
+    def others(self) -> list:
+        rows = self.based([row(f"sdxl {n}", "sdxl", "sdxl", status="unchanged") for n in range(4)], "SDXL 1.0")
+        return rows + self.based([row(f"ill {n}", "illustrious", "illustrious", status="unchanged") for n in range(4)], "Illustrious")
+
+    def noobai(self) -> list:
+        return self.based([row(f"noob {n}", "noobai", "noobai", status="unchanged") for n in range(4)], "NoobAI")
+
+    def assert_nothing_moves(self, rows: list, learned=None) -> None:
+        self.assertEqual({}, folder_moves(rows, roots=[ROOT], learned=learned))
+        plan_moves(rows, roots=[ROOT], learned=learned)
+        self.assertEqual([], [(r["folder"], r["newFolder"]) for r in rows if r.get("newFolder")])
+
+    def test_files_in_the_folder_of_their_current_tag_stay_when_their_home_is_elsewhere(self) -> None:
+        # SDXL's home is the user's own "My trainings" (6 own "(sdxl)" files, none named, so no live home);
+        # the 2 Civitai SDXL LoRAs in "sdxl" are where their tag says, and nothing follows them back.
+        rows = self.based([row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(4)], "Anima")
+        rows += self.based([row(f"krea {n}", "krea2", "krea-2", old_base="krea2") for n in range(4)], "Krea 2")
+        sdxl = self.based([row(f"sdxl {n}", "sdxl", "sdxl", status="unchanged") for n in range(2)], "SDXL 1.0")
+        own = [kept_row(f"me - training {n} (sdxl)", "My trainings") for n in range(6)]
+        rows += sdxl + own
+        self.assertEqual(folder("My trainings"), home_folders(rows)[(_norm(ROOT), "sdxl")])
+        self.assertEqual({folder("krea2"): folder("krea-2")}, folder_moves(rows, roots=[ROOT]))
+        plan_moves(rows, roots=[ROOT])
+        self.assertFalse(any(r.get("newFolder") for r in sdxl + own))
+
+    def test_the_same_for_a_tag_another_base_once_shared(self) -> None:
+        # Pony's home is "Characters"; its LoRAs in "pony" stay, though NoobAI's old code was "pony".
+        pony = self.based([row(f"pony {n}", "pony", "pony", status="unchanged") for n in range(2)], "Pony")
+        own = [kept_row(f"me - char {n} (pony)", "Characters") for n in range(5)]
+        self.assert_nothing_moves(self.others() + pony + own + self.noobai(), {"Pony": "pony", "NoobAI": "pony"})
+
+    def test_a_folder_of_a_code_another_base_shared_stays_while_its_own_base_carries_it(self) -> None:
+        # Only the user's own Pony trainings are in "pony"; NoobAI's learned code was "pony" too.
+        own = [kept_row(f"me - pony training {n} (pony)", "pony") for n in range(3)]
+        rows = self.others() + own + self.noobai()
+        self.assert_nothing_moves(rows, {"Pony": "pony", "NoobAI": "pony"})
+        # The table's tag for Pony is "pony" whether or not this library learned it.
+        self.assert_nothing_moves(rows, {"NoobAI": "pony"})
+
+    def test_a_small_folder_of_a_code_another_base_shared_stays(self) -> None:
+        own = kept_row("me - pony training (pony)", "pony")
+        civitai = self.based([row("pony civitai", "pony", "pony", status="unchanged")], "Pony")
+        self.assert_nothing_moves(self.others() + [own] + civitai + self.noobai(), {"Pony": "pony", "NoobAI": "pony"})
+
+    def test_an_old_code_two_types_shared_names_neither(self) -> None:
+        # "pny" was Pony's and NoobAI's; only NoobAI LoRAs are named, so who the own "(pny)" trainings belong to is unknown.
+        own = [kept_row(f"me - pony training {n} (pny)", "pny") for n in range(3)]
+        self.assert_nothing_moves(self.others() + own + self.noobai(), {"Pony": "pny", "NoobAI": "pny"})
+
+    def test_an_old_code_two_bases_of_one_type_shared_still_follows(self) -> None:
+        # Krea 2 and Krea 2 Turbo were both "krea2"; both are type krea-2 now.
+        done = self.based([row(f"krea {n}", "krea-2", "krea-2", status="unchanged") for n in range(6)], "Krea 2")
+        own = [kept_row(f"me - krea training {n} (krea2)", "krea2") for n in range(3)]
+        rows = self.others() + done + own
+        learned = {"Krea 2": "krea2", "Krea 2 Turbo": "krea2"}
+        self.assertEqual({folder("krea2"): folder("krea-2")}, folder_moves(rows, roots=[ROOT], learned=learned))
+        plan_moves(rows, roots=[ROOT], learned=learned)
+        self.assertEqual({folder("krea-2")}, {r.get("newFolder") for r in own})
 
 
 class FolderFlagTests(unittest.TestCase):

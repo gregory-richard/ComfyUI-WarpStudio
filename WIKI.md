@@ -1086,7 +1086,9 @@ are named after their tag. In such a library:
   table) sends its files to the new tag's folder even when only a few are left,
   so a re-sort left half done (rows left unticked, a locked file, an apply that
   stopped, an old folder an unarchive made again) is finished by the next dry
-  run.
+  run. A tag some base still carries is no old tag: `Lora\pony` keeps its
+  files even where NoobAI's old code was "pony" too, and a file in the folder
+  of its own tag stays there.
 - A folder of files that keep a stale tag (your own trainings still ending in
   `(zit)` in `Lora\GR`) never moves, and neither does a model root. Extra copies
   stay where they are.

@@ -22,7 +22,10 @@ plan, though the old folder may be no home any more: in a tag library, a folder
 named after an old tag of its files (the tag their current names end in, or the
 learned code of their base) sends them where their new tag's files are, and
 the files the renamer does not name follow. The rule goes by the folder's name,
-so a folder the user named (``GR``) holding files of an old tag stays.
+so a folder the user named (``GR``) holding files of an old tag stays. A folder
+named after a tag some base still carries (``pony``, though NoobAI's old code
+was "pony" too) is no old tag's folder, and files in the folder of their own
+tag stay there.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ import os
 from collections import Counter
 from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
+from .base_types import type_by_tag, type_of
 from .naming_check import needs_review
 from .naming_scheme import bare_name, parse_stem
 from .path_identity import path_key
@@ -201,27 +205,64 @@ def _old_tags_of(row: dict, learned: Dict[str, str]) -> Set[str]:
     return {tag.lower() for tag in tags if tag}
 
 
-def _renamed_tags(rows: List[dict], learned: Dict[str, str]) -> Dict[str, Dict[str, str]]:
-    """{normalised parent folder: {old tag: new tag}} from the named rows there; an old tag that
-    became two new tags (two bases that shared it) names none."""
-    found: Dict[str, Dict[str, Set[str]]] = {}
+def _learned_tags(rows: List[dict], learned: Dict[str, str]) -> Dict[str, Set[str]]:
+    """{learned code, lowercased: the tags the bases that learned it carry now}. A base's tag now is
+    its named rows' tag, else the table's, else the learned code itself (a base the table does not
+    know keeps it). So a code two types shared ("pony", Pony's and NoobAI's) stands for both."""
+    named: Dict[str, str] = {}
     for row in rows:
         code = _code(row) if row.get("status") in NAMED else ""
+        if code:
+            named.setdefault(str(row.get("baseModel") or ""), code.lower())
+    tags: Dict[str, Set[str]] = {}
+    for base, old in learned.items():
+        if not old:
+            continue
+        base_type = type_of(base)
+        now = named.get(base) or (base_type.tag if base_type else str(old))
+        tags.setdefault(str(old).lower(), set()).add(now.lower())
+    return tags
+
+
+def _renamed_tags(rows: List[dict], learned: Dict[str, str]) -> Dict[str, Dict[str, str]]:
+    """{normalised parent folder: {old tag: new tag}} from the named rows there, for an old tag that
+    became exactly one new tag and is no base's tag any more.
+
+    An old tag a named row still carries, or the table's tag of a type, is still a tag ("pony" with
+    NoobAI's old code "pony"); one that became two tags (two types that shared it, ``_learned_tags``)
+    names neither. Either way a folder of that name is no old tag's folder.
+    """
+    found: Dict[str, Dict[str, Set[str]]] = {}
+    current: Set[str] = set()
+    for row in rows:
+        code = _code(row).lower() if row.get("status") in NAMED else ""
         folder = str(row.get("folder") or "")
-        if not code or not folder:
+        if not code:
+            continue
+        current.add(code)
+        if not folder:
             continue
         parent = _norm(os.path.dirname(folder))
         for old in _old_tags_of(row, learned):
-            if old != code.lower():
-                found.setdefault(parent, {}).setdefault(old, set()).add(code)
-    return {
-        parent: {old: next(iter(new)) for old, new in tags.items() if len(new) == 1} for parent, tags in found.items()
-    }
+            found.setdefault(parent, {}).setdefault(old, set()).add(code)
+    shared = _learned_tags(rows, learned)
+    renamed: Dict[str, Dict[str, str]] = {}
+    for parent, tags in found.items():
+        for old, new in tags.items():
+            new = new | shared.get(old, set())
+            if old in current or type_by_tag(old) is not None:
+                new = new | {old}  # still the tag of a base, whoever else carried it
+            if len(new) == 1 and old not in new:
+                renamed.setdefault(parent, {})[old] = next(iter(new))
+    return renamed
 
 
 def _tag_target(folder: str, code: str, layout: _Layout) -> str:
     """Where the files of tag ``code`` in ``folder`` go: the tag's home (or the folder that home moves to),
-    else the folder named after the tag beside ``folder``. "" when that is ``folder`` itself or may not be used."""
+    else the folder named after the tag beside ``folder``. "" when that is ``folder`` itself or may not be
+    used, and for a ``folder`` named after ``code``: files in their own tag's folder stay there."""
+    if not code or _name(folder) == code.lower():
+        return ""
     parent = _norm(os.path.dirname(folder))
     home = layout.homes.get((parent, code))
     if home:
@@ -229,7 +270,7 @@ def _tag_target(folder: str, code: str, layout: _Layout) -> str:
         if _norm(target) == _norm(folder) or not _may_leave(folder, target, layout.roots):
             return ""
         return target
-    if not bare_name(code) or _name(folder) == code.lower():
+    if not bare_name(code):
         return ""
     target = os.path.join(os.path.dirname(os.path.normpath(folder)), code)
     return target if _free_target(folder, target, layout.home_keys, layout.roots) else ""
