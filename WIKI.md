@@ -1091,7 +1091,11 @@ becomes `Lora\z-image-turbo`. A type that used to share a home with another
 (Krea 2 inside a Flux folder) gets a folder of its own. A base's **home** is the
 folder that holds at least three of its files and most of them, and mostly that
 base; a library is kept one folder per tag when at least half the homes in it
-are named after their tag. In such a library:
+are named after their tag (or after their base's code from before the table).
+A file that keeps its own name and still ends in an old code counts for no base
+here: which base it is, its name does not say for certain. So where a file goes
+does not depend on whether an earlier dry run renamed it, or the files beside
+it. In such a library:
 
 - A folder that is the home of one base follows that base's tag, whatever you
   named it: `Lora\Characters` becomes `Lora\illustrious` when it is the
@@ -1114,6 +1118,11 @@ are named after their tag. In such a library:
 - Model files without Civitai info (your own trainings, say) in a folder that
   moves are listed as **No Civitai info** and go along, so the old folder can be
   removed.
+- A file that keeps its own name goes along with its folder, unless its name
+  ends in another tag (or an old code that became one): then it goes to that
+  tag's folder, as the named files do. A mixed folder splits: `Lora\flux2`
+  becomes the Klein 9B folder, and its Klein 9B-base, 4B and Z-Image Base files,
+  yours too, go to theirs.
 - A file that keeps its own name (not on Civitai, its release gone, not the
   release's main file, or no Civitai info) and ends in an old code takes the
   current tag when it moves, or sits in the folder of a current tag, and that

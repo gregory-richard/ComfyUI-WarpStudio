@@ -37,6 +37,13 @@ exactly one tag, or the folder it ends up in is named after one of the tags the
 code became (``flux2k9b`` was Klein 9B's and 9B-base's). Everything else in its
 name stays. A named file whose info has no base (found elsewhere) and that goes
 along with its folder into a folder named after a current tag takes that tag.
+
+Where a file goes does not depend on whether an earlier dry run renamed it. A
+file the renamer does not name that ends in an old code counts for no base when
+the homes are found (it says nothing certain about which base it is), and a
+folder named after a base's old code is still named after its tag. A file that
+goes along with its folder but ends in another current tag goes to that tag's
+folder instead: a mixed folder splits.
 """
 
 from __future__ import annotations
@@ -44,7 +51,7 @@ from __future__ import annotations
 import copy
 import os
 from collections import Counter
-from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from .base_types import type_by_tag, type_of
 from .naming_check import needs_review
@@ -104,14 +111,16 @@ def _code(row: dict) -> str:
     return parse_stem(str(row.get("oldStem") or "")).base
 
 
-def home_folders(rows: Iterable[dict]) -> Dict[Tuple[str, str], str]:
-    """{(parent folder, base code): the folder that is that base's home there}."""
+def home_folders(rows: Iterable[dict], code_of: Optional[Callable[[dict], str]] = None) -> Dict[Tuple[str, str], str]:
+    """{(parent folder, base code): the folder that is that base's home there}. ``code_of`` is the base code
+    a row counts for ("" for none), ``_code`` by default."""
+    code_of = code_of or _code
     by_base: Dict[Tuple[str, str], Counter] = {}
     by_folder: Dict[str, Counter] = {}
     paths: Dict[str, str] = {}
     for row in rows:
         folder = str(row.get("folder") or "")
-        code = _code(row)
+        code = code_of(row)
         if not folder or not code:
             continue
         key = _norm(folder)
@@ -143,19 +152,24 @@ def _old_tags(rows: Iterable[dict]) -> Dict[str, str]:
     return {folder: counter.most_common(1)[0][0] for folder, counter in counts.items()}
 
 
-def tag_libraries(homes: dict, rows: List[dict]) -> Set[str]:
+def tag_libraries(homes: dict, rows: List[dict], old_names: Optional[Dict[str, Iterable[str]]] = None) -> Set[str]:
     """The normalised parent folders kept one folder per tag.
 
     At least half their homes (``home_folders``) are named, in any case, after
-    their new tag or after the tag most of their files' current names end in.
+    their new tag, after the tag most of their files' current names end in, or
+    after an old code that became their tag (``old_names``: {old code,
+    lowercased: the tags it became, lowercased}). So a folder still named after
+    the old code of files an earlier apply renamed but did not move counts.
     """
     old = _old_tags(rows)
+    old_names = old_names or {}
     named: Dict[str, Dict[str, bool]] = {}
     for (parent, code), home in homes.items():
         key = _norm(home)
         tags = {tag.lower() for tag in (code, old.get(key, "")) if tag}
         folders = named.setdefault(parent, {})
-        folders[key] = folders.get(key, False) or _name(home) in tags
+        was = code.lower() in old_names.get(_name(home), ())
+        folders[key] = folders.get(key, False) or _name(home) in tags or was
     return {parent for parent, folders in named.items() if 2 * sum(folders.values()) >= len(folders)}
 
 
@@ -206,8 +220,12 @@ def _layout(
     olds = {str(code).lower(): {str(tag).lower(): str(tag) for tag in tags} for code, tags in (old_codes or {}).items()}
     current = {_code(row).lower() for row in tracked if row.get("status") in NAMED and _code(row)}
     current.update(tag for tags in olds.values() for tag in tags)
-    homes = home_folders(tracked)
-    libraries = tag_libraries(homes, tracked)
+    # A file the renamer does not name that ends in an old code says nothing certain about its base.
+    homes = home_folders(tracked, lambda row: "" if row.get("status") not in NAMED and _code(row).lower() in olds else _code(row))
+    old_names = {code: set(tags) for code, tags in olds.items()}
+    for code, tags in _learned_tags(tracked, dict(learned or {})).items():
+        old_names.setdefault(code, set()).update(tags)
+    libraries = tag_libraries(homes, tracked, old_names)
     live = _live(homes, tracked)
     home_keys = {_norm(home) for home in homes.values()}
     tops = _root_keys(roots)
@@ -378,14 +396,20 @@ def tag_folder_moves(rows: List[dict], *, roots: Iterable = ()) -> Dict[str, str
     return _layout(rows, roots).moving
 
 
-def folder_moves(rows: List[dict], *, roots: Iterable = (), learned: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+def folder_moves(
+    rows: List[dict],
+    *,
+    roots: Iterable = (),
+    learned: Optional[Dict[str, str]] = None,
+    old_codes: Optional[Dict[str, Iterable[str]]] = None,
+) -> Dict[str, str]:
     """{folder, as the rows spell it: where it goes} for every folder whose files go along as a whole.
 
     The homes that move (``tag_folder_moves``), and the folders named after an
     old tag whose files follow their new tag (see ``plan_moves``). ``learned``
-    is {base model: its learned code}, as for ``plan_moves``.
+    and ``old_codes`` are as for ``plan_moves``.
     """
-    layout = _layout(rows, roots, learned)
+    layout = _layout(rows, roots, learned, old_codes)
     moves = {**layout.moving, **layout.following}
     return {layout.paths[key]: target for key, target in moves.items() if key in layout.paths}
 
@@ -497,6 +521,16 @@ def _is_tag(name: str, layout: _Layout) -> bool:
     return name not in layout.old_codes and (name in layout.current or type_by_tag(name) is not None)
 
 
+def _own_tag(row: dict, layout: _Layout) -> str:
+    """The current tag an unnamed row's name stands for: the tag it ends in, or the one tag its old code
+    became. "" for an old code of two tags, or a code no base carries."""
+    tag = parse_stem(str(row.get("oldStem") or "")).base
+    tags = layout.old_codes.get(tag.lower())
+    if tags:
+        return next(iter(tags.values())) if len(tags) == 1 else ""
+    return tag if tag and _is_tag(tag.lower(), layout) else ""
+
+
 def _new_tag(row: dict, folder: str, target: str, layout: _Layout) -> str:
     """The current tag for the old code at the end of an unnamed row's name, or "".
 
@@ -579,6 +613,9 @@ def plan_moves(
             if doubtful or row.get("status") == "duplicate":
                 continue
             along = layout.moving.get(here) or layout.following.get(here) or ""
+            own_tag = _own_tag(row, layout) if along else ""
+            # Going anyway: to the folder of the tag it ends in, when that is another (a mixed folder splits).
+            along = (_tag_target(folder, own_tag, layout) if own_tag else "") or along
             tag = _new_tag(row, folder, along, layout)
             if along or tag:
                 old_target, found, old_stem = earlier.get(id(row), ("", [], ""))

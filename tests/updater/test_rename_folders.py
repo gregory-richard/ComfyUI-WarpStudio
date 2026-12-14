@@ -702,6 +702,95 @@ class TaglessRowTests(unittest.TestCase):
         self.assertEqual("lightx2v - lightning (illustrious)", found["newStem"])
 
 
+class MixedFolderTests(unittest.TestCase):
+    """Lora\flux2 holds Klein 9B, 9B-base and 4B LoRAs, one Z-Image Base LoRA and files that keep their own
+    names. Where its files go must not depend on whether an earlier dry run renamed them."""
+
+    OLD = {"flux2k9b": {"flux.2-klein-9b", "flux.2-klein-9b-base"}}
+    TAGS = {"flux.2-klein-9b": 6, "flux.2-klein-9b-base": 3, "flux.2-klein-4b": 1, "z-image-base": 1}
+
+    def named(self, renamed: bool) -> list:
+        """The named rows; ``renamed``: an earlier apply already gave them their new tag (but moved nothing)."""
+        rows = []
+        for tag, count in self.TAGS.items():
+            old_base = tag if renamed else ("zib" if tag == "z-image-base" else "flux2k9b")
+            rows += [row(f"{tag} {n}", "flux2", tag, old_base=old_base, status="unchanged" if renamed else "change")
+                     for n in range(count)]
+        return rows
+
+    def others(self) -> list:
+        rows = [row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(3)]
+        return rows + [row(f"pony {n}", "pony", "pony", status="unchanged") for n in range(4)]
+
+    def plan(self, named: list, own: list) -> dict:
+        plan_moves(named + own + self.others(), old_codes=self.OLD)
+        return {r["oldStem"]: (r.get("newFolder"), r["newStem"]) for r in named + own}
+
+    def stale(self) -> list:
+        """Files that keep their own names, still ending in the old code (or an unknown one)."""
+        return [kept_row(f"me - klein {n} (flux2k9b)", "flux2") for n in range(4)] + [kept_row("me - odd (flux1k9b)", "flux2")]
+
+    def test_the_first_dry_run_splits_the_folder(self) -> None:
+        named = self.named(renamed=False)
+        own = self.stale()
+        planned = self.plan(named, own)
+        for r in named:
+            with self.subTest(r["oldStem"]):
+                self.assertEqual(folder(r["parts"]["base"]), r["newFolder"])
+        # The folder becomes Klein 9B's: what keeps its name goes along, an old code of two types taking that tag.
+        self.assertEqual((folder("flux.2-klein-9b"), "me - klein 0 (flux.2-klein-9b)"), planned["me - klein 0 (flux2k9b)"])
+        self.assertEqual((folder("flux.2-klein-9b"), "me - odd (flux1k9b)"), planned["me - odd (flux1k9b)"])
+
+    def test_a_later_dry_run_plans_the_same(self) -> None:
+        first = self.plan(self.named(renamed=False), self.stale())
+        again = self.plan(self.named(renamed=True), self.stale())
+        for tag, count in self.TAGS.items():
+            for n in range(count):
+                old_base = "zib" if tag == "z-image-base" else "flux2k9b"
+                self.assertEqual(first[f"maker - {tag} {n} ({old_base})"][0], again[f"maker - {tag} {n} ({tag})"][0])
+        self.assertEqual({k: v for k, v in first.items() if k.startswith("me -")},
+                         {k: v for k, v in again.items() if k.startswith("me -")})
+
+    def test_files_you_gave_a_current_tag_go_to_their_tags_folder(self) -> None:
+        # Between the runs the user retagged the files that keep their own names.
+        own = [kept_row(f"me - klein {n} (flux.2-klein-9b)", "flux2") for n in range(2)]
+        own += [kept_row(f"me - klein base {n} (flux.2-klein-9b-base)", "flux2") for n in range(2)]
+        own.append(kept_row("me - odd (flux1k9b)", "flux2"))
+        named = self.named(renamed=False)
+        planned = self.plan(named, own)
+        first = self.plan(self.named(renamed=False), self.stale())
+        self.assertEqual({r["oldStem"]: first[r["oldStem"]] for r in named}, {r["oldStem"]: planned[r["oldStem"]] for r in named})
+        self.assertEqual(folder("flux.2-klein-9b"), planned["me - klein 0 (flux.2-klein-9b)"][0])
+        self.assertEqual((folder("flux.2-klein-9b-base"), "me - klein base 0 (flux.2-klein-9b-base)"),
+                         planned["me - klein base 0 (flux.2-klein-9b-base)"])
+        self.assertEqual(["folder"], own[2]["changed"])
+
+    def test_files_of_an_old_code_count_for_no_base(self) -> None:
+        # Counted as Turbo's, your own folder of "(zit)" trainings would hold too many of its files
+        # for Lora\zit to stay Turbo's home, and nothing would move.
+        mine = [kept_row(f"GR - mine {n} (zit)", "GR") for n in range(4)]
+        rows = zit_library(*mine)
+        plan_moves(rows, old_codes={"zit": {"z-image-turbo"}})
+        self.assertEqual(folder("z-image-turbo"), rows[0]["newFolder"])
+        self.assertEqual([kept_row(f"GR - mine {n} (zit)", "GR") for n in range(4)], mine)
+
+
+class RenamedInPlaceTests(unittest.TestCase):
+    """An apply that renamed the files of an old tag's folder but moved none: the next plan still moves them."""
+
+    def test_a_folder_named_after_the_old_code_of_its_files_base_still_moves(self) -> None:
+        rows = [row(f"zit {n}", "zit", "z-image-turbo", old_base=tag, status=status)
+                for n, (tag, status) in enumerate([("zit", "change")] * 3)]
+        renamed = [row(f"zit {n}", "zit", "z-image-turbo", status="unchanged") for n in range(3)]
+        for r in rows + renamed:
+            r["baseModel"] = "ZImageTurbo"
+        learned = {"ZImageTurbo": "zit"}
+        plan_moves(rows, learned=learned, old_codes={"zit": {"z-image-turbo"}})
+        plan_moves(renamed, learned=learned, old_codes={"zit": {"z-image-turbo"}})
+        self.assertEqual([folder("z-image-turbo")] * 3, [r.get("newFolder") for r in rows])
+        self.assertEqual([folder("z-image-turbo")] * 3, [r.get("newFolder") for r in renamed])
+
+
 class FolderFlagTests(unittest.TestCase):
     def test_a_name_taken_in_the_target_folder_is_flagged(self) -> None:
         stray = row("stray", "ill", "pony", old_base="ill")

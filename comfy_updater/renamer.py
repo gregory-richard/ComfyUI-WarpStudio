@@ -1744,7 +1744,7 @@ def place_moves(
     added to ``rows`` as kept rows that move with it, and returned.
     """
     tops = [str(root) for root in roots]
-    added = _untracked_rows(rows, folder_moves(rows, roots=tops, learned=learned), listed)
+    added = _untracked_rows(rows, folder_moves(rows, roots=tops, learned=learned, old_codes=old_codes), listed)
     rows.extend(added)
     plan_moves(rows, roots=tops, learned=learned, old_codes=old_codes)
     # The files that move, and those that keep their own name but take a new tag where they are.
