@@ -1048,7 +1048,10 @@ def _group_rows(
     decided_keys: Set[str] = set()  # rows whose version the user decided
     model_bases = list(dict.fromkeys(slot.base_model for slot, _members in pending.slot_members if slot.base_model))
     vocabulary = base_vocabulary(pending.base_names + list(answer.bases.values()))
+    # The bases this library has met, never the whole table; with the codes they had before it
+    # ("zit"), which version names still use.
     known_bases = base_codes.met()
+    old_codes = base_codes.raw_codes()
     rows: List[dict] = []
     for slot, members in pending.slot_members:
         version_live = _find_version(group.model, slot.version_id) or {}
@@ -1080,8 +1083,10 @@ def _group_rows(
             flags.extend(f"glued-name:{word}" for word in title_glued)
             # Civitai's base field is set by hand: a version whose own name names another base
             # ("krea2 v1.0" listed as Flux.1 D) takes the base its name gives.
-            conflict = base_conflict(_text(version_live.get("name")), slot.base_model, known_bases)
-            named_base = base_named_by(conflict, known_bases, exclude=slot.base_model) if conflict else ""
+            conflict = base_conflict(_text(version_live.get("name")), slot.base_model, known_bases, aliases=old_codes)
+            named_base = (
+                base_named_by(conflict, known_bases, exclude=slot.base_model, aliases=old_codes) if conflict else ""
+            )
             row_base = named_base or slot.base_model
             code = base_codes.code(row_base) if row_base else None
             if code is None:

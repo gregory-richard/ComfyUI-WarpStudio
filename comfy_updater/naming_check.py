@@ -12,7 +12,7 @@ name left in the title or version is flagged, and so is a version written
 from __future__ import annotations
 
 import re
-from typing import FrozenSet, Iterable, List, Set
+from typing import FrozenSet, Iterable, List, Optional, Set
 
 from .base_types import is_sdxl_based
 
@@ -209,28 +209,37 @@ def _words_of(*texts: str) -> Set[str]:
     return words
 
 
-def base_named_by(word: str, known_bases: dict, *, exclude: str = "") -> str:
+def _base_words(name: str, known_bases: dict, aliases: Optional[dict]) -> Set[str]:
+    """The words of a known base: its name, its code, and the other code it is known by (``aliases``)."""
+    alias = (aliases or {}).get(name) if name in known_bases else ""
+    return _words_of(name, str(known_bases.get(name) or ""), str(alias or ""))
+
+
+def base_named_by(word: str, known_bases: dict, *, exclude: str = "", aliases: Optional[dict] = None) -> str:
     """The known base model a word names ("krea2" -> "Krea 2"), or "" when it names none or several.
 
-    Base names that share one code (Krea 2, Krea 2 Turbo -> krea2) count as one.
+    Base names that share one code (Krea 2, Krea 2 Turbo -> krea-2) count as one.
+    ``aliases`` maps known bases to another code they go by (the library's code
+    from before the table, "zit" for ZImageTurbo), whose words name them too.
     """
     matches = sorted(
-        (name for name, code in known_bases.items()
-         if isinstance(name, str) and name != exclude and word and word in _words_of(name, str(code or ""))),
+        (name for name in known_bases
+         if isinstance(name, str) and name != exclude and word and word in _base_words(name, known_bases, aliases)),
         key=len,
     )
     codes = {known_bases[name] for name in matches}
     return matches[0] if len(codes) == 1 else ""
 
 
-def base_conflict(version_name: str, base_model: str, known_bases: dict) -> str:
+def base_conflict(version_name: str, base_model: str, known_bases: dict, *, aliases: Optional[dict] = None) -> str:
     """A word of the version's own name that names another base, or "".
 
     Civitai's base field is set by hand and is sometimes wrong: a version called
     "krea2 v1.0" listed as Flux.1 D. ``known_bases`` maps base-model names to
     codes (the base-code table). A word counts when it belongs to another base
     and not to this one, and the version name has no word of its own base that
-    the other lacks ("ZIT and ZIB v2" listed as ZImageBase is fine).
+    the other lacks ("ZIT and ZIB v2" listed as ZImageBase is fine). ``aliases``
+    maps known bases to another code whose words are theirs too (``base_named_by``).
     """
     if not version_name or not base_model:
         return ""
@@ -239,11 +248,11 @@ def base_conflict(version_name: str, base_model: str, known_bases: dict) -> str:
     words = written | {stem for stem in (re.sub(r"v?\d+[a-z]?\d*$", "", word) for word in written) if _vocab_word(stem)}
     if not words:
         return ""
-    own = _words_of(base_model, str(known_bases.get(base_model) or ""))
-    for other, code in known_bases.items():
+    own = _base_words(base_model, known_bases, aliases)
+    for other in known_bases:
         if not isinstance(other, str) or other == base_model:
             continue
-        theirs = _words_of(other, str(code or ""))
+        theirs = _base_words(other, known_bases, aliases)
         clash = sorted((word for word in words if word in theirs and word not in own), key=lambda w: (w not in written, w))
         if clash and not (words & (own - theirs)):
             return clash[0]  # as the name writes it, when it does

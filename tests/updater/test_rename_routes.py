@@ -435,6 +435,17 @@ class RenameRouteHelperTests(unittest.TestCase):
         self.assertEqual("version-name", row["baseFrom"])
         self.assertEqual([], row["flags"])
 
+    def test_a_learned_short_code_names_the_base_of_a_conflict_on_a_recheck(self) -> None:
+        self.base_codes.learn("ZImageTurbo", "zit")
+        self.base_codes.meet(["ZImageBase"])
+        row = _row(self.folder, "maker - swim - v1 (zit)", "maker - swim - v1 (z-image-base)", baseModel="ZImageBase",
+                   flags=["base-conflict:zit"], selected=False,
+                   parts={"creator": "maker", "title": "swim", "version": "v1", "precision": "", "base": "z-image-base"})
+        reassemble_rows([row], self.decisions, self.base_codes, {}, model_id="1")
+        self.assertEqual("maker - swim - v1 (z-image-turbo)", row["newStem"])
+        self.assertEqual(("ZImageTurbo", "version-name"), (row["baseModel"], row["baseFrom"]))
+        self.assertEqual([], row["flags"])
+
     def test_two_models_of_one_title_with_different_versions_do_not_clash(self) -> None:
         towel, towel2 = self.towel_rows()
         towel2["parts"]["version"] = "v4"

@@ -4,8 +4,9 @@ import unittest
 from dataclasses import asdict
 from pathlib import Path
 
+from comfy_updater.base_types import type_of
 from comfy_updater.path_identity import path_key
-from comfy_updater.naming_check import base_conflict
+from comfy_updater.naming_check import base_conflict, base_named_by
 from comfy_updater.naming_scheme import bare_name, parse_stem
 from comfy_updater.rename_apply import apply_steps, plan
 from comfy_updater.rename_folders import (
@@ -456,16 +457,39 @@ class FolderFlagTests(unittest.TestCase):
 
 
 class BaseConflictTests(unittest.TestCase):
+    """As the renamer calls them: the table's tags of the bases this library has met (``met``),
+    and the codes the library learned for them before the table (``raw_codes``)."""
+
     CODES = {
         "Flux.1 D": "flux1d", "Krea 2": "krea2", "ZImageBase": "zib", "ZImageTurbo": "zit",
         "Wan Video 2.2 I2V-A14B": "wan2.2 14b i2v", "Wan Video 2.2 T2V-A14B": "wan2.2 14b t2v",
-        "Pony": "pony", "Illustrious": "ill", "NoobAI": "pony",
+        "Pony": "pny", "Illustrious": "ill", "NoobAI": "pny",
     }
+    TAGS = {base: type_of(base).tag for base in CODES}
+
+    def conflict(self, version: str, base: str) -> str:
+        return base_conflict(version, base, self.TAGS, aliases=self.CODES)
 
     def test_a_version_named_for_another_base(self) -> None:
-        self.assertEqual("krea2", base_conflict("krea2 v1.0", "Flux.1 D", self.CODES))
-        self.assertEqual("t2v", base_conflict("Wan2.2 T2V high", "Wan Video 2.2 I2V-A14B", self.CODES))
-        self.assertEqual("zit", base_conflict("ZIT v1.0", "ZImageBase", self.CODES))
+        self.assertEqual("krea2", self.conflict("krea2 v1.0", "Flux.1 D"))
+        self.assertEqual("t2v", self.conflict("Wan2.2 T2V high", "Wan Video 2.2 I2V-A14B"))
+
+    def test_the_learned_short_codes_still_name_a_base(self) -> None:
+        # The table's tags alone ("z-image-turbo", "illustrious") have no "zit" or "ill" in them.
+        self.assertEqual("", base_conflict("ZIT v1.0", "ZImageBase", self.TAGS))
+        self.assertEqual("zit", self.conflict("ZIT v1.0", "ZImageBase"))
+        self.assertEqual("ZImageTurbo", base_named_by("zit", self.TAGS, exclude="ZImageBase", aliases=self.CODES))
+        self.assertEqual("ill", self.conflict("ill v3", "Pony"))
+        self.assertEqual("Illustrious", base_named_by("ill", self.TAGS, exclude="Pony", aliases=self.CODES))
+
+    def test_a_code_two_types_shared_names_neither(self) -> None:
+        # Pony and NoobAI once shared "pny"; they are two types now.
+        self.assertEqual("pny", self.conflict("pny v2", "Illustrious"))
+        self.assertEqual("", base_named_by("pny", self.TAGS, exclude="Illustrious", aliases=self.CODES))
+
+    def test_only_the_bases_given_count(self) -> None:
+        # A learned code of a base this library has not met is no word of any base.
+        self.assertEqual("", base_conflict("ZIT v1.0", "ZImageBase", {"ZImageBase": "z-image-base"}, aliases=self.CODES))
 
     def test_names_that_fit_their_base(self) -> None:
         for version, base in (
@@ -477,7 +501,7 @@ class BaseConflictTests(unittest.TestCase):
             ("Illustrious2+NoobAI v.4", "Illustrious"),
             ("", "Pony"),
         ):
-            self.assertEqual("", base_conflict(version, base, self.CODES), version)
+            self.assertEqual("", self.conflict(version, base), version)
 
 
 class ApplyMoveTests(unittest.TestCase):

@@ -2882,7 +2882,9 @@ def _reassemble_row(row: dict, model_decision: dict, decisions, base_codes) -> N
         kind, _, word = flag.partition(":")
         if kind != "base-conflict":
             continue
-        named = base_named_by(word, base_codes.met(), exclude=str(row.get("baseModel") or ""))
+        named = base_named_by(
+            word, base_codes.met(), exclude=str(row.get("baseModel") or ""), aliases=base_codes.raw_codes()
+        )
         if named:
             row["civitaiBaseModel"] = row.get("baseModel")
             row["baseModel"] = named

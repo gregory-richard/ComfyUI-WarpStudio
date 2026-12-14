@@ -464,6 +464,37 @@ class NamingTests(unittest.TestCase):
         self.assertEqual("SDXL 1.0", row["baseModel"])
         self.assertNotIn("base-conflict", row["flags"])
 
+    def test_a_learned_short_code_in_a_version_name_names_its_base(self) -> None:
+        # Civitai lists a Turbo LoRA as Base; its own name says "ZIT", this library's old code for Turbo.
+        self.base_codes.learn("ZImageTurbo", "zit")
+        self.base_codes.learn("ZImageBase", "zib")
+        write_entry(self.lora, "maker - swim - v1.0 (zib)", 600, 6001, "gg", base="ZImageBase")
+        models = {600: live_model(600, "Swim", "maker", "LORA", [
+            live_version(6001, "ZIT v1.0", "ZImageBase", [live_file(1, "gg")]),
+        ])}
+        _summary, rows = self.dry_run(models, FakeGenerator({"Swim": "title: swim\noriginal:\nversion 1: v1.0"}))
+        row = self.row(rows, "maker - swim")
+        self.assertEqual("ZImageTurbo", row["baseModel"])
+        self.assertEqual("z-image-turbo", row["parts"]["base"])
+        self.assertEqual(("ZImageBase", "version-name"), (row["civitaiBaseModel"], row["baseFrom"]))
+        self.assertNotIn("base-conflict:zit", row["flags"])
+
+    def test_a_short_code_two_types_shared_is_flagged_and_stays(self) -> None:
+        # Pony and NoobAI were both "pny" in this library: "pny" names neither on its own.
+        self.base_codes.learn("Pony", "pny")
+        self.base_codes.learn("NoobAI", "pny")
+        self.base_codes.learn("Illustrious", "ill")
+        write_entry(self.lora, "maker - swim - v2 (ill)", 600, 6001, "gg", base="Illustrious")
+        models = {600: live_model(600, "Swim", "maker", "LORA", [
+            live_version(6001, "pny v2", "Illustrious", [live_file(1, "gg")]),
+        ])}
+        _summary, rows = self.dry_run(models, FakeGenerator({"Swim": "title: swim\noriginal:\nversion 1: v2"}))
+        row = self.row(rows, "maker - swim")
+        self.assertIn("base-conflict:pny", row["flags"])
+        self.assertEqual("Illustrious", row["baseModel"])
+        self.assertFalse(row["selected"])
+        self.assertNotIn("newFolder", row)
+
     def test_a_dry_run_meets_the_bases_of_the_library(self) -> None:
         base_codes = BaseCodeStore(self.root / "fresh-met")
         self.base_codes = base_codes
