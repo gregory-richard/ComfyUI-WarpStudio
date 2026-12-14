@@ -299,6 +299,14 @@ export function isFound(row) {
   return typeof row?.foundUrl === "string" || (row?.flags || []).some((flag) => flagParts(flag)[0] === "found");
 }
 
+/* Where the Found label of a file listed without its "found:" flag (its name applied, or its own) links
+   to: the page its info was found on, or "" (the flag's hint has the link otherwise). */
+export function foundLink(row) {
+  const url = String(row?.foundUrl || "");
+  if (!/^https:\/\//i.test(url)) return "";
+  return (row.flags || []).some((flag) => flagParts(flag)[0] === "found") ? "" : url;
+}
+
 export function sectionOf(row) {
   const status = row?.status;
   if (status === "error" || status === "duplicate") return "look";
@@ -1512,13 +1520,20 @@ export function renderRenameView(container, deps) {
     return `<div class="cu-rn-file${quiet ? " is-quiet" : ""}" data-rn-key="${esc(row.key)}" data-status="${esc(row.status)}"${removing ? " data-removing" : ""}${attention ? " data-attention" : ""}>
       <div class="cu-ver-row cu-rn-line">
         <label class="cu-rn-check">${check}</label>
-        <span class="cu-ver-label" data-role="${role}">${label}</span>
+        ${labelHtml(row, role, label)}
         <span class="cu-ver-base" title="${esc(base)}">${esc(base)}</span>
         <span class="cu-ver-main"><span class="cu-rn-names">${old}${renamed}</span>${hintButton}${actions.length ? `<span class="cu-rn-line-actions">${actions.join("")}</span>` : ""}</span>
       </div>
       ${hintsOpen ? `<div class="cu-rn-hints">${messages.join("")}</div>` : ""}
       ${store.editing === row.key ? editHtml(row) : ""}
     </div>`;
+  }
+
+  /* The file's label; a found file whose hint no longer links to the source links from it instead. */
+  function labelHtml(row, role, label) {
+    const url = role === "nomatch" ? foundLink(row) : "";
+    if (!url) return `<span class="cu-ver-label" data-role="${role}">${label}</span>`;
+    return `<a class="cu-ver-label cu-rn-found-link" data-role="${role}" href="${esc(url)}" target="_blank" rel="noreferrer noopener" title="${esc(`Open where its info was found: ${url}`)}">${label}</a>`;
   }
 
   function flagHtml(flag, row, isLocked) {

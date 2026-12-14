@@ -5127,6 +5127,15 @@ function injectStyles() {
       box-sizing: border-box;
     }
 
+    a.cu-ver-label.cu-rn-found-link {
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    a.cu-ver-label.cu-rn-found-link:hover {
+      text-decoration: underline;
+    }
+
     .cu-ver-label[data-role="saved"] {
       color: var(--cu-ash);
     }

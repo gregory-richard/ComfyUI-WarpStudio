@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { canEditName, flagInfo, folderMoveText, folderMoves, isFound, listsFlags, reasonText, sectionOf } from "../../web/rename_view.js";
+import { canEditName, flagInfo, folderMoveText, folderMoves, foundLink, isFound, listsFlags, reasonText, sectionOf } from "../../web/rename_view.js";
 
 const row = (key, folder, oldStem, newStem) => ({
   key,
@@ -143,4 +143,15 @@ test("a file whose old code was two types' and whose folder held both needs a lo
   const info = flagInfo("base-unsure:flux2k9b", unsure);
   assert.equal(info.level, "warn");
   assert.match(info.text, /"flux2k9b"/);
+});
+
+test("a found file listed without its found flag still opens its source from the Found label", () => {
+  const url = "https://huggingface.co/quillmoth/krea2/blob/main/mira.safetensors";
+  const kept = { status: "unchanged", foundUrl: url, flags: [] };
+  assert.equal(sectionOf(kept), "unchanged");
+  assert.equal(foundLink(kept), url);
+  // With the flag listed, its hint has the link already.
+  assert.equal(foundLink({ ...kept, status: "change", flags: ["found:huggingface"] }), "");
+  assert.equal(foundLink({ ...kept, foundUrl: "javascript:alert(1)" }), "");
+  assert.equal(foundLink({ status: "unchanged", flags: [] }), "");
 });

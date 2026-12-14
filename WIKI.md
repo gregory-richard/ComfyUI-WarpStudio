@@ -901,7 +901,11 @@ about again for 30 days. A failed lookup is never remembered. The result row say
 the file was **Found**, and the line under it names the source. The renamer can
 name these files too, from the info the fallback found; those rows start
 unticked. Once you applied such a name, a later dry run that would keep it
-lists the file under **Unchanged**, still labelled **Found**.
+lists the file under **Unchanged**, still labelled **Found**. A found file that
+keeps its own name (versions the naming model could not tell apart) is listed
+under **Unchanged** from the start when that name needs no change: nothing in it
+comes from the found info. Clicking the **Found** label of a file listed so
+opens the page its info came from.
 
 ### Renaming your library
 
