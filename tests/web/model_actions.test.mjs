@@ -200,7 +200,10 @@ test("galleryActionHtml asks before deleting", () => {
 });
 
 test("galleryActionHtml offers no Delete without the Recycle Bin", () => {
-  assert.equal(galleryActionHtml(onDisk, undefined, ui({ canTrash: false }), escapeHtml), "");
+  const noTrash = galleryActionHtml(onDisk, undefined, ui({ canTrash: false }), escapeHtml);
+  assert.doesNotMatch(noTrash, /data-g-action="delete"/);
+  // Choose source still is there.
+  assert.match(noTrash, /data-g-action="source"/);
   // A download needs no Recycle Bin.
   assert.ok(
     galleryActionHtml(gone, undefined, ui({ canTrash: false }), escapeHtml).includes("Download")
@@ -283,4 +286,15 @@ test("slotVersions: a download goes beside the version on the drive", () => {
   // Only a deleted row: its folder is still where the release goes.
   assert.deepEqual(slotVersions([deleted]), { reference: deleted });
   assert.deepEqual(slotVersions(undefined), { reference: undefined });
+});
+
+test("galleryActionHtml offers Choose source for a file on disk, not for a missing one", () => {
+  assert.match(
+    galleryActionHtml(onDisk, undefined, ui({ canTrash: true }), escapeHtml),
+    /data-g-action="source"/
+  );
+  assert.doesNotMatch(
+    galleryActionHtml(gone, undefined, ui({ canTrash: true }), escapeHtml),
+    /data-g-action="source"/
+  );
 });

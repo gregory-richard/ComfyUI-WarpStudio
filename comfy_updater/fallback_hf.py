@@ -30,7 +30,15 @@ MALCOLMREY_REPOS: dict[str, tuple[str, str]] = {
 }
 
 # Lowercase ``cardData.base_model`` -> Civitai base name.
-HF_BASE_NAMES: dict[str, str] = {"openmoss-team/moss-image-base": "MOSS Image"}
+HF_BASE_NAMES: dict[str, str] = {
+    "openmoss-team/moss-image-base": "MOSS Image",
+    "qwen/qwen-image-2.1": "Qwen 2.1",
+    # Base models whose repo name is not their Civitai name.
+    "black-forest-labs/flux.2-dev": "Flux.2 D",
+    "comfy-org/flux-2-dev": "Flux.2 D",
+    "qwen/qwen-image": "Qwen",
+    "comfy-org/qwen-image": "Qwen",
+}
 
 _SITE = "https://huggingface.co"
 _API = _SITE + "/api/models"

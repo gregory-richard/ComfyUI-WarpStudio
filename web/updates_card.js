@@ -43,6 +43,7 @@ export const CARD_COPY = {
   openFor: (t) => `Open ${t} in Explorer or on Civitai`,
   listing: "Asking Civitai for the files…",
   openInExplorer: "Open in Explorer",
+  chooseSource: "Choose source…",
   openOn: (host) => `Open on ${host}`,
   notOnDrive: "This version isn't on your drives",
 };
@@ -88,7 +89,11 @@ export function openMenuHtml({ filePath = "", civitaiUrl = "" } = {}, escapeHtml
   const link = host
     ? `<a class="cu-g-vitem" data-u-civitai href="${esc(civitaiUrl)}" target="_blank" rel="noopener noreferrer">${item("pi-external-link", CARD_COPY.openOn(host))}</a>`
     : "";
-  return `${reveal}${item("pi-folder-open", CARD_COPY.openInExplorer)}</button>${link}`;
+  // Which listing the file belongs to: only for a file on this drive.
+  const source = filePath
+    ? `<button type="button" class="cu-g-vitem" data-u-source data-path="${esc(filePath)}">${item("pi-link", CARD_COPY.chooseSource)}</button>`
+    : "";
+  return `${reveal}${item("pi-folder-open", CARD_COPY.openInExplorer)}</button>${link}${source}`;
 }
 
 /* A file's size from Civitai's KB, as Explorer says it (1024-based). */

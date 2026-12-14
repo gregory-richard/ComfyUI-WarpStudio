@@ -135,6 +135,15 @@ class CivitaiClient:
             return None
         return cached
 
+    def search_models(self, query: str, *, limit: int = 20) -> list[dict]:
+        """Models Civitai finds by this name, each with its versions and their files' hashes; [] on failure."""
+        query = " ".join(str(query or "").split())
+        if not query:
+            return []
+        found = self._get_json(f"{MODEL_BY_ID_URL}?query={quote(query)}&limit={int(limit)}&nsfw=true")
+        items = found.get("items") if isinstance(found, dict) else None
+        return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
     def get_version(self, version_id: int | str, *, raise_on_error: bool = False) -> dict | None:
         if _path_id(version_id) is None:
             return _not_found(raise_on_error, f"Not a Civitai version id: {version_id!r}")

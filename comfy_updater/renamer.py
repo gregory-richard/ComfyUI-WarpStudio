@@ -1092,8 +1092,13 @@ def _group_rows(
             flags.extend(f"invented:{word}" for word in invented)
             flags.extend(f"glued-name:{word}" for word in title_glued)
             # Civitai's base field is set by hand: a version whose own name names another base
-            # ("krea2 v1.0" listed as Flux.1 D) takes the base its name gives.
-            conflict = base_conflict(_text(version_live.get("name")), slot.base_model, known_bases, aliases=old_codes)
+            # ("krea2 v1.0" listed as Flux.1 D) takes the base its name gives. Info found elsewhere
+            # has no such field: its version name is a file's name ("flux-2-klein-9b-fp8").
+            conflict = (
+                ""
+                if group.found
+                else base_conflict(_text(version_live.get("name")), slot.base_model, known_bases, aliases=old_codes)
+            )
             named_base = (
                 base_named_by(conflict, known_bases, exclude=slot.base_model, aliases=old_codes) if conflict else ""
             )

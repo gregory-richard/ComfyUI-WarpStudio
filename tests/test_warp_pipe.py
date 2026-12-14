@@ -2403,3 +2403,38 @@ def test_a_reference_image_is_found_past_a_root_on_another_drive(warp_pipe, monk
     warp_pipe._register_prompt_writer_routes(None, None, types.SimpleNamespace())
 
     assert captured["image_path"]("ref.png") == os.path.realpath(image)
+
+
+def test_a_known_filename_tag_decides_the_base_over_the_sidecar(warp_pipe):
+    # The tag is the choice made for this file; Civitai's entry can be a
+    # repost's or a creator's slip ("Qwen 2" for a Qwen 2.1 file).
+    entry = warp_pipe._index_entry(
+        "qwen-2.1/m (qwen-2.1).safetensors", None, {"baseModel": "Qwen 2"}, "loras", "loras"
+    )
+
+    assert entry["base_type"] == "qwen-2.1"
+    assert entry["base_model"] == "Qwen 2"
+
+
+def test_an_unknown_filename_tag_leaves_the_sidecar_in_charge(warp_pipe):
+    entry = warp_pipe._index_entry(
+        "qwen2.1/m (qwen2.1).safetensors", None, {"baseModel": "Qwen 2"}, "loras", "loras"
+    )
+
+    assert entry["base_type"] == "qwen-2"
+
+
+def test_the_base_route_takes_the_type_from_a_known_tag(warp_pipe, monkeypatch, tmp_path):
+    weights = tmp_path / "glow (ideogram-4.6).safetensors"
+    weights.write_bytes(b"w")
+    (tmp_path / "glow (ideogram-4.6).civitai.info").write_text(
+        json.dumps({"baseModel": "Other"}), encoding="utf-8"
+    )
+    name = "ideogram-4.6/glow (ideogram-4.6).safetensors"
+    _index_folder(monkeypatch, {"loras": {name: str(weights)}})
+
+    answer = warp_pipe.model_base_info(name)
+
+    assert answer["base_model"] == "Other"
+    assert answer["base_type"]["tag"] == "ideogram-4.6"
+    assert answer["from_folder"] is False

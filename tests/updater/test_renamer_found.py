@@ -478,3 +478,25 @@ class SplitNameTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FoundVersionNameTests(FoundCase):
+    def test_a_found_files_own_name_names_no_other_base(self) -> None:
+        # A file linked on Hugging Face has the repo's file name as its version name: it is
+        # no hand-set Civitai field, so "flux-2-klein-9b-fp8" leaves Flux.2 Klein 9B its base.
+        # Civitai's API spelling of another base, as a library's base-code table holds it.
+        self.base_codes.override("FLUX_2_KLEIN_9B_BASE", "flux.2-klein-9b-base")
+        write_found(
+            self.unet / "flux.2-klein-9b",
+            "blackforestlabs - flux.2 klein 9b - fp8 (flux.2-klein-9b)",
+            title="FLUX.2 klein 9b fp8",
+            creator="black-forest-labs",
+            version="flux-2-klein-9b-fp8",
+            base="Flux.2 Klein 9B",
+            url="https://huggingface.co/black-forest-labs/FLUX.2-klein-9b-fp8/blob/main/flux-2-klein-9b-fp8.safetensors",
+        )
+        generator = FakeGenerator({"flux2klein9bfp8": "title: flux.2 klein 9b\noriginal:\nversion 1:"})
+        _client, rows = self.dry_run(generator)
+        row = self.row(rows, "blackforestlabs - flux.2 klein 9b - fp8 (flux.2-klein-9b)")
+        self.assertEqual("flux.2-klein-9b", row["parts"]["base"])
+        self.assertNotIn("baseFrom", row)

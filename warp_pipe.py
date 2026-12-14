@@ -2151,14 +2151,23 @@ def _collapse_base_model(value: Optional[str]) -> Optional[str]:
 
 
 def _base_type_of(base_model: Optional[str], name: str):
-    """(type, from_folder) of a file: its sidecar's base, else a tag-named first folder.
+    """(type, from_folder) of a file: its filename's tag, else its sidecar's base,
+    else a tag-named first folder.
 
-    A sidecar that names a base the table does not know gives no type: the
-    folder is only asked when the sidecar says nothing.
+    A known tag at the end of the filename ("... (qwen-2.1)") is the choice made
+    for this file, by the renamer from Civitai or by hand, so it wins: Civitai's
+    entry can be a repost's or a creator's slip. A tag the table does not know
+    (an old one like "qwen2.1") says nothing. A sidecar that names a base the
+    table does not know gives no type: the folder is only asked when the
+    sidecar says nothing.
     """
+    parsed = parse_lora_filename(name)
+    tagged = type_by_tag(parsed["tagged_base"]) if parsed["tagged_base"] else None
+    if tagged is not None:
+        return tagged, False
     if base_model:
         return type_of(base_model), False
-    folder = parse_lora_filename(name)["folder"]
+    folder = parsed["folder"]
     found = type_by_tag(folder) if folder else None
     return found, found is not None
 

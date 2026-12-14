@@ -27,7 +27,7 @@ from .archive import (
     overlaps_model_root,
     save_archive_results,
 )
-from .check_records import rewrite_saved_paths, save_last_check
+from .check_records import rewrite_saved_paths, save_last_check, update_check_records
 from .civitai_client import CivitaiClient, CivitaiRequestError
 from .comfy_queue import (
     ComfyTextGenerator,
@@ -116,8 +116,11 @@ from .renamer import (
 from .rename_folders import BEFORE_MOVE, OWN_NAME_REASONS, plan_moves, recheck_folder_flags, restore_moved_rows
 from .rename_store import RenameLog
 from .request_guard import THIS_PC_ERROR, guarded, this_pc_rejection
-from .sidecar import preview_path_for, read_data_file, write_json
-from .updater_service import sidecar_seed_item
+from . import source_links
+from .fallback_http import FallbackHttp
+from .hashing import sha256_file
+from .sidecar import info_sidecar_path, preview_path_for, preview_sidecar_path, read_data_file, read_json, write_json
+from .updater_service import UpdaterService, sidecar_seed_item
 
 try:
     from server import PromptServer
@@ -367,6 +370,8 @@ def register_routes(
         if not job:
             return web.json_response({"error": "job not found"}, status=404)
         return web.json_response(job.as_dict(include_items=False))
+
+    _register_source_routes(routes, config_store, job_manager)
 
     if None not in (decisions, base_codes, answer_cache, journal):
         _register_rename_routes(
@@ -1098,6 +1103,7 @@ RENAME_RECOVERY_HOLD = "rename-recovery"
 RENAME_DECISION_HOLD = "rename-decision"
 RENAME_BASE_CODE_HOLD = "rename-base-code"
 DELETE_HOLD = "delete"
+SOURCE_HOLD = "link-source"
 CHECK_JOB = "check-updates"
 DOWNLOAD_PAUSE_ERROR = "The naming model download cannot be paused. Stop it to cancel; it then starts over."
 ERROR_TEXT_LIMIT = 300
@@ -1115,6 +1121,130 @@ def interrupted_rename(journal, job_manager) -> bool:
 
 def journal_pending_response(journal):
     return web.json_response({"error": JOURNAL_PENDING_ERROR, "journal": _journal_status(journal)}, status=409)
+
+
+def _register_source_routes(routes, config_store, job_manager) -> None:
+    """Choose source: the same file found by its hash on Civitai and Hugging Face, and linking one."""
+
+    def _source_file(payload) -> tuple[Optional[Path], Optional[dict], Optional[web.Response]]:
+        """The weights a sources request names, with their check row when there is one.
+
+        A card of Updates or Issues names a file its job listed (jobId, path); a
+        Gallery card names it as the library does (name, kind), found only inside
+        ComfyUI's folders for that kind, as Delete finds it.
+        """
+        name, kind = payload.get("name"), payload.get("kind") or "loras"
+        if isinstance(name, str) and name.strip():
+            if kind not in MODEL_FOLDER_KEYS:
+                return None, None, web.json_response({"error": "kind must be one of " + ", ".join(MODEL_FOLDER_KEYS)}, status=400)
+            path = resolve_name(folder_roots(kind), name.strip())
+            if path is None:
+                return None, None, web.json_response({"error": "No such model file in ComfyUI's folders."}, status=404)
+            rows = _cached_check_items(read_data_file(config_store.data_dir / "last_check.json"))
+            item = next((r for r in rows if isinstance(r, dict) and _same_path(str(r.get("modelPath") or ""), str(path))), None)
+            kinds = {"loras": "lora", "embeddings": "embedding", "checkpoints": "checkpoint", "diffusion_models": "unet"}
+            return path, item or {"modelType": kinds.get(kind, kind)}, None
+        job_id, wanted = payload.get("jobId"), payload.get("path")
+        if not isinstance(job_id, str) or not job_id.strip() or not isinstance(wanted, str) or not wanted.strip():
+            return None, None, web.json_response({"error": "A listed file (jobId and path) or a library file (name and kind) is required"}, status=400)
+        job = job_manager.get(job_id.strip())
+        if job is None:
+            return None, None, web.json_response({"error": "job not found"}, status=404)
+        entry = _job_entry(job, wanted)
+        if entry is None:
+            return None, None, web.json_response({"error": "That file is not in these results."}, status=400)
+        listed, item = entry
+        path = Path(item.get("filePath") or listed)
+        if item.get("archived") or item.get("metadataOnly") or item.get("deleted") or not path.is_file():
+            return None, None, web.json_response({"error": "Only a model file on this drive can get a source."}, status=400)
+        return path, item, None
+
+    def _sources_client() -> CivitaiClient:
+        config = config_store.get()
+        return CivitaiClient(
+            api_key=config.get("apiKey", ""),
+            timeout_seconds=int(config.get("requestTimeoutSeconds", 30)),
+            max_retries=int(config.get("maxRetries", 4)),
+        )
+
+    def _sources_http() -> FallbackHttp:
+        return FallbackHttp(timeout_seconds=int(config_store.get().get("requestTimeoutSeconds", 30)))
+
+    @routes.post("/warp-studio/updater/sources/find")
+    @_guarded
+    @_this_pc_only
+    async def find_sources(request):
+        # The same file on Civitai and Hugging Face, by its SHA256: the card's Source dialog.
+        path, _item, problem = await asyncio.to_thread(_source_file, await _read_json(request))
+        if problem:
+            return problem
+
+        def work():
+            info = read_json(info_sidecar_path(path))
+            sha = _file_sha(path)
+            client, http = _sources_client(), _sources_http()
+            terms = source_links.search_terms(path.name, info)
+            on_civitai = source_links.civitai_matches(client, sha, terms)
+            descriptions = []
+            for model_id in dict.fromkeys(match["modelId"] for match in on_civitai):
+                try:
+                    model = client.get_model(model_id)
+                except CivitaiRequestError:
+                    continue  # only its links to Hugging Face are missed
+                if isinstance(model, dict) and isinstance(model.get("description"), str):
+                    descriptions.append(model["description"])
+            authors = config_store.get().get("fallbackHuggingFace") or []
+            repos = source_links.hf_repo_guesses(http, terms, descriptions, authors)
+            on_hf = source_links.hf_matches(http, sha, repos)
+            matches = source_links.as_payload(source_links.mark_current(on_civitai + on_hf, info))
+            return {"sha256": sha, "matches": matches, "searched": {"names": terms, "repos": repos}}
+
+        try:
+            return web.json_response(await asyncio.to_thread(work))
+        except CivitaiRequestError as exc:
+            return web.json_response({"error": str(exc)}, status=502)
+
+    @routes.post("/warp-studio/updater/sources/link")
+    @_guarded
+    @_this_pc_only
+    async def link_source(request):
+        # Write the chosen listing into the file's info file, once it is checked to hold the file.
+        payload = await _read_json(request)
+        path, item, problem = await asyncio.to_thread(_source_file, payload)
+        if problem:
+            return problem
+        url = payload.get("url")
+        target = source_links.parse_source_url(url if isinstance(url, str) else "")
+        if target is None:
+            return web.json_response({"error": "Paste a link to a Civitai model or version, or a Hugging Face repo or file."}, status=400)
+
+        def work():
+            sha = _file_sha(path)
+            client = _sources_client()
+            source_links.write_link(
+                client=client, http=_sources_http(), target=target, sha=sha, url=url.strip(),
+                info_path=info_sidecar_path(path), preview_path=preview_sidecar_path(path), file_name=path.name,
+            )
+            fresh = UpdaterService(config_store).check_one(client, path, str(item.get("modelType") or ""))
+            # A link is no download: the row keeps its check's stamp, or Updates says Downloaded.
+            if item.get("lastCheckedAt"):
+                fresh["lastCheckedAt"] = item["lastCheckedAt"]
+            update_check_records(job_manager, config_store.data_dir, remove=[], add=[fresh])
+            return fresh
+
+        # No check or rename may rewrite or move the file while its info file is written.
+        hold = job_manager.hold(SOURCE_HOLD)
+        if hold is None:
+            return web.json_response({"error": JOB_RUNNING_ERROR}, status=409)
+        try:
+            fresh = await in_held_thread(hold, work)
+        except source_links.LinkRefused as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except CivitaiRequestError as exc:
+            return web.json_response({"error": str(exc)}, status=502)
+        finally:
+            hold.release()
+        return web.json_response({"item": fresh})
 
 
 def _register_rename_routes(
@@ -2382,6 +2512,19 @@ def _focus_explorer(before: dict, folder: str, timeout: float = 3.0) -> None:
 
 def _same_path(a: str, b: str) -> bool:
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+# A file's SHA256 by path, size and change time: the Source dialog finds, then links, without hashing twice.
+_SHA_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _file_sha(path: Path) -> str:
+    """The file's real SHA256, not its info file's: what a link is checked against."""
+    stat = path.stat()
+    key = (str(path), stat.st_size, stat.st_mtime_ns)
+    if key not in _SHA_CACHE:
+        _SHA_CACHE[key] = sha256_file(path).lower()
+    return _SHA_CACHE[key]
 
 
 def _job_entry(job, wanted: str) -> Optional[tuple[str, dict]]:
