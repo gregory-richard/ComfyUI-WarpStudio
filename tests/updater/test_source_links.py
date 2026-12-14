@@ -287,6 +287,19 @@ class HfBaseFromTheRepo(unittest.TestCase):
         self.assertEqual("ZImageTurbo", _hf_base({"id": "Comfy-Org/Z-Image-Turbo"}))
         self.assertEqual("Flux.2 D", _hf_base({"id": "black-forest-labs/FLUX.2-dev"}))
 
+    def test_flux_3_image_klein_is_klein_not_the_online_flux_3(self) -> None:
+        from comfy_updater.source_links import _hf_base
+
+        # BFL writes "FLUX 3 Image Klein": the word "Image" hid Klein, and the
+        # shorter "Flux 3" named the online-only model, which no file can be.
+        self.assertEqual("Flux.3 Klein", _hf_base({"id": "black-forest-labs/flux-3-image-klein-comfy"}))
+        self.assertEqual("Flux.3 Klein", _hf_base({"id": "black-forest-labs/flux-3-image-klein"}))
+        self.assertEqual("Flux.3 Klein-base", _hf_base({"id": "black-forest-labs/flux-3-image-klein-base"}))
+        self.assertEqual("Flux.3 Klein", _hf_base({"id": "ml-resources/flux-3-image-klein-comfy"}))
+        self.assertEqual("", _hf_base({"id": "someone/flux-3-prompts"}))
+        # "Image" stays where it names a type of its own.
+        self.assertEqual("MiniMax H3 Image", _hf_base({"id": "Comfy-Org/MiniMax-H3-Image"}))
+
 
 class SourceRoutesBusy(SourceRoutes):
     def test_no_link_while_a_job_runs(self) -> None:

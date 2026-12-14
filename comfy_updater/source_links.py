@@ -269,7 +269,7 @@ def _hf_base(data: dict) -> str:
         named = HF_BASE_NAMES.get(base.lower())
         if named:
             return named
-        found = type_of(base.split("/")[-1].replace("-", " "))
+        found = _file_type(base.split("/")[-1].replace("-", " "))
         if found is not None:
             return _civitai_name(found)
     return _base_from_repo_name(str(data.get("id") or ""))
@@ -279,17 +279,26 @@ def _base_from_repo_name(repo: str) -> str:
     """A base model's own repo names no base: its name does ("FLUX.2-klein-9b-fp8" is Flux.2 Klein 9B).
 
     Trailing words (fp8, bf16, a quant) are dropped one by one down to two words;
-    the first name a type knows wins.
+    the first name a type knows wins. When none does, the name is read again
+    without "image", which BFL writes into "FLUX 3 Image Klein".
     """
     named = HF_BASE_NAMES.get(repo.lower())
     if named:
         return named
     words = repo.split("/")[-1].replace("-", " ").replace("_", " ").split()
-    for size in range(len(words), 1, -1):
-        found = type_of(" ".join(words[:size]))
-        if found is not None:
-            return _civitai_name(found)
+    plain = [word for word in words if word.lower() != "image"]
+    for name in (words, plain) if plain != words else (words,):
+        for size in range(len(name), 1, -1):
+            found = _file_type(" ".join(name[:size]))
+            if found is not None:
+                return _civitai_name(found)
     return ""
+
+
+def _file_type(name: str):
+    """The type a name gives a file: never an online-only one, since a file is downloadable."""
+    found = type_of(name)
+    return found if found is not None and found.local else None
 
 
 def _civitai_name(found) -> str:
