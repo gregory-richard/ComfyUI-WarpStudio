@@ -1062,11 +1062,12 @@ class ApplyRoundTripTests(unittest.TestCase):
     def names(rows: list) -> list:
         return sorted((row["newStem"], row["status"], tuple(row["flags"])) for row in rows)
 
-    def apply(self, rows: list) -> None:
-        """What Apply does for the ticked change rows: rename the files, then the follow-ups."""
+    def apply(self, rows: list, only=None) -> None:
+        """What Apply does for the ticked change rows (``only``: of these versions; the rest unticked):
+        rename the files, then the follow-ups."""
         steps = []
         for row in rows:
-            if row["status"] != "change":
+            if row["status"] != "change" or (only is not None and row["versionId"] not in only):
                 continue
             folder = Path(row["folder"])
             for suffix in (".safetensors", ".civitai.info"):
@@ -1210,6 +1211,39 @@ class ApplyRoundTripTests(unittest.TestCase):
         self.edit(again, "830", versionId="8303", version="v2")
         self.assertEqual(expected, self.names(again))
         self.assertEqual("unchanged", two["status"])
+
+
+    def test_own_names_left_unticked_stay_offered_once_a_sibling_is_applied(self) -> None:
+        from test_renamer_naming import FakeGenerator, live_file, live_model, live_version, write_entry
+
+        self.base_codes.learn("Krea 2", "k2")
+        write_entry(self.lora, "me - pine - high (k2)", 830, 8301, "h1")
+        write_entry(self.lora, "me - pine - low (k2)", 830, 8302, "h2")
+        write_entry(self.lora, "me - pine - two (krea2)", 830, 8303, "h3")
+        models = {830: live_model(830, "Pinewave", "maker", "LORA", [
+            live_version(8301, "V1 - High", "Krea 2", [live_file(1, "h1")]),
+            live_version(8302, "V1 - Low", "Krea 2", [live_file(2, "h2")]),
+            live_version(8303, "v2", "Krea 2", [live_file(3, "h3")]),
+        ])}
+        generator = FakeGenerator({"Pinewave": "title: pinewave\noriginal:\nversion 1: v1\nversion 2: v1\nversion 3: v2"})
+        rows = self.dry_run(models, generator)
+        offered = [("maker - pinewave - v2 (krea2)", "change", ()), ("me - pine - high (krea2)", "change", ()),
+                   ("me - pine - low (krea2)", "change", ())]
+        self.assertEqual(offered, self.names(rows))
+        self.apply(rows, only={"8303"})  # the two own names left unticked
+        again = self.dry_run(models, generator)
+        self.assertEqual(
+            [("maker - pinewave - v2 (krea2)", "unchanged", ()), ("me - pine - high (krea2)", "change", ()),
+             ("me - pine - low (krea2)", "change", ())],
+            self.names(again),
+        )
+        # Even when the naming model now tells them apart: still the names you were shown.
+        self.cache.drop_model("830")
+        apart = FakeGenerator({"Pinewave": "title: pinewave\noriginal:\nversion 1: v1 high\nversion 2: v1 low\nversion 3: v2"})
+        self.assertEqual(
+            ["me - pine - high (krea2)", "me - pine - low (krea2)"],
+            sorted(row["newStem"] for row in self.dry_run(models, apart) if row["versionId"] != "8303"),
+        )
 
 
 class _Response:

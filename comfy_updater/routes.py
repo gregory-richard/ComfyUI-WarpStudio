@@ -3096,13 +3096,11 @@ def apply_followups(
                 ),
             )
         # A file that keeps its own name keeps it per file, never as the model's: the ones renamed, and,
-        # once the model's name is locked (which would end them), the ones listed unchanged.
+        # once the model's name is locked (which would end them), all the model's others, applied or not:
+        # the lock only keeps the name you were shown.
         own = [row for row in model_rows if _keeps_own_name(row)]
         if named:
-            own += [
-                row for row in rows
-                if str(row.get("modelId")) == model_id and row.get("status") == "unchanged" and _keeps_own_name(row)
-            ]
+            own += [row for row in rows if str(row.get("modelId")) == model_id and _keeps_own_name(row)]
         if own:
             attempt(
                 f"The own names of model {model_id}'s files were not remembered",
