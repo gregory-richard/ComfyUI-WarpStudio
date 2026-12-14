@@ -900,7 +900,12 @@ A hash that no source knew, or whose answer had no usable picture, is not asked
 about again for 30 days. A failed lookup is never remembered. The result row says
 the file was **Found**, and the line under it names the source. The renamer can
 name these files too, from the info the fallback found; those rows start
-unticked.
+unticked. Once you applied such a name, a later dry run that would keep it
+lists the file under **Unchanged**, still labelled **Found**. A found file that
+keeps its own name (versions the naming model could not tell apart) is listed
+under **Unchanged** from the start when that name needs no change: nothing in it
+comes from the found info. Clicking the **Found** label of a file listed so
+opens the page its info came from.
 
 ### Renaming your library
 
@@ -924,10 +929,10 @@ LoRA or `some_studio - photo mix - v3 fp16 (sdxl)` for a checkpoint.
   itself. A metadata-only entry (a `.civitai.info` with no weights) takes it
   from Civitai's file info instead, and only when the release has a single
   main model file.
-- **base** is a short code per base model, such as `sdxl` or `flux1d`. The
-  codes are a table, seeded once from the `(tag)` at the end of your existing
-  file names, and you can edit it in the Rename view (**Base codes**). A base
-  the table does not know gets a suggested code, saved when you apply.
+- **base** is the tag of the model's [base type](#base-types), such as `sdxl`,
+  `z-image-turbo` or `flux.2-klein-9b`. Warp Studio ships the table of tags. A
+  tag you type in the Rename view (**Base codes**) wins over it, and a base the
+  table does not know gets a suggested tag, saved when you apply.
 
 Checkpoints, LoRAs, UNets and embeddings are renamed where they are. Every
 file next to the model that shares its name goes along: the `.civitai.info`,
@@ -966,8 +971,9 @@ too old to have Generate Text cannot run the renamer; the view says so.
    name, two versions or two models by one creator that would get the same name
    or title (the naming model is asked once more first), a version whose own
    name names another base, a new base code. A maker taken from the
-   description, a creator taken from your file name, or a file that is not in
-   the Civitai release is only a hint: the row stays ticked. Some fixes have one
+   description, a creator taken from your file name, a file that is not in the
+   Civitai release, or a tag taken from the folder or the file's own name (its
+   info names no base) is only a hint: the row stays ticked. Some fixes have one
    right answer and are made without asking: "v1.0" becomes "v1", "high noise"
    becomes "high", and a version that only names the base is left out. The new
    name is under the current one, with the changed words marked. You can **Edit**
@@ -994,7 +1000,13 @@ has not seen before. Read the list before you apply it.
 Your edits are remembered per model and win over the naming model on every
 later dry run. Applied names are locked: a creator retitling the model on
 Civitai does not bring up a new name for files you already renamed, until you
-click **Ask again**.
+click **Ask again**. Only a name taken from Civitai (or from the info found
+elsewhere) or typed by you locks the model's name. A file whose release is gone
+locks nothing. Versions the naming model could not tell apart keep their own
+names, and never lock the model's: once you applied one, or a name of another
+file of the model, later dry runs keep that file's own name whatever the naming
+model says, until you type a title, creator or version for it or click **Ask
+again**.
 
 #### What is not renamed
 
@@ -1006,12 +1018,18 @@ The dry run lists these as kept, with the reason:
   Civitai type does not fit the folder (a text encoder in `unet`, say).
 - Files kept with **Keep current name** in an earlier version; ticking one renames it after all.
 
+A file of the first two kinds whose name ends in an old code still gets the
+current tag where that is certain, and is then listed as a change: see
+**Folders follow tags** below.
+
 Two kinds are left alone without being listed:
 
 - Files without Civitai metadata: no `.civitai.info` with a model and version
   id, as with merges, conversions and your own trainings. Run **Fetch Missing
   Metadata** first, so every file Civitai knows has one. A file that only
   the [preview fallback](#previews-from-other-sources) identified is named from the info it found.
+  Such a file is listed, as **No Civitai info**, only when its folder moves or
+  its name ends in an old code two types shared: see **Folders follow tags**.
 - The VAE folder. One VAE serves several base models, and Civitai matches it by
   hash to whoever attached it to their release.
 
@@ -1036,6 +1054,166 @@ Every file the renamer moves is recorded in `ComfyUI/user/warp-studio/updater/re
 back), the old and the new path (for a removed copy, the kept copy's file),
 and the run. The log is never cleared, so you can rename copies of the same files elsewhere (an
 archive disk, say) to match.
+
+#### Base types
+
+A **base type** is a family of models that share one design, one text encoder
+and one VAE, so a LoRA made for one loads on the others. Civitai lists each
+version's base model by name (`Flux.1 D`, `SDXL Lightning`, `ZImageTurbo`);
+Warp Studio folds those names into types. Every base model on Civitai's list is
+in the table (`comfy_updater/base_types.json`), 124 names in 107 types at the
+time of writing. A few types also take another type's LoRAs in part (Pony
+LoRAs on SDXL, say); the table records that too.
+
+Each type has a **label** (`Z-Image Turbo`) and a **tag** (`z-image-turbo`).
+The Updates list groups by label, and Warp Pipe's LoRA browser groups by label
+and marks a LoRA as fitting the model when it is the same type or a type the
+model accepts LoRAs from. A LoRA with no base in its sidecar gets its type from
+a folder named after a tag.
+
+The tag rule: lower case, runs of spaces become `-`, only `a-z`, `0-9`, `.` and
+`-` are kept, repeated `-` collapse, and `-` and `.` are stripped from both
+ends. `Z-Image Turbo` becomes `z-image-turbo`, `Ideogram 4.6` becomes
+`ideogram-4.6`. A tag is stored in the table and never worked out again from
+the label, so a type's tag does not change once released.
+
+Which tag a file gets, in order:
+
+1. a tag you typed in the Rename view (**Base codes**);
+2. the table's tag for the base model;
+3. for a base model the table does not know, the tag the rename learned or the
+   rule suggests. Bases the library has met are remembered, so the Base codes
+   list shows them.
+
+A file whose info names no base model (info found outside Civitai, say) keeps
+the tag it is filed under: its folder's name when that is a tag some base
+carries now, else the tag its name ends in when that is one. An old code counts
+only when it became exactly one tag (`mmh3` gives `minimax-h3`); one that two
+types shared (`qwen2.1`) gives no tag, unless the file goes along with its
+folder into a folder named after a tag: then it takes that folder's tag. A hint
+under the row says where the tag came from; the hint alone leaves the row
+ticked. With no tag from any of these, the name has no tag and is not applied.
+The Base codes list cannot give it one, since its info names no base: move the
+file into a folder named after its tag, or end its name in the tag (`(qwen-2.1)`),
+and run the dry run again.
+
+`base_codes.json` holds your codes. The first start with this version copies an
+old file to `base_codes.before-types.json` beside it.
+
+**Folders follow tags.** If your library is kept one folder per tag
+(`Lora\sdxl\`, `Lora\zit\`), a rename that changes a file's tag moves it into
+the folder of its new tag, including files it does not rename. `Lora\zit`
+becomes `Lora\z-image-turbo`. A type that used to share a home with another
+(Krea 2 inside a Flux folder) gets a folder of its own. A base's **home** is the
+folder that holds at least three of its files and most of them, and mostly that
+base; a library is kept one folder per tag when at least half the homes in it
+are named after their tag (or after their base's code from before the table).
+A file that keeps its own name and still ends in an old code counts for no base
+here: which base it is, its name does not say for certain. So where a file goes
+does not depend on whether an earlier dry run renamed it, or the files beside
+it. A folder named after an old code that became one tag still counts as named
+after its tag when it would be that tag's home with those files counted
+(`Lora\zit` holding two Turbo LoRAs and five of your own `(zit)` trainings). In
+such a library:
+
+- A folder that is the home of one base follows that base's tag, whatever you
+  named it: `Lora\Characters` becomes `Lora\illustrious` when it is the
+  Illustrious home.
+- A folder already named after a type's tag never moves as a whole. When
+  another type is most of it (NoobAI LoRAs still ending in `(pony)` in
+  `Lora\pony`), those files split out to their own tag's folder
+  (`Lora\noobai`); the Pony LoRAs and your own trainings stay in `Lora\pony`.
+- A folder named after an old tag (`Lora\zit`, or a base's code from before the
+  table) sends its files to the new tag's folder even when only a few are left,
+  so a re-sort left half done (rows left unticked, a locked file, an apply that
+  stopped, an old folder an unarchive made again) is finished by the next dry
+  run. A tag some base still carries is no old tag, even where another base
+  used it before: NoobAI's old code was "pony" too, yet `Lora\pony` keeps the
+  Pony LoRAs and your own trainings, and only the NoobAI LoRAs move to
+  `Lora\noobai`. A file in the folder of its own tag stays there.
+- A folder of files that keep a stale tag (your own trainings still ending in
+  `(zit)` in `Lora\GR`) never moves, and neither does a model root. Extra copies
+  stay where they are.
+- Model files without Civitai info (your own trainings, say) in a folder that
+  moves are listed as **No Civitai info** and go along, so the old folder can be
+  removed. So is one whose name ends in an old code two types shared, wherever
+  it is (below).
+- A file that keeps its own name goes along with its folder, unless its name
+  ends in another tag (or an old code whose tag is certain, below): then it goes
+  to that tag's folder, as the named files do. A mixed folder splits:
+  `Lora\flux2` becomes the Klein 9B folder, and its Klein 9B-base, 4B and
+  Z-Image Base files go to theirs, yours too when their names end in their tag.
+- A file that keeps its own name and has Civitai info (not on Civitai, its
+  release gone, not the release's main file, or its Civitai type does not fit
+  the folder) and whose name ends in a current tag is filed like a named file
+  of that tag in the same folder: it leaves a home for its tag's folder, and
+  stays in a folder of yours that holds named files (`Lora\Favorites`). From a
+  folder that holds no named file and is no home, which is what an Apply
+  leaves of an old folder, it goes to its tag's home, or to a folder named
+  after its tag that holds files already; never to a new folder made for it.
+  So a folder of yours with no named file, and too few of your files of a tag
+  to be its home (fewer than three, or fewer than the home elsewhere holds),
+  has those files sorted out to their tag's folder. A name you chose to keep
+  goes only with its folder.
+- A file that keeps its own name (as above, or no Civitai info) and ends in an
+  old code takes the current tag when it moves, or sits in the folder of a
+  current tag, and that tag is certain: the old code became exactly one tag
+  (`(krea2)` becomes `(krea-2)`), or the file's own info names the base of one
+  of the tags the code became (a `(flux2k9b)` file whose `.civitai.info` says
+  Flux.2 Klein 9B-base; `flux2k9b` was the code of Klein 9B and Klein 9B-base).
+  The rest of its name stays, and it is listed as a change. A name you chose to
+  keep, and a file in a folder of your own that does not move, keep their tag.
+- When its old code was two types' and its own info does not say which (it has
+  none, or names no base, or another), the file is never guessed into either:
+  not from its folder, nor from the files beside it, nor from what an earlier
+  Apply moved. Every dry run lists it under **Needs a look**, unticked, and
+  leaves it where it is under its name; its old folder stays while it is there.
+  You decide it on its line (open its **!**):
+  - Click one of the tags its code became (`flux.2-klein-9b`,
+    `flux.2-klein-9b-base`): the file is renamed to end in that tag, ticked,
+    and filed like your other files of that tag, as above.
+  - Or click **Keep as it is**: it keeps its name and its place, and leaves
+    **Needs a look**.
+
+  Your choice is kept for that file, by later dry runs too, and its line says
+  what you chose. **Ask again** on that line (or on its model) forgets it, and
+  the file is held again. Renaming the file yourself so its name ends in the
+  right tag (`(flux.2-klein-9b-base)`) works too: run the dry run again and it
+  goes to that tag's folder as above (its home, or a folder of that tag that
+  holds files), also after the rest of its old folder was applied and moved. A
+  file without Civitai info is listed then only when its folder moves: one left
+  in a folder that stays, move yourself. All this holds in any library, kept
+  one folder per tag or not, except the move to the tag's folder.
+
+The dry run lists each move as a line, "from → to · N files", or "N of M files"
+when Apply will move fewer (rows unticked or blocked). **Apply** creates the new
+folder and removes the old one once nothing is left in it but empty folders. A
+finished re-sort has no Undo. After an interrupted run, **Undo** puts the files
+back and recreates the old folder, and removes only folders the run made; the
+rename log (above) records every move.
+
+**Saved workflows are not rewritten.** After the re-sort, the LoRA and model
+pickers in saved workflows point at the old names and paths and need to be
+re-picked.
+
+#### Keeping the table current
+
+When Civitai adds a base model, check the table against it:
+
+```text
+python tools/check_base_types.py
+```
+
+The script reads Civitai's constants file from GitHub (or a copy, with
+`--source FILE`) and lists base models the table lacks, each with the tag the
+rule would give its name, and base models the table has that Civitai dropped.
+It exits 1 when something is missing. Decide where each new base belongs
+(an existing type, or a new type with its encoder, VAE and LoRA crossovers),
+add it to `comfy_updater/base_types.json`, and run the script again. Then
+`--write-snapshot` updates `tests/updater/data/civitai_base_models.txt`, the
+list the tests hold the table to. Never change a released tag:
+`tests/updater/data/base_type_tags.txt` lists every one (`tag<TAB>label`), and a
+test fails when the table disagrees. Add a line there for a new type.
 
 ### Settings
 
@@ -2261,7 +2439,7 @@ The panel has two layers: a backend service (`comfy_updater/`) and a frontend si
 - `model_files.py`: which files travel with a model when it is moved or deleted (its info, pictures, videos and data files, not a program that shares its name)
 - `release_files.py`: the files of a release for **Download**'s list, and which one is most like your own
 - `model_moves.py`: Archive and Unarchive, a version's files copied, checked and only then sent to the Recycle Bin
-- `base_models.py`: rolls Civitai base-model strings up into families for grouping
+- `base_types.py` and `base_types.json`: the table of base types (label, tag, encoder, VAE, LoRA crossovers) and the lookups over it, for grouping, tags and LoRA fit
 - `constants.py`: API URLs, supported types and extensions, sidecar suffixes, plugin version
 - `node_info.py`: the status node. ComfyUI registers it from the legacy mappings; the V3 `comfy_entrypoint` is only a fallback that ComfyUI does not reach while those mappings exist
 
@@ -2406,10 +2584,14 @@ Save flat UI shots as lossless WebP and anything with real gradients as quality
 
 ### Releasing
 
-1. Move the `[Unreleased]` block in `CHANGELOG.md` under a new version heading
+1. Run `python tools/check_base_types.py`. It exits 1 when Civitai lists a base
+   model the base type table lacks; add it first (see
+   [Keeping the table current](#keeping-the-table-current)). Never change a
+   released tag: `tests/updater/data/base_type_tags.txt` pins them all.
+2. Move the `[Unreleased]` block in `CHANGELOG.md` under a new version heading
    with today's date.
-2. Set the version in **both** `pyproject.toml` and `version.txt`.
-3. Merge to `main`.
+3. Set the version in **both** `pyproject.toml` and `version.txt`.
+4. Merge to `main`.
 
 The publish workflow fires on a push touching `pyproject.toml`, but only
 publishes when the version there actually changed against the previous commit —

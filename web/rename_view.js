@@ -39,6 +39,8 @@ const KEPT_REASONS = {
   "type-mismatch": "Type doesn't fit the folder",
   "kept-by-you": "Current name kept by you",
   "dry-run-again": "Run a new dry run to name it again",
+  // A model file without Civitai info, listed because its folder moves to a new tag folder.
+  "no-civitai-info": "No Civitai info",
 };
 
 /* Where the preview fallback found a file's info (the "found:<source>" flag), as in Updates. */
@@ -214,6 +216,21 @@ export function flagInfo(flag, row, rows, caseSensitive) {
       };
     case "file-not-in-release":
       return { level: "info", text: "This file is not in the Civitai release (a conversion or a re-upload?)" };
+    case "base-unsure":
+      return {
+        level: "warn",
+        text: `Its name ends in "${arg}", the old code of more than one base type, and nothing says which it is, so it stays where it is. Pick its tag, or keep it as it is:`,
+        action: "pick-tag",
+      };
+    case "base-from-folder":
+      return { level: "info", text: `Its info names no base model: the tag "${parts.base || ""}" is its folder's` };
+    case "base-from-new-folder":
+      return {
+        level: "info",
+        text: `Its info names no base model: the tag "${parts.base || ""}" is the one of the folder it moves to`,
+      };
+    case "base-from-name":
+      return { level: "info", text: `Its info names no base model: the tag "${parts.base || ""}" is the one its name ends in` };
     case "found":
       return {
         level: "info",
@@ -277,13 +294,34 @@ export function reasonText(row, byKey) {
   return KEPT_REASONS[row.reason] || String(row.reason || "Kept");
 }
 
+/* Named from info found outside Civitai: the "found:<source>" flag, or, once its
+   name is applied and nothing is left to judge, the link to where it was found. */
+export function isFound(row) {
+  return typeof row?.foundUrl === "string" || (row?.flags || []).some((flag) => flagParts(flag)[0] === "found");
+}
+
+/* Where the Found label of a file listed without its "found:" flag (its name applied, or its own) links
+   to: the page its info was found on, or "" (the flag's hint has the link otherwise). */
+export function foundLink(row) {
+  const url = String(row?.foundUrl || "");
+  if (!/^https:\/\//i.test(url)) return "";
+  return (row.flags || []).some((flag) => flagParts(flag)[0] === "found") ? "" : url;
+}
+
 export function sectionOf(row) {
   const status = row?.status;
   if (status === "error" || status === "duplicate") return "look";
-  if (status === "kept") return "kept";
+  // A kept file is flagged only when it needs you (base-unsure): then it needs a look.
+  if (status === "kept") return (row.flags || []).length ? "look" : "kept";
   if ((row.flags || []).length) return "look";
   if (status === "change") return "change";
   return "unchanged";
+}
+
+/* Whether a file's line lists its flags: a named file's, and a kept file's (flagged only when it
+   needs you, base-unsure), under the reason it is kept. */
+export function listsFlags(row) {
+  return NAMED.has(row?.status) || row?.status === "kept";
 }
 
 const SECTION_ORDER = ["look", "change", "unchanged", "kept"];
@@ -319,12 +357,35 @@ function cardOrder(rows) {
 
 /* One card per model, in the order the models first appear; a row without a
    model id gets a card of its own. {id, rows, section, rank} */
+/* A row's card: its model's, or its own for a file without a model (no Civitai info). */
+export function cardIdOf(row) {
+  const model = row?.modelId == null ? "" : String(row.modelId);
+  return model ? `m:${model}` : `r:${row?.key}`;
+}
+
+/* What you chose for a file whose name ends in an old code two types shared (row.tagChoice: the tag
+   you picked, or "" for as it is), once it is no longer held; "" while it is, or without a choice. */
+export function tagChoiceText(row) {
+  if (typeof row?.tagChoice !== "string" || (row.flags || []).some((flag) => flagParts(flag)[0] === "base-unsure")) return "";
+  return row.tagChoice
+    ? `You picked its tag: ${row.tagChoice}. Ask again to decide anew.`
+    : "You keep it as it is, under its name and where it is. Ask again to decide anew.";
+}
+
+/* The decision for that file alone, never its model's (a file without Civitai info has none):
+   a tag of its code, "" to keep it as it is, or null to ask again. */
+export function tagPayload(jobId, row, choice) {
+  const payload = { jobId, fileKey: row.fileKey };
+  if (choice === null) payload.askAgain = true;
+  else payload.tag = choice;
+  return payload;
+}
+
 export function modelCards(rows) {
   const cards = new Map();
   for (const row of rows || []) {
     if (!row) continue;
-    const model = row.modelId == null ? "" : String(row.modelId);
-    const id = model ? `m:${model}` : `r:${row.key}`;
+    const id = cardIdOf(row);
     if (!cards.has(id)) cards.set(id, { id, rows: [] });
     cards.get(id).rows.push(row);
   }
@@ -608,6 +669,36 @@ export function fileName(path) {
   return i >= 0 ? text.slice(i + 1) : text;
 }
 
+/* The folder moves a dry run plans, one per (current folder, new folder) pair,
+   the busiest first (ties keep the order the pairs first appear in). `files`
+   counts the files planned to move, `moving` those Apply moves: the keys in
+   `selected` (Apply's selection, selectedKeys), or all of them without one. */
+export function folderMoves(rows, selected = null) {
+  const moves = new Map();
+  for (const row of rows || []) {
+    if (row.status !== "change" || !row.newFolder) continue;
+    const id = `${row.folder}\n${row.newFolder}`;
+    const move = moves.get(id) || { from: row.folder, to: row.newFolder, files: 0, moving: 0 };
+    move.files += 1;
+    if (!selected || selected.has(row.key)) move.moving += 1;
+    moves.set(id, move);
+  }
+  return [...moves.values()].sort((a, b) => b.files - a.files);
+}
+
+/* "zit → z-image-turbo · 137 files", or "· 120 of 137 files" when Apply moves fewer. */
+export function folderMoveText(move) {
+  const files = move.moving === move.files ? plural(move.files, "file") : `${count(move.moving)} of ${plural(move.files, "file")}`;
+  return `${move.from} → ${move.to} · ${files}`;
+}
+
+/* A file that only moves with its folder keeps its name (only an old code at its
+   end may give way to the current tag); editing or re-asking about it would be
+   undone by the next plan, so its card offers neither. */
+export function canEditName(row) {
+  return !row.beforeMove;
+}
+
 function count(n) {
   return Number(n || 0).toLocaleString("en-US");
 }
@@ -885,18 +976,17 @@ export function renderRenameView(container, deps) {
     saveSelection();
     if (done) done();
     notify(null);
-    redrawCards(new Set((data.rows || []).map((row) => String(row.modelId))));
+    redrawCards(new Set((data.rows || []).map(cardIdOf)));
     updateSelectionUi();
   }
 
-  /* The cards of these models drawn again in place, from the rows as they are now. */
-  function redrawCards(modelIds) {
+  /* These cards drawn again in place, from the rows as they are now. */
+  function redrawCards(cardIds) {
     const visible = filterRows(store.rows, deps.filter?.(), store.byKey);
-    for (const id of modelIds) {
-      const cardId = `m:${id}`;
+    for (const cardId of cardIds) {
       const el = container.querySelector(`[data-rn-card="${cssEscape(cardId)}"]`);
       if (!el) continue; // not on screen: a later render shows it
-      const card = modelCards(visible.filter((row) => String(row.modelId) === id))[0];
+      const card = modelCards(visible.filter((row) => cardIdOf(row) === cardId))[0];
       if (!card) {
         el.remove();
         continue;
@@ -1168,6 +1258,7 @@ export function renderRenameView(container, deps) {
     }
 
     html.push(headHtml());
+    html.push(foldersHtml(visible));
     html.push(messageHtml());
     html.push(resultHtml());
 
@@ -1242,6 +1333,17 @@ export function renderRenameView(container, deps) {
       <div class="cu-summary cu-rn-summary" data-rn-run>${summary}</div>
       <div class="cu-rn-controls">${run}${apply}</div>
     </div>`;
+  }
+
+  /* One line per planned folder move, above the cards, counting what Apply moves. */
+  function foldersHtml(rows) {
+    if (store.applied) return "";
+    const moves = folderMoves(rows, new Set(selectedKeys(store)));
+    if (!moves.length) return "";
+    const lines = moves
+      .map((move) => `<div class="cu-rn-folder-move" title="${esc(`${move.from} \u2192 ${move.to}`)}">${esc(folderMoveText(move))}</div>`)
+      .join("");
+    return `<div class="cu-rn-folders" data-rn-folders>${lines}</div>`;
   }
 
   function confirmHtml() {
@@ -1378,7 +1480,7 @@ export function renderRenameView(container, deps) {
     if (dup) [role, label] = ["duplicate", "Duplicate"];
     else if (row.status === "error") [role, label] = ["error", "Error"];
     // Named from info found outside Civitai: labelled like such a file in Updates.
-    else if ((row.flags || []).some((flag) => flagParts(flag)[0] === "found")) [role, label] = ["nomatch", "Found"];
+    else if (isFound(row)) [role, label] = ["nomatch", "Found"];
     const copyTitle = deps.copyPathTitle ? deps.copyPathTitle(row.modelPath || "") : row.modelPath || "";
     const old = `<span class="cu-ver-link cu-copy-path cu-rn-old" data-rn-action="copy-path" title="${esc(copyTitle)}">${esc(row.oldStem)}</span>`;
     // A file filed under another base's folder moves to its base's: "→ pony/name".
@@ -1392,7 +1494,7 @@ export function renderRenameView(container, deps) {
     const iconButton = (action, icon, title) =>
       `<button class="cu-rn-icon-btn" data-rn-action="${action}"${disabledIf(isLocked)} title="${title}" aria-label="${title}">${ICONS[icon]}</button>`;
     const actions = [];
-    if (!removing && named) {
+    if (!removing && named && canEditName(row)) {
       actions.push(iconButton("edit", "edit", "Edit the new name"));
       if (!(row.flags || []).includes("ask-again")) {
         actions.push(iconButton("ask-again", "refresh", "Ask again (the naming model names this model afresh on the next dry run)"));
@@ -1420,6 +1522,12 @@ export function renderRenameView(container, deps) {
       if (row.nameMatchesInfo === false) messages.push(`<div class="cu-issue-msg" data-level="warn">This name doesn't match its Civitai info.</div>`);
     } else {
       messages.push(`<div class="cu-issue-msg"${row.status === "error" ? ' data-level="block"' : ""}>${esc(reasonText(row, store.byKey))}</div>`);
+      if (listsFlags(row)) for (const flag of row.flags || []) messages.push(flagHtml(flag, row, isLocked));
+    }
+    const chosen = tagChoiceText(row);
+    if (chosen && !removing) {
+      messages.push(`<div class="cu-issue-msg" data-level="info">${esc(chosen)}</div>`);
+      actions.push(iconButton("forget-tag", "refresh", "Ask again (forget your choice: the file waits for you to decide)"));
     }
     const quiet = row.status === "unchanged" || row.status === "kept";
     // A line that needs a look shows its buttons; the others show them on hover.
@@ -1440,13 +1548,20 @@ export function renderRenameView(container, deps) {
     return `<div class="cu-rn-file${quiet ? " is-quiet" : ""}" data-rn-key="${esc(row.key)}" data-status="${esc(row.status)}"${removing ? " data-removing" : ""}${attention ? " data-attention" : ""}>
       <div class="cu-ver-row cu-rn-line">
         <label class="cu-rn-check">${check}</label>
-        <span class="cu-ver-label" data-role="${role}">${label}</span>
+        ${labelHtml(row, role, label)}
         <span class="cu-ver-base" title="${esc(base)}">${esc(base)}</span>
         <span class="cu-ver-main"><span class="cu-rn-names">${old}${renamed}</span>${hintButton}${actions.length ? `<span class="cu-rn-line-actions">${actions.join("")}</span>` : ""}</span>
       </div>
       ${hintsOpen ? `<div class="cu-rn-hints">${messages.join("")}</div>` : ""}
       ${store.editing === row.key ? editHtml(row) : ""}
     </div>`;
+  }
+
+  /* The file's label; a found file whose hint no longer links to the source links from it instead. */
+  function labelHtml(row, role, label) {
+    const url = role === "nomatch" ? foundLink(row) : "";
+    if (!url) return `<span class="cu-ver-label" data-role="${role}">${label}</span>`;
+    return `<a class="cu-ver-label cu-rn-found-link" data-role="${role}" href="${esc(url)}" target="_blank" rel="noreferrer noopener" title="${esc(`Open where its info was found: ${url}`)}">${label}</a>`;
   }
 
   function flagHtml(flag, row, isLocked) {
@@ -1459,14 +1574,18 @@ export function renderRenameView(container, deps) {
       }
     } else if (info.action === "base-link") {
       action = ` <button class="cu-text-btn" data-rn-action="base-link" data-rn-base="${esc(row.baseModel || "")}">Base codes</button>`;
+    } else if (info.action === "pick-tag" && row.fileKey) {
+      const tags = (row.baseTags || []).filter((tag) => typeof tag === "string" && tag);
+      action = tags.map((tag) => ` <button class="cu-inline-btn" data-rn-action="pick-tag" data-rn-tag="${esc(tag)}"${disabledIf(isLocked)} title="${esc(`End its name in (${tag}) and file it with that tag's files`)}">${esc(tag)}</button>`).join("");
+      action += ` <button class="cu-inline-btn" data-rn-action="keep-tag"${disabledIf(isLocked)} title="Keep its name and its place, and stop asking">Keep as it is</button>`;
     } else if (info.action === "found-link") {
       action = ` <a class="cu-text-btn" href="${esc(row.foundUrl)}" target="_blank" rel="noreferrer noopener" title="${esc(row.foundUrl)}">Open</a>`;
     }
     return `<div class="cu-issue-msg" data-level="${info.level}">${esc(info.text)}${action}</div>`;
   }
 
-  /* A checkbox changed: update the Apply count and the Select all/none toggles in
-     place, so the cards (and their images) are not built again. */
+  /* A checkbox changed: update the Apply count, the folder lines and the Select
+     all/none toggles in place, so the cards (and their images) are not built again. */
   function updateSelectionUi() {
     const head = container.querySelector("[data-rn-head]");
     if (store.confirming || !head || !shownSections) {
@@ -1474,6 +1593,9 @@ export function renderRenameView(container, deps) {
       return;
     }
     head.outerHTML = headHtml();
+    // The folder lines count the ticked files too.
+    const folders = container.querySelector("[data-rn-folders]");
+    if (folders) folders.outerHTML = foldersHtml(store.rows.filter((row) => shown(store, row)));
     for (const el of container.querySelectorAll("[data-rn-toggle]")) {
       el.innerHTML = toggleHtml(el.dataset.rnToggle, shownSections[el.dataset.rnToggle] || []);
     }
@@ -1616,6 +1738,9 @@ export function renderRenameView(container, deps) {
       case "keep": if (row) decide({ jobId: store.jobId, modelId: row.modelId, fileKey: row.fileKey, keep: true }); break;
       case "unkeep": if (row) decide({ jobId: store.jobId, modelId: row.modelId, fileKey: row.fileKey, keep: false }); break;
       case "ask-again": if (row) decide({ jobId: store.jobId, modelId: row.modelId, askAgain: true }); break;
+      case "pick-tag": if (row) decide(tagPayload(store.jobId, row, target.dataset.rnTag || "")); break;
+      case "keep-tag": if (row) decide(tagPayload(store.jobId, row, "")); break;
+      case "forget-tag": if (row) decide(tagPayload(store.jobId, row, null)); break;
       case "use-maker":
         if (row) decide({ jobId: store.jobId, modelId: row.modelId, creator: row.parts?.creator || "" });
         break;
@@ -1837,6 +1962,16 @@ const RENAME_CSS = `
   .cu-rn-summary b {
     color: var(--cu-amber);
     font-weight: 500;
+  }
+
+  .cu-rn-folders {
+    margin: 0 0 8px;
+    font-size: 12px;
+    color: var(--cu-ash);
+  }
+
+  .cu-rn-folder-move {
+    overflow-wrap: anywhere;
   }
 
   .cu-rn-head {

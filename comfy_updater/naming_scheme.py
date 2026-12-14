@@ -5,6 +5,7 @@ This module only formats and checks names; it never cleans or shortens them.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -109,6 +110,23 @@ def part_problems(parts: NameParts) -> List[str]:
         if _has_forbidden(value):
             problems.append("forbidden:%s" % name)
     return problems
+
+
+def cut_short(name: str) -> bool:
+    """Whether Windows would not keep a name as written: dots only ("..." is the folder above)
+    or ending in a dot or a space ("x." and "x " are "x")."""
+    return bool(name) and (not name.strip(".") or name.endswith((".", " ")))
+
+
+def bare_name(name: str) -> bool:
+    """A plain file name: no folder, no character Windows refuses, not a device name,
+    nothing Windows would cut short (``cut_short``)."""
+    if not name or cut_short(name) or "/" in name or "\\" in name:
+        return False
+    if any(ch in FORBIDDEN_CHARS or ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        return False
+    stem = os.path.splitext(name)[0]
+    return bool(stem.strip()) and stem.split(".")[0].strip().lower() not in RESERVED_STEMS
 
 
 def stem_problems(stem: str) -> List[str]:

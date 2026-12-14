@@ -15,10 +15,12 @@ from typing import Any, ClassVar, Optional
 
 try:
     from .comfy_updater import model_files
+    from .comfy_updater.base_types import type_by_tag, type_of, type_payload
     from .comfy_updater.constants import SUPPORTED_MODEL_EXTENSIONS
     from .comfy_updater.request_guard import guarded, picture_rejection, this_pc_rejection
 except ImportError:
     from comfy_updater import model_files
+    from comfy_updater.base_types import type_by_tag, type_of, type_payload
     from comfy_updater.constants import SUPPORTED_MODEL_EXTENSIONS
     from comfy_updater.request_guard import guarded, picture_rejection, this_pc_rejection
 
@@ -2136,29 +2138,44 @@ def parse_lora_filename(name: str) -> dict[str, Optional[str]]:
     }
 
 
-def normalise_base_model(value: Optional[str]) -> Optional[str]:
-    """Tidy Civitai's base-model spellings without merging distinct ones.
+def _collapse_base_model(value: Optional[str]) -> Optional[str]:
+    """Civitai's base-model spelling with its whitespace tidied, and nothing else.
 
-    The same base is written several ways ("Flux.2 Klein 9B" and
-    "Flux.2 Klein 9B-base"), but neighbouring names are genuinely different
-    models, so only trivial variants are folded together - never whole families.
-
-    A Turbo is folded into its base as well. It is the same model distilled to
-    fewer steps, and it runs the base's LoRAs: kept apart, every Krea 2 LoRA
-    read as made for another model on a Krea 2 Turbo checkpoint, and "/" hid
-    all of them. "ZImageTurbo" and "ZImageBase" meet at "ZImage" the same way.
+    Grouping and matching go by base type (comfy_updater.base_types), which
+    knows which spellings are one model; the name itself is left as Civitai
+    wrote it.
     """
     if not isinstance(value, str) or not value.strip():
         return None
-    cleaned = re.sub(r"\s+", " ", value.strip())
-    cleaned = re.sub(r"[-\s]*(?:base|turbo)$", "", cleaned, flags=re.I)
-    return cleaned or None
+    return re.sub(r"\s+", " ", value.strip())
 
 
-def base_model_of(file_path: Optional[str]) -> Optional[str]:
-    """The base model a file declares in its sidecar, if it has one."""
-    payload = read_civitai_sidecar(file_path) if file_path else None
-    return normalise_base_model(_sidecar_base_model(payload))
+def _base_type_of(base_model: Optional[str], name: str):
+    """(type, from_folder) of a file: its sidecar's base, else a tag-named first folder.
+
+    A sidecar that names a base the table does not know gives no type: the
+    folder is only asked when the sidecar says nothing.
+    """
+    if base_model:
+        return type_of(base_model), False
+    folder = parse_lora_filename(name)["folder"]
+    found = type_by_tag(folder) if folder else None
+    return found, found is not None
+
+
+def model_base_info(name: str) -> dict[str, Any]:
+    """What /warp-studio/model/base answers: a model file's base and base type."""
+    path = find_model_path(name)
+    payload = read_civitai_sidecar(path) if path else None
+    base_model = _collapse_base_model(_sidecar_base_model(payload))
+    found, from_folder = _base_type_of(base_model, name) if path else (None, False)
+    return {
+        "name": name,
+        "found": bool(path),
+        "base_model": base_model,
+        "base_type": type_payload(found),
+        "from_folder": from_folder,
+    }
 
 
 def find_model_path(name: str) -> Optional[str]:
@@ -2323,6 +2340,8 @@ def _index_entry(
     parsed = parse_lora_filename(name)
     has_preview = lora_preview_path(path) is not None
     payload = payload or {}
+    base_model = _collapse_base_model(_sidecar_base_model(payload))
+    base_type, _ = _base_type_of(base_model, name)
     return {
         # The exact string a tag must contain.
         "id": name,
@@ -2332,7 +2351,11 @@ def _index_entry(
         "version": parsed["version"],
         # What the filename claims, and what Civitai recorded.
         "tagged_base": parsed["tagged_base"],
-        "base_model": normalise_base_model(_sidecar_base_model(payload)),
+        "base_model": base_model,
+        # What groups and matches: the type's tag and label, null when the base
+        # is not one the table knows.
+        "base_type": base_type.tag if base_type else None,
+        "base_label": base_type.label if base_type else None,
         # True when the filename actually followed a
         # "creator - name - version" shape. Anything else keeps its
         # whole stem as the name, and callers should not pretend
@@ -2458,10 +2481,7 @@ def _register_routes() -> None:
     async def _model_base(request):
         """The base model of an arbitrary model file, for matching LoRAs to it."""
         name = request.query.get("name", "")
-        path = find_model_path(name)
-        return web.json_response(
-            {"name": name, "base_model": base_model_of(path), "found": bool(path)}
-        )
+        return web.json_response(await asyncio.to_thread(model_base_info, name))
 
     @routes.get("/warp-studio/lora/thumbnail")
     async def _thumbnail(request):

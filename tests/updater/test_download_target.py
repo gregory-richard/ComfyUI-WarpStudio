@@ -288,22 +288,24 @@ class DownloadTargetTests(unittest.TestCase):
     # --- ai_stem -------------------------------------------------------------
 
     def test_ai_stem_names_one_release_as_a_dry_run_would(self) -> None:
-        self.base_codes.set("Illustrious", "ill")
+        self.base_codes.override("Illustrious", "ill")
         generator = FakeGenerator(ANSWER)
         self.assertEqual(self.name(generator), ("maker - glow - v2 (ill)", "ill", ""))
         self.assertEqual(len(generator.calls), 1)
 
-    def test_ai_stem_names_a_new_base_with_the_ais_code(self) -> None:
+    @mock.patch("comfy_updater.rename_store.type_of", return_value=None)
+    def test_ai_stem_names_a_new_base_with_the_ais_code(self, _type_of) -> None:
         generator = FakeGenerator(ANSWER + "\nbase Illustrious: illx")
         self.assertEqual(self.name(generator), ("maker - glow - v2 (illx)", "illx", "Illustrious"))
         # Saved only once the download uses the name.
         self.assertIsNone(self.base_codes.code("Illustrious"))
 
-    def test_ai_stem_gives_none_for_a_new_base_without_a_code(self) -> None:
+    @mock.patch("comfy_updater.rename_store.type_of", return_value=None)
+    def test_ai_stem_gives_none_for_a_new_base_without_a_code(self, _type_of) -> None:
         self.assertIsNone(self.name(FakeGenerator(ANSWER)))
 
     def test_ai_stem_gives_none_when_the_name_needs_review(self) -> None:
-        self.base_codes.set("Illustrious", "ill")
+        self.base_codes.override("Illustrious", "ill")
         generator = FakeGenerator("title: shiny glow\noriginal:\nversion 1: v2")
         with mock.patch.object(download_target, "needs_review", wraps=needs_review) as check:
             self.assertIsNone(self.name(generator))
@@ -315,7 +317,7 @@ class DownloadTargetTests(unittest.TestCase):
         self.assertEqual(generator.calls, [])
 
     def test_ai_stem_gives_none_once_stopped(self) -> None:
-        self.base_codes.set("Illustrious", "ill")
+        self.base_codes.override("Illustrious", "ill")
         generator = FakeGenerator(ANSWER)
         self.assertIsNone(self.name(generator, stop=lambda: True))
         self.assertEqual(generator.calls, [])
@@ -343,7 +345,7 @@ class DownloadTargetTests(unittest.TestCase):
         )
 
     def test_ai_stems_names_every_release_of_a_model_in_one_call(self) -> None:
-        self.base_codes.set("Illustrious", "ill")
+        self.base_codes.override("Illustrious", "ill")
         generator = FakeGenerator("title: glow\noriginal:\nversion 1: v3\nversion 2: v2")
         names = self.name_many(generator, ["203", "202"])
         self.assertEqual(1, len(generator.calls))
@@ -353,24 +355,25 @@ class DownloadTargetTests(unittest.TestCase):
         )
         self.assertEqual(("ill", "Illustrious", ""), (names["202"].parts.base, names["202"].base_model, names["202"].new_base))
 
-    def test_ai_stems_marks_a_new_bases_code_as_the_ais(self) -> None:
+    @mock.patch("comfy_updater.rename_store.type_of", return_value=None)
+    def test_ai_stems_marks_a_new_bases_code_as_the_ais(self, _type_of) -> None:
         generator = FakeGenerator(ANSWER + "\nbase Illustrious: illx")
         names = self.name_many(generator, ["202"])
         self.assertEqual("maker - glow - v2 (illx)", names["202"].stem)
         self.assertEqual("Illustrious", names["202"].new_base)
 
     def test_ai_stems_keeps_the_users_creator_and_title(self) -> None:
-        self.base_codes.set("Illustrious", "ill")
+        self.base_codes.override("Illustrious", "ill")
         names = self.name_many(FakeGenerator(ANSWER), ["202"], own=("moss", "glow lite"))
         self.assertEqual("moss - glow lite - v2 (ill)", names["202"].stem)
 
     def test_ai_stems_names_no_release_whose_name_another_takes(self) -> None:
-        self.base_codes.set("Illustrious", "ill")
+        self.base_codes.override("Illustrious", "ill")
         generator = FakeGenerator("title: glow\noriginal:\nversion 1: v2\nversion 2: v2")
         self.assertEqual({}, self.name_many(generator, ["203", "202"]))
 
     def test_a_release_named_like_the_reference_file_gets_no_name(self) -> None:
-        self.base_codes.set("Illustrious", "ill")
+        self.base_codes.override("Illustrious", "ill")
         reference = touch(self.ill / "maker - glow - v2 (ill).safetensors")
         self.assertEqual({}, self.name_many(FakeGenerator(ANSWER), ["202"], reference=reference))
 

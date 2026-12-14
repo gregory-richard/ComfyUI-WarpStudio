@@ -23,11 +23,28 @@ function wantedKeys(bases) {
   return keys;
 }
 
+/* Whether a selected base stands for this entry: its group (the type's label,
+   else its base or folder), or Civitai's spelling of its base, which is what the
+   check and the dry run list ("Flux.1 D" for a LoRA grouped as "Flux.1"). A
+   selection saved before the gallery grouped by type may name that base folded
+   ("ZImage"), so the spelling counts folded too; a folded selection is never
+   made of it, so "ZImageTurbo" does not find a Z-Image Base LoRA. */
+function standsFor(entry, bases, wanted, picked) {
+  const group = groupOf(entry);
+  if (bases.includes(group) || wanted.has(baseKey(group))) return true;
+  const spelled = typeof entry.base_model === "string" ? entry.base_model : "";
+  return (
+    Boolean(spelled) &&
+    (picked.has(baseKey(spelled)) || picked.has(baseKey(normaliseBase(spelled))))
+  );
+}
+
 /** The entries that match the search and the selected types and bases.
  *
  * null for types or bases means no filter; an empty array means nothing is
- * selected, so nothing matches. A base matches spelling aside, and a Turbo or
- * Base spelling matches the base it is filed under.
+ * selected, so nothing matches. A base matches spelling aside, a Turbo or Base
+ * spelling matches the base it is filed under, and Civitai's spelling of an
+ * entry's base matches it as well as its type's label does.
  */
 export function filterEntries(
   entries,
@@ -35,13 +52,11 @@ export function filterEntries(
 ) {
   const terms = fold(query).split(/\s+/).filter(Boolean);
   const wanted = bases ? wantedKeys(bases) : null;
+  const picked = bases ? new Set(bases.map(baseKey).filter(Boolean)) : null;
   return entries.filter((entry) => {
     if (types && !types.includes(TYPE)) return false;
     if (categories && !categories.includes(categoryOf({ members: [entry] }, stats))) return false;
-    if (bases) {
-      const group = groupOf(entry);
-      if (!bases.includes(group) && !wanted.has(baseKey(group))) return false;
-    }
+    if (bases && !standsFor(entry, bases, wanted, picked)) return false;
     if (!terms.length) return true;
     const hay = [entry.creator, entry.name, entry.title, entry.version, groupOf(entry)]
       .map(fold)
@@ -51,16 +66,28 @@ export function filterEntries(
 }
 
 /** What the filter chips offer: the types present and the bases, sorted, and
- * the categories present by label, with "" (No category) last when some entry has none. */
+ * the categories present by label, with "" (No category) last when some entry has none.
+ * `baseSpellings` maps each base to the Civitai spellings of its entries' bases,
+ * sorted, with "" for an entry that has none (grouped by its folder). */
 export function galleryFacets(entries, stats = null) {
-  const bases = new Set(entries.map(groupOf));
+  const spellings = new Map();
+  for (const entry of entries) {
+    const group = groupOf(entry);
+    if (!spellings.has(group)) spellings.set(group, new Set());
+    spellings.get(group).add(typeof entry.base_model === "string" ? entry.base_model : "");
+  }
   const found = new Set(entries.map((entry) => categoryOf({ members: [entry] }, stats)));
   const categories = Object.keys(CATEGORY_LABELS).filter((key) => found.has(key));
   categories.sort((x, y) => CATEGORY_LABELS[x].localeCompare(CATEGORY_LABELS[y]));
   if (found.has("")) categories.push("");
   return {
     modelTypes: entries.length ? [TYPE] : [],
-    baseModels: [...bases].sort((x, y) => fold(x).localeCompare(fold(y)) || x.localeCompare(y)),
+    baseModels: [...spellings.keys()].sort(
+      (x, y) => fold(x).localeCompare(fold(y)) || x.localeCompare(y)
+    ),
+    baseSpellings: Object.fromEntries(
+      [...spellings].map(([group, names]) => [group, [...names].sort()])
+    ),
     categories,
   };
 }
@@ -68,13 +95,24 @@ export function galleryFacets(entries, stats = null) {
 /** The gallery's bases that no other view's base already stands for.
  *
  * The panel's Bases menu is one list for every view. The check and the dry run
- * name Civitai's spelling ("ZImageTurbo"); the gallery names it the way the
- * server filed it ("ZImage"). Listing both would offer the same base twice.
- * A gallery base goes when ticking one of the others shows its LoRAs anyway.
+ * name Civitai's spelling ("ZImageTurbo", "Flux.1 D"); the gallery names the
+ * type's label ("Flux.1"), or for older data the base the way the server filed
+ * it ("ZImage"). Listing both would offer the same base twice. A gallery base
+ * goes when ticking one of the others shows its LoRAs anyway: it is that base,
+ * or every Civitai spelling of its LoRAs (`spellings`, from galleryFacets) is
+ * listed.
  */
-export function galleryOnlyBases(galleryBases, otherBases) {
-  const taken = wantedKeys((otherBases || []).filter((base) => typeof base === "string"));
-  return (galleryBases || []).filter((base) => !taken.has(baseKey(base)));
+export function galleryOnlyBases(galleryBases, otherBases, spellings = null) {
+  const others = (otherBases || []).filter((base) => typeof base === "string");
+  const taken = wantedKeys(others);
+  const listed = new Set(others.map(baseKey).filter(Boolean));
+  const spelledOut = (base) => {
+    const names = spellings && Object.hasOwn(spellings, base) ? spellings[base] : null;
+    return (
+      Array.isArray(names) && names.length > 0 && names.every((name) => listed.has(baseKey(name)))
+    );
+  };
+  return (galleryBases || []).filter((base) => !taken.has(baseKey(base)) && !spelledOut(base));
 }
 
 const num = (value) => (Number.isFinite(Number(value)) && value != null ? Number(value) : 0);

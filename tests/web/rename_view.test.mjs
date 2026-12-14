@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { flagInfo } from "../../web/rename_view.js";
+import { canEditName, cardIdOf, flagInfo, folderMoveText, folderMoves, foundLink, isFound, listsFlags, modelCards, reasonText, sectionOf, tagChoiceText, tagPayload } from "../../web/rename_view.js";
 
 const row = (key, folder, oldStem, newStem) => ({
   key,
@@ -38,4 +38,149 @@ test("a collision on a disk that ignores case names the rows whose names differ 
 test("a collision without the case setting compares names ignoring case", () => {
   const info = flagInfo("collision", mine, [mine, caseTwin]);
   assert.equal(info.text, 'Another file in this folder, "old b", would get the same new name.');
+});
+
+const mover = (key, folder, newFolder, extra = {}) => ({
+  key,
+  folder,
+  newFolder,
+  oldStem: key,
+  newStem: key,
+  status: "change",
+  ...extra,
+});
+
+test("folderMoves groups rows by folder pair and counts them, most files first", () => {
+  const moves = folderMoves([
+    mover("a", "L\\zit", "L\\z-image-turbo"),
+    mover("b", "L\\zit", "L\\z-image-turbo"),
+    mover("c", "L\\pony", "L\\pony-v6"),
+    mover("d", "L\\zit", "L\\z-image-turbo"),
+  ]);
+  assert.deepEqual(moves, [
+    { from: "L\\zit", to: "L\\z-image-turbo", files: 3, moving: 3 },
+    { from: "L\\pony", to: "L\\pony-v6", files: 1, moving: 1 },
+  ]);
+});
+
+test("folderMoves counts the files Apply moves: the ticked ones", () => {
+  const rows = [
+    mover("a", "L\\zit", "L\\z-image-turbo"),
+    mover("b", "L\\zit", "L\\z-image-turbo"),
+    mover("c", "L\\zit", "L\\z-image-turbo", { flags: ["exists"] }),
+    mover("d", "L\\pony", "L\\pony-v6"),
+  ];
+  // Apply's selection: "b" unticked, "c" blocked (selectedKeys leaves both out).
+  const moves = folderMoves(rows, new Set(["a", "d"]));
+  assert.deepEqual(moves, [
+    { from: "L\\zit", to: "L\\z-image-turbo", files: 3, moving: 1 },
+    { from: "L\\pony", to: "L\\pony-v6", files: 1, moving: 1 },
+  ]);
+  assert.equal(folderMoveText(moves[0]), "L\\zit \u2192 L\\z-image-turbo \u00b7 1 of 3 files");
+  assert.equal(folderMoveText(moves[1]), "L\\pony \u2192 L\\pony-v6 \u00b7 1 file");
+  assert.equal(folderMoveText({ from: "x", to: "y", files: 137, moving: 120 }), "x \u2192 y \u00b7 120 of 137 files");
+  assert.equal(folderMoveText({ from: "x", to: "y", files: 2, moving: 0 }), "x \u2192 y \u00b7 0 of 2 files");
+});
+
+test("folderMoves breaks a tie by keeping the first-seen pair first", () => {
+  const moves = folderMoves([mover("a", "x", "y"), mover("b", "p", "q")]);
+  assert.deepEqual(
+    moves.map((m) => m.from),
+    ["x", "p"],
+  );
+});
+
+test("folderMoves ignores rows without a newFolder or not marked change", () => {
+  const moves = folderMoves([
+    mover("a", "x", ""),
+    mover("b", "x", undefined),
+    mover("c", "x", "y", { status: "unchanged" }),
+    mover("d", "x", "y", { status: "duplicate" }),
+  ]);
+  assert.deepEqual(moves, []);
+});
+
+test("canEditName is false for a row that only moves with its folder", () => {
+  assert.equal(canEditName({ status: "change" }), true);
+  assert.equal(canEditName({ status: "change", beforeMove: { newStem: "a" } }), false);
+});
+
+test("reasonText names a file listed only because its folder moves", () => {
+  assert.equal(reasonText({ status: "kept", reason: "no-civitai-info" }), "No Civitai info");
+});
+
+test("a found file whose applied name stays is unchanged and still labelled Found", () => {
+  const found = { key: "f", oldStem: "a - b (krea-2)", newStem: "a - b (krea-2)", status: "unchanged" };
+  const judged = { ...found, flags: [], foundUrl: "https://huggingface.co/a/b" };
+  assert.equal(sectionOf(judged), "unchanged");
+  assert.equal(isFound(judged), true);
+  const fresh = { ...found, status: "change", newStem: "a - b - v1 (krea-2)", flags: ["found:huggingface"], foundUrl: "" };
+  assert.equal(sectionOf(fresh), "look");
+  assert.equal(isFound(fresh), true);
+  assert.equal(isFound({ ...found, flags: [] }), false);
+});
+
+test("the tag of a file whose info names no base is only a hint", () => {
+  const tagged = { parts: { base: "qwen-2.1" }, status: "change", flags: ["base-from-folder"] };
+  assert.deepEqual(flagInfo("base-from-folder", tagged), {
+    level: "info",
+    text: 'Its info names no base model: the tag "qwen-2.1" is its folder\'s',
+  });
+  assert.equal(flagInfo("base-from-name", tagged).level, "info");
+  assert.equal(flagInfo("base-from-name", tagged).text, 'Its info names no base model: the tag "qwen-2.1" is the one its name ends in');
+  assert.deepEqual(flagInfo("base-from-new-folder", tagged), {
+    level: "info",
+    text: 'Its info names no base model: the tag "qwen-2.1" is the one of the folder it moves to',
+  });
+});
+
+test("a file whose old code was two types' and whose own info does not say which needs a look", () => {
+  const unsure = { status: "kept", reason: "not-on-civitai", oldStem: "me - k (flux2k9b)", newStem: "me - k (flux2k9b)", flags: ["base-unsure:flux2k9b"] };
+  assert.equal(sectionOf(unsure), "look");
+  assert.equal(sectionOf({ ...unsure, flags: [] }), "kept");
+  assert.equal(listsFlags(unsure), true); // its line says why, under the reason it is kept
+  assert.equal(listsFlags({ status: "duplicate", flags: [] }), false);
+  const info = flagInfo("base-unsure:flux2k9b", unsure);
+  assert.equal(info.level, "warn");
+  assert.match(info.text, /"flux2k9b"/);
+  // Held wherever it is, whatever its folder holds: the hint names no folder as the reason.
+  assert.doesNotMatch(info.text, /its folder holds/);
+  assert.match(info.text, /Pick its tag, or keep it as it is/);
+  assert.equal(info.action, "pick-tag"); // the line offers the code's tags (row.baseTags) and a keep
+});
+
+test("your choice for a held file goes for the file alone, and its line says what you chose", () => {
+  const held = {
+    status: "kept", reason: "no-civitai-info", key: "path:k", fileKey: "path:k", modelId: "", oldStem: "me - k (flux2k9b)",
+    newStem: "me - k (flux2k9b)", flags: ["base-unsure:flux2k9b"], baseTags: ["flux.2-klein-9b", "flux.2-klein-9b-base"],
+  };
+  // Never its model's decision: a file without Civitai info has none.
+  assert.deepEqual(tagPayload("j", held, "flux.2-klein-9b-base"), { jobId: "j", fileKey: "path:k", tag: "flux.2-klein-9b-base" });
+  assert.deepEqual(tagPayload("j", held, ""), { jobId: "j", fileKey: "path:k", tag: "" });
+  assert.deepEqual(tagPayload("j", held, null), { jobId: "j", fileKey: "path:k", askAgain: true });
+  assert.equal(tagChoiceText(held), ""); // still held: its flag says so
+  const picked = { ...held, status: "change", newStem: "me - k (flux.2-klein-9b-base)", flags: [], tagChoice: "flux.2-klein-9b-base" };
+  assert.equal(sectionOf(picked), "change");
+  assert.match(tagChoiceText(picked), /You picked its tag: flux\.2-klein-9b-base/);
+  const kept = { ...held, flags: [], tagChoice: "" };
+  assert.equal(sectionOf(kept), "kept");
+  assert.match(tagChoiceText(kept), /You keep it as it is/);
+  assert.equal(tagChoiceText({ ...held, flags: [], tagChoice: undefined }), "");
+});
+
+test("a file without a model is a card of its own, drawn again by that card's id", () => {
+  assert.equal(cardIdOf({ modelId: "602", key: "a" }), "m:602");
+  assert.equal(cardIdOf({ modelId: "", key: "path:x" }), "r:path:x");
+  assert.deepEqual(modelCards([{ modelId: "", key: "path:x", status: "kept", flags: [] }]).map((card) => card.id), ["r:path:x"]);
+});
+
+test("a found file listed without its found flag still opens its source from the Found label", () => {
+  const url = "https://huggingface.co/quillmoth/krea2/blob/main/mira.safetensors";
+  const kept = { status: "unchanged", foundUrl: url, flags: [] };
+  assert.equal(sectionOf(kept), "unchanged");
+  assert.equal(foundLink(kept), url);
+  // With the flag listed, its hint has the link already.
+  assert.equal(foundLink({ ...kept, status: "change", flags: ["found:huggingface"] }), "");
+  assert.equal(foundLink({ ...kept, foundUrl: "javascript:alert(1)" }), "");
+  assert.equal(foundLink({ status: "unchanged", flags: [] }), "");
 });

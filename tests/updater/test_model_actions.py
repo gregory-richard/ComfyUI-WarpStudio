@@ -253,8 +253,8 @@ class ModelActionsTests(unittest.TestCase):
         self.data.mkdir()
         self.decisions = DecisionStore(self.data)
         self.base_codes = BaseCodeStore(self.data)
-        self.base_codes.set("Pony", "pony")
-        self.base_codes.set("Illustrious", "ill")
+        self.base_codes.override("Pony", "pony")
+        self.base_codes.override("Illustrious", "ill")
         self.cache = AnswerCache(self.data)
 
         self.session = FakeSession(
@@ -430,11 +430,12 @@ class ModelActionsTests(unittest.TestCase):
             "Naming glowV2.safetensors with the AI", [message for _w, _t, message in self.reports]
         )
 
-    def test_a_new_base_takes_the_ais_code_its_own_folder_and_says_so(self) -> None:
+    @mock.patch("comfy_updater.rename_store.type_of", return_value=None)
+    def test_a_new_base_takes_the_ais_code_its_own_folder_and_says_so(self, _type_of) -> None:
         other = self.tmp / "other-data"
         other.mkdir()
         base_codes = BaseCodeStore(other)
-        base_codes.set("Pony", "pony")
+        base_codes.override("Pony", "pony")
         self.generator = FakeGenerator(ANSWER + "\nbase Illustrious: illx")
 
         request = self.run_one(self.updates_request(), base_codes=base_codes)
@@ -447,11 +448,12 @@ class ModelActionsTests(unittest.TestCase):
         self.assertEqual(base_codes.code("Illustrious"), "illx")
         self.assertEqual([item["modelPath"] for item in self.job.items], [str(self.v1), str(weights)])
 
-    def test_a_failed_download_leaves_no_new_base_folder_and_no_code(self) -> None:
+    @mock.patch("comfy_updater.rename_store.type_of", return_value=None)
+    def test_a_failed_download_leaves_no_new_base_folder_and_no_code(self, _type_of) -> None:
         other = self.tmp / "other-data"
         other.mkdir()
         base_codes = BaseCodeStore(other)
-        base_codes.set("Pony", "pony")
+        base_codes.override("Pony", "pony")
         self.generator = FakeGenerator(ANSWER + "\nbase Illustrious: illx")
         self.session.routes[STORAGE] = _ok(b"wrong weights")
 
@@ -473,11 +475,12 @@ class ModelActionsTests(unittest.TestCase):
         self.assertEqual(request.file_name, weights.name)
         self.assertEqual([], self.generator.calls)
 
-    def test_a_stored_name_on_a_new_base_learns_its_code_on_download(self) -> None:
+    @mock.patch("comfy_updater.rename_store.type_of", return_value=None)
+    def test_a_stored_name_on_a_new_base_learns_its_code_on_download(self, _type_of) -> None:
         other = self.tmp / "other-data"
         other.mkdir()
         base_codes = BaseCodeStore(other)
-        base_codes.set("Pony", "pony")
+        base_codes.override("Pony", "pony")
         names = ReleaseNameStore(other, base_codes)
         names.put("101", {"202": NamedRelease(NameParts("moss", "glow", "v2", "", "illx"), "Illustrious", "Illustrious")})
 

@@ -270,6 +270,24 @@ class RecoveryHoldsTheSlotTests(_RouteCase):
         self.assertIsNone(seen["second"])
         self.assertIsNone(self.jobs.held_by())
 
+    def test_recovery_knows_the_model_roots(self) -> None:
+        self.interrupt_a_rename()
+        seen = {}
+        real_recover = routes_module.recover
+
+        def recover(journal, action, **kwargs):
+            seen["roots"] = list(kwargs.get("roots") or [])
+            return real_recover(journal, action, **kwargs)
+
+        loras = self.root / "loras"
+        with mock.patch("comfy_updater.routes.recover", recover), mock.patch(
+            "comfy_updater.routes.resolve_model_roots", return_value={"lora": [loras], "vae": [self.root / "vae"]}
+        ):
+            status, body = self.call("POST", "/warp-studio/updater/rename/recover", {"action": "undo"})
+        self.assertEqual(200, status, body)
+        # The roots of the renamed types, which no emptied folder removal takes.
+        self.assertEqual([loras], seen["roots"])
+
     def test_a_failed_recovery_frees_the_slot(self) -> None:
         with mock.patch("comfy_updater.routes.recover", side_effect=OSError("locked")):
             status, _body = self.call("POST", "/warp-studio/updater/rename/recover", {"action": "finish"})
@@ -306,7 +324,7 @@ class DecisionAgainstApplyTests(_RouteCase):
             "status": "change",
             "reason": "",
             "selected": True,
-            "baseModel": "SDXL 1.0",
+            "baseModel": "Zork 9",
         }
         self.jobs.restore_job(
             routes_module.RENAME_DRY_RUN_JOB, "dry-1", startedAt="", finishedAt="", summary={}, items=[self.row]
@@ -336,6 +354,24 @@ class DecisionAgainstApplyTests(_RouteCase):
         self.assertIsNone(self.jobs.get_active())
         self.assertIsNone(self.jobs.held_by())
 
+    def test_the_apply_knows_the_model_roots(self) -> None:
+        seen = {}
+
+        def run_apply(*args, **kwargs):
+            seen["roots"] = list(kwargs.get("roots") or [])
+            return {}
+
+        loras = self.root / "loras"
+        with mock.patch("comfy_updater.routes.run_apply", run_apply), mock.patch(
+            "comfy_updater.routes.resolve_model_roots", return_value={"lora": [loras], "vae": [self.root / "vae"]}
+        ):
+            status, body = self.call(
+                "POST", "/warp-studio/updater/jobs/rename-apply", {"jobId": "dry-1", "keys": [self.row["key"]]}
+            )
+            self.assertEqual(200, status, body)
+            _join_job_threads()
+        self.assertEqual([loras], seen["roots"])
+
 
 class BaseCodeHoldsTheSlotTests(_RouteCase):
     PATH = "/warp-studio/updater/rename/base-code"
@@ -354,46 +390,60 @@ class BaseCodeHoldsTheSlotTests(_RouteCase):
         )
 
     def saved_code(self):
-        return BaseCodeStore(self.data_dir).code("SDXL 1.0")
+        return BaseCodeStore(self.data_dir).code("Zork 9")
+
+    def test_a_base_code_that_ends_in_a_dot_is_refused_and_not_saved(self) -> None:
+        for code in ("...", "zit."):
+            status, body = self.call("POST", self.PATH, {"baseModel": "Zork 9", "code": code})
+            self.assertEqual(400, status, body)
+            self.assertIn("folder name", body["error"])
+        self.assertIsNone(self.saved_code())
 
     def test_a_base_code_is_busy_and_not_saved_while_a_job_runs(self) -> None:
         _hold_job(self.jobs, routes_module.RENAME_APPLY_JOB, self)
-        status, body = self.call("POST", self.PATH, {"baseModel": "SDXL 1.0", "code": "sdxl"})
+        status, body = self.call("POST", self.PATH, {"baseModel": "Zork 9", "code": "sdxl"})
         self.assertEqual((409, JOB_RUNNING_ERROR), (status, body["error"]))
-        self.assertIsNone(self.base_codes.code("SDXL 1.0"))
+        self.assertIsNone(self.base_codes.code("Zork 9"))
         self.assertIsNone(self.saved_code())
 
     def test_a_base_code_is_busy_and_not_saved_while_another_holds_the_slot(self) -> None:
         hold = self.jobs.hold(routes_module.RENAME_DECISION_HOLD)
         self.addCleanup(hold.release)
-        status, body = self.call("POST", self.PATH, {"baseModel": "SDXL 1.0", "code": "sdxl"})
+        status, body = self.call("POST", self.PATH, {"baseModel": "Zork 9", "code": "sdxl"})
         self.assertEqual((409, JOB_RUNNING_ERROR), (status, body["error"]))
-        self.assertIsNone(self.base_codes.code("SDXL 1.0"))
+        self.assertIsNone(self.base_codes.code("Zork 9"))
         self.assertIsNone(self.saved_code())
         self.assertEqual(routes_module.RENAME_DECISION_HOLD, self.jobs.held_by())
 
     def test_a_base_code_saves_holding_the_slot_and_frees_it_after(self) -> None:
         seen = {}
-        real_set = BaseCodeStore.set
+        real_set = BaseCodeStore.override
 
         def set_code(store, base_model, code):
             seen["held"] = self.jobs.held_by()
             seen["start"] = self.jobs.start("check-updates", lambda *_: ({}, []))
             return real_set(store, base_model, code)
 
-        with mock.patch.object(BaseCodeStore, "set", set_code):
-            status, body = self.call("POST", self.PATH, {"baseModel": "SDXL 1.0", "code": "sdxl"})
+        with mock.patch.object(BaseCodeStore, "override", set_code):
+            status, body = self.call("POST", self.PATH, {"baseModel": "Zork 9", "code": "sdxl"})
         self.assertEqual(200, status, body)
-        self.assertEqual({"SDXL 1.0": "sdxl"}, body["baseCodes"])
+        self.assertEqual({"Zork 9": "sdxl"}, body["baseCodes"])
         self.assertEqual("sdxl", self.saved_code())
         self.assertEqual(routes_module.RENAME_BASE_CODE_HOLD, seen["held"])
         self.assertIsNone(seen["start"])
         self.assertIsNone(self.jobs.held_by())
 
+    def test_posting_a_base_code_stores_an_override_and_lists_the_bases_met(self) -> None:
+        self.base_codes.learn("Quux", "qx")
+        status, body = self.call("POST", self.PATH, {"baseModel": "Krea 2", "code": "kr"})
+        self.assertEqual(200, status, body)
+        self.assertEqual({"Krea 2": "kr", "Quux": "qx"}, body["baseCodes"])
+        self.assertEqual("kr", BaseCodeStore(self.data_dir).code("Krea 2"))
+
     def test_a_failed_base_code_write_frees_the_slot(self) -> None:
-        with mock.patch.object(BaseCodeStore, "set", side_effect=OSError("locked")):
+        with mock.patch.object(BaseCodeStore, "override", side_effect=OSError("locked")):
             with self.assertRaises(OSError):
-                self.call("POST", self.PATH, {"baseModel": "SDXL 1.0", "code": "sdxl"})
+                self.call("POST", self.PATH, {"baseModel": "Zork 9", "code": "sdxl"})
         self.assertIsNone(self.jobs.held_by())
 
 

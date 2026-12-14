@@ -62,6 +62,37 @@ class RenameStoreTests(unittest.TestCase):
             self.assertEqual("v3", store.version("71"))
             self.assertEqual({"version": "v2 identity"}, store.file("file:700"))
 
+    def test_an_own_name_kept_by_apply_is_locked_per_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = DecisionStore(Path(tmpdir))
+            store.set_file("file:701", version="v1")
+            store.lock_own_names(["file:700", "file:701"])
+            reloaded = DecisionStore(Path(tmpdir))
+            self.assertEqual({"ownName": True}, reloaded.file("file:700"))
+            self.assertEqual({"version": "v1", "ownName": True}, reloaded.file("file:701"))
+            self.assertEqual({}, reloaded.model("7"))  # never the model's name
+            reloaded.forget_own_names(["file:700", "file:701"])
+            self.assertEqual(({}, {"version": "v1"}), (reloaded.file("file:700"), reloaded.file("file:701")))
+            reloaded.lock_own_names(["file:700"])
+            reloaded.ask_again("7", [], ["file:700"])
+            self.assertEqual({}, DecisionStore(Path(tmpdir)).file("file:700"))
+
+    def test_the_tag_you_pick_for_a_file_is_kept_per_file(self) -> None:
+        # A file whose name ends in an old code two types shared: the tag you picked, or "" to keep it as it is.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = DecisionStore(Path(tmpdir))
+            store.set_file("path:d:\\loras\\flux2\\me - k (flux2k9b).safetensors", tag="flux.2-klein-9b-base")
+            store.set_file("file:900", version="v1")
+            store.set_file("file:900", tag="")
+            reloaded = DecisionStore(Path(tmpdir))
+            self.assertEqual({"tag": "flux.2-klein-9b-base"}, reloaded.file("path:d:\\loras\\flux2\\me - k (flux2k9b).safetensors"))
+            self.assertEqual({"version": "v1", "tag": ""}, reloaded.file("file:900"))
+            reloaded.forget_tag("file:900")  # Ask again on the file
+            self.assertEqual({"version": "v1"}, DecisionStore(Path(tmpdir)).file("file:900"))
+            reloaded.set_file("file:900", tag="flux.2-klein-9b")
+            reloaded.ask_again("9", [], ["file:900"])  # Ask again on its model forgets it too
+            self.assertEqual({}, DecisionStore(Path(tmpdir)).file("file:900"))
+
     def test_empty_locked_versions_survive_reload(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             store = DecisionStore(Path(tmpdir))
@@ -76,24 +107,142 @@ class RenameStoreTests(unittest.TestCase):
             store = BaseCodeStore(data_dir)
             store.seed(
                 [
-                    ("Krea 2", "a - b (krea2)"),
-                    ("Krea 2", "c - d (krea2)"),
-                    ("Krea 2", "e - f (kr2)"),
-                    ("Pony", "no tag"),
+                    ("Zork 9", "a - b (zork)"),
+                    ("Zork 9", "c - d (zork)"),
+                    ("Zork 9", "e - f (zk)"),
+                    ("Quux", "no tag"),
                 ]
             )
-            self.assertEqual({"Krea 2": "krea2"}, store.all())
-            self.assertEqual("krea2", store.code("Krea 2"))
-            self.assertIsNone(store.code("Pony"))
+            self.assertEqual({"Zork 9": "zork"}, store.met())
+            self.assertEqual("zork", store.code("Zork 9"))
+            self.assertIsNone(store.code("Quux"))
 
-            store.seed([("Pony", "x - y (pony)")])
-            self.assertEqual({"Krea 2": "krea2"}, store.all())
+            store.seed([("Quux", "x - y (quux)")])
+            self.assertEqual({"Zork 9": "zork"}, store.met())
             reloaded = BaseCodeStore(data_dir)
-            reloaded.seed([("Pony", "x - y (pony)")])
-            self.assertEqual({"Krea 2": "krea2"}, reloaded.all())
+            reloaded.seed([("Quux", "x - y (quux)")])
+            self.assertEqual({"Zork 9": "zork"}, reloaded.met())
 
-            reloaded.set("ZImageTurbo", "zit")
-            self.assertEqual("zit", BaseCodeStore(data_dir).code("ZImageTurbo"))
+            reloaded.learn("Quux", "qx")
+            self.assertEqual("qx", BaseCodeStore(data_dir).code("Quux"))
+
+    def test_the_table_wins_over_a_learned_tag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            store.learn("Krea 2", "krea2")
+            self.assertEqual("krea-2", store.code("Krea 2"))
+
+    def test_a_hand_override_wins_over_the_table(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            store.learn("Krea 2", "krea2")
+            store.override("Krea 2", "kr")
+            self.assertEqual("kr", store.code("Krea 2"))
+            self.assertEqual("kr", BaseCodeStore(Path(tmpdir)).code("Krea 2"))
+
+    def test_an_unknown_base_uses_its_learned_tag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            self.assertIsNone(store.code("Zork 9"))
+            store.learn("Zork 9", "zork")
+            self.assertEqual("zork", store.code("Zork 9"))
+
+    def test_a_legacy_file_keeps_its_codes_and_is_backed_up_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            original = '{"codes": {"Zork 9": "zork"}, "seeded": true}'
+            (data_dir / "base_codes.json").write_text(original, encoding="utf-8")
+            store = BaseCodeStore(data_dir)
+            self.assertEqual("zork", store.code("Zork 9"))
+            backup = data_dir / "base_codes.before-types.json"
+            self.assertEqual(original, backup.read_text(encoding="utf-8"))
+            store.learn("Quux", "qx")
+            BaseCodeStore(data_dir)
+            self.assertEqual(original, backup.read_text(encoding="utf-8"))
+            saved = json.loads((data_dir / "base_codes.json").read_text(encoding="utf-8"))
+            self.assertEqual(2, saved["version"])
+            self.assertEqual({"Zork 9": "zork", "Quux": "qx"}, saved["codes"])
+
+    def test_met_lists_only_bases_this_library_has(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            self.assertEqual({}, store.met())
+            store.learn("Zork 9", "zork")
+            store.override("Pony", "pn")
+            self.assertEqual({"Zork 9": "zork", "Pony": "pn"}, store.met())
+
+    def test_meeting_a_base_lists_it_and_is_remembered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            store = BaseCodeStore(data_dir)
+            store.meet(["Anima"])
+            self.assertEqual({"Anima": "anima"}, store.met())
+            reopened = BaseCodeStore(data_dir)
+            self.assertEqual({"Anima": "anima"}, reopened.met())
+            saved = json.loads((data_dir / "base_codes.json").read_text(encoding="utf-8"))
+            self.assertEqual(["Anima"], saved["seen"])
+
+    def test_raw_codes_keep_learned_and_override_codes_unresolved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            store.learn("ZImageTurbo", "zit")
+            store.learn("Pony", "pny")
+            store.override("Pony", "pn")
+            self.assertEqual({"ZImageTurbo": "zit", "Pony": "pn"}, store.raw_codes())
+            self.assertEqual("z-image-turbo", store.code("ZImageTurbo"))
+
+    def test_old_codes_say_which_tags_a_code_from_before_the_table_became(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            store.learn("ZImageTurbo", "zit")
+            store.learn("Krea 2", "krea2")
+            store.learn("Krea 2 Turbo", "krea2")  # two bases of one type: still one tag
+            store.learn("Flux.2 Klein 9B", "flux2k9b")
+            store.learn("Flux.2 Klein 9B-base", "flux2k9b")
+            store.learn("Pony", "pony")
+            store.learn("NoobAI", "pony")  # still Pony's tag, so no old code
+            store.learn("Zork 9", "zork")  # a base the table does not know keeps its learned code as its tag
+            self.assertEqual(
+                {"zit": {"z-image-turbo"}, "krea2": {"krea-2"}, "flux2k9b": {"flux.2-klein-9b", "flux.2-klein-9b-base"}},
+                store.old_codes(),
+            )
+
+    def test_an_old_code_becomes_the_tag_you_typed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            store.learn("Krea 2", "krea2")
+            store.override("Krea 2", "kr")
+            store.learn("ZImageTurbo", "ZIT")
+            store.override("ZImageTurbo", "zit")  # typed back by hand: a tag again
+            self.assertEqual({"krea2": {"kr"}}, store.old_codes())
+
+    def test_current_tags_are_the_tags_bases_carry_now(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            store.learn("ZImageTurbo", "zit")  # an old code: the table's tag now
+            store.learn("Zork 9", "zork")  # a base the table does not know
+            store.override("SDXL 1.0", "SDXL")  # typed by hand, as typed
+            tags = store.current_tags()
+            self.assertEqual("z-image-turbo", tags["z-image-turbo"])
+            self.assertEqual("qwen-2.1", tags["qwen-2.1"])  # a type of the table the library never met
+            self.assertEqual("zork", tags["zork"])
+            self.assertEqual("sdxl", tags["sdxl"])  # as names carry it (format_part)
+            self.assertNotIn("zit", tags)
+
+    def test_old_codes_give_a_tag_you_typed_as_names_carry_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            store.learn("SDXL 1.0", "xl")
+            store.override("SDXL 1.0", "SDXL")
+            self.assertEqual({"xl": {"sdxl"}}, store.old_codes())
+
+    def test_all_includes_the_table(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BaseCodeStore(Path(tmpdir))
+            store.learn("Zork 9", "zork")
+            everything = store.all()
+            self.assertEqual("krea-2", everything["Krea 2"])
+            self.assertEqual("zork", everything["Zork 9"])
 
     def test_answer_cache_key_is_order_independent_and_drop_model_is_scoped(self) -> None:
         self.assertEqual(AnswerCache.key("5", {"a": 1, "b": 2}), AnswerCache.key("5", {"b": 2, "a": 1}))
@@ -194,6 +343,21 @@ class RenameStoreTests(unittest.TestCase):
             self.assertEqual(".safetensors", steps[1]["suffix"])
             # Absent fields stay absent.
             self.assertEqual({"kind", "from", "to", "entry", "done"}, set(steps[2]))
+
+    def test_journal_keeps_the_mark_of_a_folder_the_run_makes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            journal = RenameJournal(data_dir)
+            journal.begin([
+                {"kind": "rename", "from": "a/b.safetensors", "to": "c/b.safetensors", "entry": "b", "madeFolder": True},
+                {"kind": "rename", "from": "a/d.safetensors", "to": "a/e.safetensors", "entry": "d"},
+            ])
+            steps = RenameJournal(data_dir).pending()["steps"]
+            self.assertIs(True, steps[0]["madeFolder"])
+            self.assertNotIn("madeFolder", steps[1])
+            # Still there for a second recovery attempt.
+            journal.keep_only([0])
+            self.assertIs(True, RenameJournal(data_dir).pending()["steps"][0]["madeFolder"])
 
     def test_marking_steps_done_is_synced(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -1869,7 +1869,7 @@ app.registerExtension({
       if (fitsBase(entry, base) === false) {
         return {
           cls: "wpe-tag-other",
-          title: `Made for ${entry.base_model}, but ${describeBase(base)} is connected`,
+          title: `Made for ${entry.base_label || entry.base_model}, but ${describeBase(base)} is connected`,
           link: entry.id,
         };
       }

@@ -2877,8 +2877,9 @@ function setLoading(kind, on) {
 }
 
 /* The filter menus serve every view: the check's models, the dry run's and the gallery's.
-   The gallery files "ZImageTurbo" under "ZImage", and ticking the check's spelling
-   shows those LoRAs too, so a gallery base the others already name is not listed twice. */
+   The gallery groups by base type ("Flux.1" for "Flux.1 D"), and ticking the check's
+   spelling shows those LoRAs too, so a gallery base the others already name is not
+   listed twice. */
 function mergedFacets() {
   const check = state.checkFacets || {};
   const rename = state.renameFacets || {};
@@ -2887,7 +2888,7 @@ function mergedFacets() {
   const others = union(check.baseModels, rename.baseModels);
   return {
     modelTypes: union(check.modelTypes, rename.modelTypes, gallery.modelTypes),
-    baseModels: union(others, galleryOnlyBases(gallery.baseModels, others)),
+    baseModels: union(others, galleryOnlyBases(gallery.baseModels, others, gallery.baseSpellings)),
   };
 }
 
@@ -2895,6 +2896,7 @@ function onGalleryFacets(facets) {
   state.galleryFacets = {
     modelTypes: Array.isArray(facets?.modelTypes) ? facets.modelTypes : [],
     baseModels: Array.isArray(facets?.baseModels) ? facets.baseModels : [],
+    baseSpellings: facets?.baseSpellings && typeof facets.baseSpellings === "object" ? facets.baseSpellings : {},
     categories: Array.isArray(facets?.categories) ? facets.categories : [],
   };
   applyFacets(mergedFacets());
@@ -5123,6 +5125,15 @@ function injectStyles() {
       background: var(--cu-slate);
       border: 1.5px solid var(--cu-dust);
       box-sizing: border-box;
+    }
+
+    a.cu-ver-label.cu-rn-found-link {
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    a.cu-ver-label.cu-rn-found-link:hover {
+      text-decoration: underline;
     }
 
     .cu-ver-label[data-role="saved"] {

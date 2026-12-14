@@ -345,7 +345,7 @@ def _remove_if_empty(folder: Path) -> None:
 def _learn_base_code(ctx, request, base_model: str, code: str) -> None:
     """Keep the AI's code for a new base, so the next release of that base gets the same one."""
     try:
-        ctx.base_codes.set(base_model, code)
+        ctx.base_codes.learn(base_model, code)
     except OSError as exc:
         print(f"Civitai updater: could not save the code {code} for {base_model} ({exc})")
     request.warnings.append(NEW_BASE_WARNING.format(base=base_model, code=code))

@@ -6,14 +6,19 @@ An existing target is never overwritten. A file Windows has locked is skipped.
 A rename into a name another rename of the run gives up runs after that one; in a
 swap (A takes B's name, B takes A's) one side waits under temporary names.
 Every step that completes is appended to the rename log (``RenameLog``), if one is given.
+A file moving to another folder makes that folder when it is missing; a folder the
+files moved out of goes once nothing but empty folders is left in it, unless it is a
+model root or above one. Finishing an interrupted run does the same; undoing it makes
+the old folders again and removes the new ones it empties, if the run made them.
 """
 
 from __future__ import annotations
 
 import errno
 import os
+import stat
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from .hashing import HashingCancelled, sha256_file
 from .constants import INFO_SIDECAR_SUFFIX, PREVIEW_SIDECAR_SUFFIX, SUPPORTED_MODEL_EXTENSIONS
@@ -379,13 +384,17 @@ def _target_exists_error(path: Path) -> FileExistsError:
 
 
 def _rename_new(src: Path, dst: Path) -> None:
-    """Rename onto a name that must be free.
+    """Rename onto a name that must be free, making its folder first when that is missing.
 
     ``os.rename`` refuses an existing target on Windows; the check covers POSIX,
-    where it would overwrite.
+    where it would overwrite. The folder is made just before the first file goes
+    in, so a run, its undo and its recovery all land in a folder that is gone.
     """
     if os.path.lexists(dst):
         raise _target_exists_error(dst)
+    folder = Path(dst).parent
+    if not os.path.isdir(folder):
+        folder.mkdir(parents=True, exist_ok=True)
     os.rename(src, dst)
 
 
@@ -516,6 +525,92 @@ def _with_problems(reason: str, problems: list[dict]) -> str:
     return reason
 
 
+# --- folders ----------------------------------------------------------------
+
+
+def remove_emptied_folders(folders: Iterable[Path], keep: Iterable[Path]) -> list[Path]:
+    """Remove each folder that holds nothing but empty folders: those bottom-up, then it.
+
+    Returns what went, in the order it went. A folder holding anything else (a
+    file, a link, a folder with a file in it) stays whole, its empty folders
+    included. A folder in ``keep`` (the model roots) or above one never goes, nor
+    does a link or junction, nor anything it points at.
+    """
+    kept = [_norm(path) for path in keep]
+
+    def protected(path: Path) -> bool:
+        key = _norm(path)
+        below = key if key.endswith(os.sep) else key + os.sep
+        return any(root == key or root.startswith(below) for root in kept)
+
+    removed: list[Path] = []
+    seen: set = set()
+    for folder in folders:
+        folder = Path(folder)
+        if _norm(folder) in seen:
+            continue
+        seen.add(_norm(folder))
+        tree = _empty_tree(folder, protected)
+        for path in tree or ():
+            try:
+                os.rmdir(path)
+            except OSError:
+                break  # in use, or something arrived meanwhile: the rest stays
+            removed.append(path)
+    return removed
+
+
+def _empty_tree(folder: Path, protected: Callable[[Path], bool]) -> Optional[list[Path]]:
+    """``folder`` and every folder in it, deepest first, when nothing else is in them; else None."""
+    if protected(folder) or not _plain_folder(folder):
+        return None
+    children: list[Path] = []
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                child = Path(entry.path)
+                if protected(child) or not _plain_folder(child):
+                    return None  # a file (usually the first entry), a link, a root
+                children.append(child)
+    except OSError:
+        return None
+    tree: list[Path] = []
+    for child in children:
+        below = _empty_tree(child, protected)
+        if below is None:
+            return None
+        tree.extend(below)
+    tree.append(folder)
+    return tree
+
+
+def _plain_folder(path: Path) -> bool:
+    """A folder itself, not a link or junction to one somewhere else."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and not getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _moved_folders(steps: Iterable[dict], side: str) -> list[Path]:
+    """The ``side`` ("from" or "to") folders of the rename steps that move a file to another folder."""
+    found: dict[str, Path] = {}
+    for step in steps:
+        if step.get("kind") != "rename":
+            continue
+        source, target = Path(step["from"]).parent, Path(step["to"]).parent
+        if _norm(source) != _norm(target):
+            folder = source if side == "from" else target
+            found.setdefault(_norm(folder), folder)
+    return list(found.values())
+
+
+def _missing(folders: Iterable[Path]) -> list[Path]:
+    """The folders not on disk: any a run makes and then leaves empty goes again at its end."""
+    return [folder for folder in folders if not os.path.isdir(folder)]
+
+
 # --- applying ---------------------------------------------------------------
 
 
@@ -528,8 +623,15 @@ def apply_steps(
     control: Any = None,
     log: Optional[RenameLog] = None,
     dry_run_job_id: str = "",
+    roots: Iterable[Path] = (),
 ) -> dict:
-    """Run planned steps entry by entry. ``{"done": [entry…], "skipped": [{"entry", "path", "reason"}]}``."""
+    """Run planned steps entry by entry. ``{"done": [entry…], "skipped": [{"entry", "path", "reason"}]}``.
+
+    A folder an entry's files left goes once only empty folders are left in it;
+    a folder made for files that then could not move goes at the end. ``roots``
+    (the model roots) never go.
+    """
+    keep = list(roots)
     if journal.pending() is not None:
         raise RuntimeError("An earlier rename run did not finish; finish or undo it first.")
     done: list = []
@@ -565,6 +667,12 @@ def apply_steps(
     skipped.extend(problems)
     # Removals run first so the names they free are free when a survivor is renamed.
     steps = trash_steps + [step for _entry, entry_steps in ordered for step in entry_steps]
+    made = _missing(_moved_folders(steps, "to"))
+    # Journaled: undo removes only a folder the run made, never one the user had.
+    made_keys = {_norm(folder) for folder in made}
+    for step in steps:
+        if step.get("kind") == "rename" and _norm(Path(step["to"]).parent) in made_keys:
+            step["madeFolder"] = True
     run_id = journal.begin(steps, dry_run_job_id)
     record = _recorder(log, run_id, dry_run_job_id)
     groups = _group(steps)
@@ -591,11 +699,14 @@ def apply_steps(
         parked_now.discard(entry)
         if problem is None:
             done.append(entry)
+            # Journaled as moved: should the run stop here, undo makes the folder again.
+            remove_emptied_folders(_moved_folders([steps[index] for index in indices], "from"), keep)
         else:
             still_open.extend(problem.pop("openSteps", []))
             skipped.append(problem)
         if progress is not None:
             progress(position + 1, len(groups), f"Renamed {position + 1} of {len(groups)}")
+    remove_emptied_folders(made, keep)
     if still_open:
         # Only the stuck files stay journaled: recovery must not touch finished entries.
         journal.keep_only(still_open)
@@ -897,12 +1008,16 @@ def recover(
     *,
     trash: Callable[[str], Any] = send_to_trash,
     log: Optional[RenameLog] = None,
+    roots: Iterable[Path] = (),
 ) -> dict:
     """Finish or undo an interrupted run, then clear the journal.
 
     The journal keeps the steps of every entry that could not be finished or
     undone (a locked file), and any file still under a temporary name, so the
-    same action can be tried again.
+    same action can be tried again. A folder the files moved out of goes once
+    only empty folders are left in it, as does a folder made for files that then
+    could not move; ``roots`` (the model roots) never go. Undo removes a new folder
+    only when the journal marks it as made by the run (``madeFolder``).
     """
     if action not in ("finish", "undo"):
         raise ValueError(f"unknown recovery action {action!r}")
@@ -915,22 +1030,33 @@ def recover(
     run_id = data["runId"]
     steps = data["steps"]
     record = _recorder(log, run_id, str(data.get("dryRunJobId") or ""))
+    # The folders a recovery may have to make: the old ones for undo, the new ones for finish.
+    made = _missing(_moved_folders(steps, "from" if action == "undo" else "to"))
+    left: list[Path] = []  # the folders the files moved out of
     retry: set = set()
     put_back: set = set()
     if action == "undo":
         done, skipped, retry, put_back = _undo_run(steps, run_id, record)
+        # Of the folders the files went back out of, only those the run made; one the user had stays.
+        left = _moved_folders([steps[index] for index in sorted(put_back) if steps[index].get("madeFolder")], "to")
+    finished: list[dict] = []
     finishing = _group(steps) if action == "finish" else []
     for entry, indices in finishing:
         entry_steps = [steps[index] for index in indices]
         if all(step.get("done") for step in entry_steps):
+            finished.extend(step for step in entry_steps if step.get("applied"))  # moved before the interruption
             continue
         problem = _finish_entry(entry_steps, journal, indices, run_id, trash, record)
         if problem is None:
             done.append(entry)
+            finished.extend(entry_steps)
         else:
             skipped.append(problem)
             # A removal already done stays out: it cannot be redone or undone.
             retry.update(index for index in indices if steps[index].get("kind") == "rename" or not steps[index].get("done"))
+    # Also a folder the run made and left empty, should it have stopped before the first move.
+    run_made = _moved_folders([step for step in steps if step.get("madeFolder")], "to")
+    remove_emptied_folders(left + _moved_folders(finished, "from") + made + run_made, list(roots))
     open_steps = [index for index, step in enumerate(steps) if step.get("kind") == "rename" and _tmp_key(step, run_id)]
     if open_steps:
         stranded = [str(_find_tmp(Path(steps[index]["to"]), run_id)) for index in open_steps]

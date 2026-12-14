@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from aiohttp import web
 
@@ -86,7 +86,7 @@ from .model_files import (
 from .naming_ai import SYSTEM_PROMPT
 from .naming_phase import NamingDeps, PhaseControl, naming_tasks, run_naming
 from .naming_check import base_named_by, base_vocabulary, name_check_flags, needs_review, users_own_words, xl_is_base
-from .naming_scheme import NameParts, assemble, format_part, parse_stem
+from .naming_scheme import NameParts, assemble, cut_short, format_part, parse_stem
 from . import path_identity
 from .path_identity import path_key
 from .release_files import owned_file, release_files
@@ -107,10 +107,13 @@ from .renamer import (
     _mark_version_clashes,
     _names_from_files,
     _parts_flags,
+    keep_own_names,
+    mark_tag_choices,
+    renamed_roots,
     run_dry_run,
     title_clash_models,
 )
-from .rename_folders import plan_moves, recheck_folder_flags
+from .rename_folders import BEFORE_MOVE, OWN_NAME_REASONS, plan_moves, recheck_folder_flags, restore_moved_rows
 from .rename_store import RenameLog
 from .request_guard import THIS_PC_ERROR, guarded, this_pc_rejection
 from .sidecar import preview_path_for, read_data_file, write_json
@@ -1218,7 +1221,11 @@ def _register_rename_routes(
     async def save_rename_decision(request):
         payload = _normalize_decision_payload(await _read_json(request))
         model_id = payload.get("modelId", "")
-        if not payload.get("jobId") or not model_id:
+        # A file's own choice (the tag of a file whose old code two types shared): it needs no model.
+        tag_choice = not model_id and bool(payload.get("fileKey")) and (
+            "tag" in payload or payload.get("askAgain") is True
+        )
+        if not payload.get("jobId") or not (model_id or tag_choice):
             return web.json_response({"error": "jobId and modelId of a dry run are required"}, status=400)
         job = job_manager.get(payload["jobId"])
         # Any active job refuses: the dry run is still changing its rows, an apply is moving files.
@@ -1226,6 +1233,18 @@ def _register_rename_routes(
         if problem:
             return refused(problem)
         rows = job.items
+        if tag_choice:
+            file_rows = [row for row in rows if str(row.get("fileKey") or "") == payload["fileKey"]]
+            problem_text = _tag_problem(payload, file_rows, base_codes.old_codes())
+            if problem_text:
+                return web.json_response({"error": problem_text}, status=400)
+            hold = job_manager.hold(RENAME_DECISION_HOLD)
+            if hold is None:
+                return busy()
+            try:
+                return await edit_tag(payload, job, rows, file_rows, hold)
+            finally:
+                hold.release()
         model_rows = [row for row in rows if str(row.get("modelId")) == model_id]
         if not model_rows:
             return web.json_response({"error": "no rows of that model in this dry run"}, status=404)
@@ -1242,37 +1261,24 @@ def _register_rename_routes(
         finally:
             hold.release()
 
-    async def edit_rows(payload, job, rows, model_rows, model_id, hold):
-        asked_again = payload.get("askAgain") is True
-        if asked_again:
-            decisions.ask_again(
-                model_id,
-                sorted({str(row.get("versionId")) for row in model_rows}),
-                sorted({str(row.get("fileKey")) for row in model_rows}),
-            )
-            answer_cache.drop_model(model_id)
-        else:
-            if "title" in payload or "creator" in payload:
-                decisions.set_model(model_id, title=payload.get("title"), creator=payload.get("creator"))
-            if "version" in payload:
-                if payload.get("fileKey"):
-                    decisions.set_file(payload["fileKey"], version=payload["version"])
-                else:
-                    decisions.set_version(payload["versionId"], payload["version"])
-            if "keep" in payload:
-                decisions.set_file(payload["fileKey"], keep=payload["keep"])
-
-        # The folders the model's files are in, and the ones they move into.
+    async def listing_and_roots(edited_rows, hold):
+        """What is on disk in the folders the edited rows are in and move into, and the model roots as
+        the dry run finds them (a tag folder never moves one)."""
         folders = sorted(
-            {str(row.get("folder") or "") for row in model_rows}
-            | {str(row["newFolder"]) for row in model_rows if row.get("newFolder")}
+            {str(row.get("folder") or "") for row in edited_rows}
+            | {str(row["newFolder"]) for row in edited_rows if row.get("newFolder")}
         )
         listing = await in_held_thread(
             hold, lambda: {path_key(folder): _disk_stems(Path(folder)) for folder in folders}
         )
-        result = reassemble_rows(
-            rows, decisions, base_codes, listing, model_id=model_id, asked_again=asked_again
+        config = config_store.get()
+        roots = await in_held_thread(
+            hold,
+            lambda: renamed_roots(resolve_model_roots(config, list(RENAME_TYPES), include_custom_paths=True)),
         )
+        return listing, roots
+
+    async def save_edited_rows(job, rows, hold):
         if dry_runs is not None and dry_runs.job_id() == job.id:
             # Copied here, before the next request can edit the rows; written off the loop.
             write = dry_run_rows_writer(dry_runs, job.id, rows)
@@ -1280,6 +1286,24 @@ def _register_rename_routes(
                 await in_held_thread(hold, write)
             except OSError as exc:
                 print(f"Civitai updater: could not save the dry run's edited rows ({exc}).")
+
+    async def edit_rows(payload, job, rows, model_rows, model_id, hold):
+        asked_again = payload.get("askAgain") is True
+        save_decision(decisions, payload, model_rows)
+        if asked_again:
+            answer_cache.drop_model(model_id)
+        listing, roots = await listing_and_roots(model_rows, hold)
+        result = reassemble_rows(
+            rows, decisions, base_codes, listing, model_id=model_id, asked_again=asked_again, roots=roots
+        )
+        await save_edited_rows(job, rows, hold)
+        return web.json_response({"rows": result})
+
+    async def edit_tag(payload, job, rows, file_rows, hold):
+        save_tag_decision(decisions, payload)
+        listing, roots = await listing_and_roots(file_rows, hold)
+        result = retag_rows(rows, decisions, base_codes, listing, file_key=payload["fileKey"], roots=roots)
+        await save_edited_rows(job, rows, hold)
         return web.json_response({"rows": result})
 
     @routes.post("/warp-studio/updater/rename/base-code")
@@ -1299,10 +1323,10 @@ def _register_rename_routes(
         if hold is None:
             return busy()
         try:
-            await in_held_thread(hold, lambda: base_codes.set(base_model, code))
+            await in_held_thread(hold, lambda: base_codes.override(base_model, code))
         finally:
             hold.release()
-        return web.json_response({"baseCodes": base_codes.all()})
+        return web.json_response({"baseCodes": base_codes.met()})
 
     @routes.post("/warp-studio/updater/jobs/rename-apply")
     @_guarded
@@ -1324,12 +1348,15 @@ def _register_rename_routes(
         remove = set(payload["removeDuplicates"])
         delete = set(payload["delete"])
         data_dir = config_store.data_dir
+        config = config_store.get()
 
         def runner(progress, emit, control):  # noqa: ARG001
+            # The model roots as the dry run finds them: an emptied folder that is one stays.
+            roots = renamed_roots(resolve_model_roots(config, list(RENAME_TYPES), include_custom_paths=True))
             summary = run_apply(
                 rows, selected, remove, journal, data_dir=data_dir, decisions=decisions, base_codes=base_codes,
                 check_jobs=job_manager, progress=progress, control=control,
-                log=rename_log, dry_run_job_id=job.id, delete=delete,
+                log=rename_log, dry_run_job_id=job.id, delete=delete, roots=roots,
             )
             return summary, []
 
@@ -1360,12 +1387,15 @@ def _register_rename_routes(
             return busy()
         try:
             mark_dry_runs_stale(job_manager, applied_jobs)
+            config = config_store.get()
 
             def run():
                 # One thread for all of it: a client gone mid-way leaves the slot held to the end.
                 warning = dry_runs.mark_applied() if dry_runs is not None else None
                 pending = journal.pending()
-                result = recover(journal, action, log=rename_log)
+                # The model roots as the dry run finds them: an emptied folder that is one stays.
+                roots = renamed_roots(resolve_model_roots(config, list(RENAME_TYPES), include_custom_paths=True))
+                result = recover(journal, action, log=rename_log, roots=roots)
                 mapping = recovered_path_mapping(pending, result, action)
                 rewrite_saved_paths(config_store.data_dir, mapping)
                 update_check_job_paths(job_manager, mapping)
@@ -2586,12 +2616,17 @@ def run_apply(
     log=None,
     dry_run_job_id: str = "",
     delete: Any = frozenset(),
+    roots: Iterable = (),
 ) -> dict:
-    """The apply job body: plan, apply, then the follow-ups. Returns the job summary."""
+    """The apply job body: plan, apply, then the follow-ups. Returns the job summary.
+
+    ``roots`` are the model roots: no folder the files leave is removed if it is one.
+    """
     progress(0, 0, "Planning the renames")
     steps, planned_skips = plan(rows, selected, remove, delete)
     result = apply_steps(
-        steps, journal, trash=trash, progress=progress, control=control, log=log, dry_run_job_id=dry_run_job_id
+        steps, journal, trash=trash, progress=progress, control=control, log=log, dry_run_job_id=dry_run_job_id,
+        roots=roots,
     )
     result["skipped"] = planned_skips + list(result.get("skipped") or [])
     return apply_followups(
@@ -2690,7 +2725,7 @@ def rename_status(config: dict, has_textgen: bool, models: list[str], journal, *
         "namingModels": list(models),
         "namingModel": naming_model,
         "journal": _journal_status(journal),
-        "baseCodes": base_codes.all() if base_codes is not None else {},
+        "baseCodes": base_codes.met() if base_codes is not None else {},
         "canRemoveDuplicates": send2trash_available(),
         # The panel's collision check compares names the way this PC's disks do.
         "caseSensitive": path_identity.CASE_SENSITIVE,
@@ -2708,8 +2743,8 @@ def _normalize_decision_payload(payload: dict) -> dict:
         value = _clean_id(payload.get(key))
         if value:
             cleaned[key] = value
-    for key in ("title", "creator", "version"):
-        # "" is a decision too (a version-less name).
+    for key in ("title", "creator", "version", "tag"):
+        # "" is a decision too (a version-less name; a file kept as it is).
         if isinstance(payload.get(key), str):
             cleaned[key] = payload[key]
     for key in ("keep", "askAgain"):
@@ -2737,6 +2772,9 @@ def _normalize_apply_payload(payload: dict) -> dict:
 def _base_code_problem(code: str) -> str:
     if not code:
         return "The base code is empty."
+    if cut_short(code):
+        # The code names the base's folder too: Windows would make "x." of "x", "..." the folder above.
+        return f'"{code}" cannot be a folder name: it ends in a dot or a space.'
     if _parts_flags(NameParts(creator="creator", title="title", base=code)):
         return f'"{code}" cannot be used in a file name.'
     return ""
@@ -2763,12 +2801,14 @@ def reassemble_rows(
     *,
     model_id: str,
     asked_again: bool = False,
+    roots: Iterable = (),
 ) -> list[dict]:
     """Rebuild one model's rows from their parts and the saved decisions; no AI.
 
     ``rows`` is the whole dry run (its dicts are updated in place, so the job keeps
     the result); ``folder_listing`` maps each lowercased folder of the model to the
-    lowercased stems on disk there. Collisions and existing names are rechecked for
+    lowercased stems on disk there; ``roots`` are the model roots, which no tag
+    folder moves or leaves (``plan_moves``). Collisions and existing names are rechecked for
     every row in those folders, version clashes for the model's rows, and title
     clashes for every row. Returns the model's rows plus every other row whose
     name, flags or selection changed (other models' rows in the same folders, or
@@ -2779,6 +2819,9 @@ def reassemble_rows(
     folders = {path_key(str(row.get("folder") or "")) for row in mine}
     folders |= {path_key(str(row["newFolder"])) for row in mine if row.get("newFolder")}
     before = {id(row): _row_state(row) for row in rows}
+    # Files that only go along with their folder are what the dry run listed until planned again
+    # below: a kept file is kept (and can be un-kept), an unnamed one is not re-assembled.
+    moved_before = restore_moved_rows(rows)
     model_decision = decisions.model(model_id)
     for row in mine:
         status = row.get("status")
@@ -2795,21 +2838,109 @@ def reassemble_rows(
 
     # Versions still alike: the user's own names, as on the dry run.
     _names_from_files(mine, decided)
-    # A base that changed (the version's own name, a new code) moves the file as on the dry run.
-    plan_moves(rows)
+    keep_own_names(mine, lambda row: decisions.file(row.get("fileKey") or "").get("ownName") is True)
+    # Before the moves: a file that only goes along with its folder keeps its name, so no title clash.
+    _recheck_title_clashes(rows, decisions)
+    mark_tag_choices(mine, decisions)
+    return _replan(rows, mine, folders, folder_listing, base_codes, roots, moved_before, before)
+
+
+def retag_rows(
+    rows: list[dict], decisions, base_codes, folder_listing: dict, *, file_key: str, roots: Iterable = ()
+) -> list[dict]:
+    """Plan the dry run again after your choice for one file whose name ends in an old code two types
+    shared (``save_tag_decision``): the tag you picked, kept as it is, or asked again. Like
+    ``reassemble_rows``, for that file's rows; returns them plus every other row that changed."""
+    mine = [row for row in rows if str(row.get("fileKey") or "") == file_key]
+    folders = {path_key(str(row.get("folder") or "")) for row in mine}
+    folders |= {path_key(str(row["newFolder"])) for row in mine if row.get("newFolder")}
+    before = {id(row): _row_state(row) for row in rows}
+    moved_before = restore_moved_rows(rows)
+    mark_tag_choices(mine, decisions)
+    return _replan(rows, mine, folders, folder_listing, base_codes, roots, moved_before, before)
+
+
+def _replan(rows, mine, folders, folder_listing, base_codes, roots, earlier, before) -> list[dict]:
+    """Plan the moves again (a base that changed moves the file as on the dry run), recheck the names in
+    the folders of ``mine`` and where they go; return ``mine`` and every other row that changed."""
+    plan_moves(
+        rows, roots=[str(root) for root in roots], learned=base_codes.raw_codes(), earlier=earlier,
+        old_codes=base_codes.old_codes(),
+    )
     for row in mine:
         target = str(row.get("newFolder") or "")
         if target:
             folders.add(path_key(target))
             if path_key(target) not in folder_listing:
                 folder_listing[path_key(target)] = _disk_stems(Path(target))
-    _recheck_title_clashes(rows, decisions)
     _recheck_folders(rows, folders, folder_listing)
     mine_ids = {id(row) for row in mine}
     return [
         row for row in rows
         if id(row) in mine_ids or (id(row) in before and before[id(row)] != _row_state(row))
     ]
+
+
+def save_tag_decision(decisions, payload: dict) -> None:
+    """Remember your choice for a file whose name ends in an old code two types shared (a payload
+    ``_tag_problem`` passed): the tag you picked, "" to keep it as it is, or Ask again to forget it."""
+    if payload.get("askAgain") is True:
+        decisions.forget_tag(payload["fileKey"])
+    else:
+        decisions.set_file(payload["fileKey"], tag=format_part(payload["tag"]))
+
+
+def _tag_problem(payload: dict, file_rows: list, old_codes: dict) -> str:
+    """A choice for a file must name a file of the dry run that keeps its own name and ends in an old code
+    two types shared, and one of the tags that code became ("" keeps it as it is)."""
+    if not file_rows:
+        return "That fileKey is not one of this dry run's rows."
+    if payload.get("askAgain") is True:
+        return ""
+    if "tag" not in payload:
+        return "A tag (or \"\" to keep the file as it is) is required."
+    for row in file_rows:
+        if row.get("reason") not in OWN_NAME_REASONS:
+            return "Only a file that keeps its own name takes a tag you pick."
+        code = parse_stem(str(row.get("oldStem") or "")).base.lower()
+        tags = {format_part(str(tag)) for tag in old_codes.get(code) or ()}
+        if len(tags) < 2:
+            return "Its name ends in no old code of more than one base type."
+        if payload["tag"] and format_part(payload["tag"]) not in tags:
+            return f'"{payload["tag"]}" is not one of the tags "{code}" became: {", ".join(sorted(tags))}.'
+    return ""
+
+
+def save_decision(decisions, payload: dict, model_rows: list[dict]) -> None:
+    """Remember one edit of the Rename panel (a normalised decision payload) for the model of ``model_rows``.
+
+    A file whose own name an Apply kept (``DecisionStore.lock_own_names``) takes the name
+    you type for its model, its version or itself from then on.
+    """
+    model_id = str(payload.get("modelId") or "")
+    if payload.get("askAgain") is True:
+        decisions.ask_again(
+            model_id,
+            sorted({str(row.get("versionId")) for row in model_rows}),
+            sorted({str(row.get("fileKey")) for row in model_rows}),
+        )
+        return
+    yours: set = set()
+    if "title" in payload or "creator" in payload:
+        decisions.set_model(model_id, title=payload.get("title"), creator=payload.get("creator"))
+        yours.update(str(row.get("fileKey")) for row in model_rows)
+    if "version" in payload:
+        if payload.get("fileKey"):
+            decisions.set_file(payload["fileKey"], version=payload["version"])
+            yours.add(str(payload["fileKey"]))
+        else:
+            decisions.set_version(payload["versionId"], payload["version"])
+            yours.update(
+                str(row.get("fileKey")) for row in model_rows if str(row.get("versionId")) == str(payload["versionId"])
+            )
+    if "keep" in payload:
+        decisions.set_file(payload["fileKey"], keep=payload["keep"])
+    decisions.forget_own_names(sorted(yours))
 
 
 def _row_state(row: dict) -> tuple:
@@ -2842,14 +2973,19 @@ def _reassemble_row(row: dict, model_decision: dict, decisions, base_codes) -> N
 
     parts = dict(row.get("parts") or {})
     decided = set()
+    # An own name an Apply kept stays (``keep_own_names``): the model's name is not this file's.
+    own_name = file_decision.get("ownName") is True
     for name in ("creator", "title"):
-        if name in model_decision:
+        if name in model_decision and not own_name:
             parts[name] = format_part(model_decision[name])
             decided.add(name)
+    if decided:
+        # The model's name is yours now, no longer the file's: Apply locks it as for any name you typed.
+        row.pop("nameSource", None)
     version = file_decision.get("version")
     if version is None:
         version = decisions.version(row.get("versionId") or "")
-    if version is not None:
+    if version is not None and not own_name:
         parts["version"] = format_part(version)
         decided.add("version")
     flags = list(row.get("flags") or [])
@@ -2858,7 +2994,9 @@ def _reassemble_row(row: dict, model_decision: dict, decisions, base_codes) -> N
         kind, _, word = flag.partition(":")
         if kind != "base-conflict":
             continue
-        named = base_named_by(word, base_codes.all(), exclude=str(row.get("baseModel") or ""))
+        named = base_named_by(
+            word, base_codes.met(), exclude=str(row.get("baseModel") or ""), aliases=base_codes.raw_codes()
+        )
         if named:
             row["civitaiBaseModel"] = row.get("baseModel")
             row["baseModel"] = named
@@ -2917,8 +3055,9 @@ def _name_check_flags(row: dict, parts: NameParts, base_codes) -> list:
     base_model = str(row.get("baseModel") or "")
     names = [base_model, parts.base]
     names.extend(name for name in row.get("modelBaseModels") or [] if isinstance(name, str))
-    for known, code in base_codes.all().items():
+    for known, code in base_codes.met().items():
         names.extend((known, code))
+    names.extend(base_codes.raw_codes().values())
     return name_check_flags(
         parts.title, parts.version, base_vocabulary(names), xl_base=xl_is_base(base_model), base_model=base_model,
         creator=parts.creator,
@@ -2943,6 +3082,26 @@ def _recheck_title_clashes(rows: list[dict], decisions) -> None:
 def _recheck_folders(rows: list[dict], folders: set, folder_listing: dict) -> None:
     """Recompute "exists" and "collision" for the named rows from or into these folders, and their selection."""
     recheck_folder_flags(rows, folders, folder_listing)
+
+
+def _named_by_civitai_or_you(row: dict) -> bool:
+    """Whether a row's name came from Civitai's data (or the info found elsewhere) or from the user's
+    decisions: not a file that keeps its own name and only goes along with its folder, nor versions
+    the naming model could not tell apart, which keep the user's own names (``nameSource`` "file")."""
+    return (
+        row.get("status") in _NAMED_STATUSES
+        and not isinstance(row.get(BEFORE_MOVE), dict)
+        and row.get("nameSource") != "file"
+    )
+
+
+def _keeps_own_name(row: dict) -> bool:
+    """Whether a named row is one of the versions named after their own files (``nameSource`` "file")."""
+    return (
+        row.get("status") in _NAMED_STATUSES
+        and not isinstance(row.get(BEFORE_MOVE), dict)
+        and row.get("nameSource") == "file"
+    )
 
 
 def apply_followups(
@@ -2989,7 +3148,7 @@ def apply_followups(
     # A version whose files carry different version parts is remembered per file.
     versions_seen: dict = {}
     for row in rows:
-        if row.get("status") in _NAMED_STATUSES:
+        if _named_by_civitai_or_you(row):
             versions_seen.setdefault(str(row.get("versionId")), set()).add((row.get("parts") or {}).get("version", ""))
     by_model: dict = {}
     for entry in renamed:
@@ -2997,29 +3156,44 @@ def apply_followups(
         if row and row.get("modelId"):
             by_model.setdefault(str(row["modelId"]), []).append(row)
     for model_id, model_rows in by_model.items():
-        parts = model_rows[0].get("parts") or {}
-        versions: dict = {}
-        files: dict = {}
-        for row in model_rows:
-            version = (row.get("parts") or {}).get("version", "")
-            version_id = str(row.get("versionId"))
-            if len(versions_seen.get(version_id, ())) > 1:
-                files[str(row.get("fileKey"))] = version
-            else:
-                versions[version_id] = version
-        attempt(
-            f"The names of model {model_id} were not remembered",
-            lambda m=model_id, p=parts, v=versions, f=files: decisions.lock_applied(
-                m, p.get("title", ""), p.get("creator", ""), versions=v, files=f
-            ),
-        )
+        # Only names that came from Civitai (or the info found elsewhere) or from the user are
+        # remembered: a file that keeps its own name says nothing about the model's.
+        named = [row for row in model_rows if _named_by_civitai_or_you(row)]
+        if named:
+            parts = named[0].get("parts") or {}
+            versions: dict = {}
+            files: dict = {}
+            for row in named:
+                version = (row.get("parts") or {}).get("version", "")
+                version_id = str(row.get("versionId"))
+                if len(versions_seen.get(version_id, ())) > 1:
+                    files[str(row.get("fileKey"))] = version
+                else:
+                    versions[version_id] = version
+            attempt(
+                f"The names of model {model_id} were not remembered",
+                lambda m=model_id, p=parts, v=versions, f=files: decisions.lock_applied(
+                    m, p.get("title", ""), p.get("creator", ""), versions=v, files=f
+                ),
+            )
+        # A file that keeps its own name keeps it per file, never as the model's: the ones renamed, and,
+        # once the model's name is locked (which would end them), all the model's others, applied or not:
+        # the lock only keeps the name you were shown.
+        own = [row for row in model_rows if _keeps_own_name(row)]
+        if named:
+            own += [row for row in rows if str(row.get("modelId")) == model_id and _keeps_own_name(row)]
+        if own:
+            attempt(
+                f"The own names of model {model_id}'s files were not remembered",
+                lambda keys=sorted({str(row.get("fileKey")) for row in own}): decisions.lock_own_names(keys),
+            )
         for row in model_rows:
             base_model = row.get("baseModel") or ""
             code = (row.get("parts") or {}).get("base", "")
             if "new-base-code" in (row.get("flags") or []) and base_model and code and base_codes.code(base_model) is None:
                 attempt(
                     f"The base code for {base_model} was not saved",
-                    lambda b=base_model, c=code: base_codes.set(b, c),
+                    lambda b=base_model, c=code: base_codes.learn(b, c),
                 )
 
     return {

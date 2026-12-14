@@ -582,7 +582,7 @@ class CheckNamingPhaseTests(_ArchiveRoutesCase):
         super().setUp()
         self.routes = _Routes()
         self.base_codes = BaseCodeStore(self.data_dir)
-        self.base_codes.set("Illustrious", "ill")
+        self.base_codes.override("Illustrious", "ill")
         self.release_names = ReleaseNameStore(self.data_dir, self.base_codes)
         self.jobs = JobManager(release_names=self.release_names)
         self.service = _FakeService(self.jobs)

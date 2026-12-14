@@ -6,7 +6,7 @@ from pathlib import Path
 
 from comfy_updater.path_identity import path_key
 from comfy_updater.archived_updates import ArchivedUpdateStore
-from comfy_updater.base_models import UNKNOWN_FAMILY, base_family
+from comfy_updater.base_types import UNKNOWN_FAMILY
 from comfy_updater.jobs import JobManager, JobRecord
 
 
@@ -44,34 +44,40 @@ def item(model_id, name, model_type, base, nsfw=False, new_bases=None, local_dat
     }
 
 
-class BaseFamilyTests(unittest.TestCase):
-    def test_real_library_values_roll_up(self) -> None:
-        cases = {
-            "Flux.1 D": "Flux",
-            "Flux.2 Klein 9B": "Flux",
-            "Flux.2 Klein 9B-base": "Flux",
-            "Wan Video": "Wan",
-            "Wan Video 2.2 I2V-A14B": "Wan",
-            "SDXL 1.0": "SDXL",
-            "SDXL Lightning": "SDXL",
-            "ZImageTurbo": "Z-Image",
-            "ZImageBase": "Z-Image",
-            "LTXV2": "LTXV",
-            "LTXV 2.3": "LTXV",
-            "SD 1.5": "SD 1.5",
-            "Pony": "Pony",
-            "Illustrious": "Illustrious",
-            "NoobAI": "NoobAI",
-        }
-        for value, family in cases.items():
-            self.assertEqual(family, base_family(value), value)
+class BaseTypeGroupTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.manager = JobManager(ArchivedUpdateStore(Path(self.tmpdir.name)))
+        self.job = JobRecord(id="job-1", type="check-updates", status="completed")
+        self.manager._jobs["job-1"] = self.job
 
-    def test_unknown_values_are_kept_verbatim(self) -> None:
-        # A base model invented next month must get its own group rather than
-        # disappearing into a catch-all.
-        self.assertEqual("Brand New Model 9", base_family("Brand New Model 9"))
-        self.assertEqual(UNKNOWN_FAMILY, base_family(""))
-        self.assertEqual(UNKNOWN_FAMILY, base_family(None))
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def groups_for(self, bases):
+        self.job.items = [
+            item(f"m{i}", f"Model {i}", "checkpoint", base, new_bases=[base])
+            for i, base in enumerate(bases)
+        ]
+        result = self.manager.get_items("job-1", mode="updates", group_by="baseFamily", limit=50)
+        return [g["label"] for g in result["groups"]]
+
+    def test_turbo_and_base_are_two_groups(self) -> None:
+        self.assertEqual(
+            ["Z-Image Base", "Z-Image Turbo"], self.groups_for(["ZImageTurbo", "ZImageBase"])
+        )
+
+    def test_each_ideogram_version_is_its_own_group(self) -> None:
+        self.assertEqual(
+            ["Ideogram 4.0", "Ideogram 4.5", "Ideogram 4.6"],
+            self.groups_for(["Ideogram 4.6", "Ideogram 4.0", "Ideogram 4.5"]),
+        )
+
+    def test_unknown_values_keep_their_own_group_and_empty_sorts_last(self) -> None:
+        self.assertEqual(
+            ["Brand New Model 9", "SDXL", UNKNOWN_FAMILY],
+            self.groups_for(["", "SDXL 1.0", "Brand New Model 9"]),
+        )
 
 
 class GroupingTests(unittest.TestCase):
@@ -100,10 +106,10 @@ class GroupingTests(unittest.TestCase):
         checkpoint = result["groups"][0]
         self.assertEqual(2, checkpoint["models"])
         self.assertEqual(2, checkpoint["releases"])
-        self.assertEqual(["Flux", "SDXL"], [s["label"] for s in checkpoint["subgroups"]])
+        self.assertEqual(["Flux.2 Klein 9B", "SDXL"], [s["label"] for s in checkpoint["subgroups"]])
         # Every card carries the group it belongs to.
         self.assertEqual(
-            [("Checkpoint", "Flux"), ("Checkpoint", "SDXL"), ("Lora", "Flux")],
+            [("Checkpoint", "Flux.2 Klein 9B"), ("Checkpoint", "SDXL"), ("Lora", "Flux.1")],
             [(c["groupPrimary"], c["groupSecondary"]) for c in result["items"]],
         )
 
@@ -114,8 +120,8 @@ class GroupingTests(unittest.TestCase):
 
         result = self.manager.get_items("job-1", mode="updates", group_by="baseFamily", limit=50)
 
-        self.assertEqual("Flux", result["items"][0]["groupPrimary"])
-        self.assertEqual("Flux", result["items"][0]["baseFamily"])
+        self.assertEqual("Flux.1", result["items"][0]["groupPrimary"])
+        self.assertEqual("Flux.1", result["items"][0]["baseFamily"])
 
     def test_group_counts_cover_every_page_not_just_this_one(self) -> None:
         self.job.items = [

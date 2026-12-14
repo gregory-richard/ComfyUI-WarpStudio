@@ -14,7 +14,8 @@ from comfy_updater.path_identity import path_key
 from comfy_updater.civitai_client import CivitaiRequestError
 from comfy_updater.comfy_queue import NamingModelError
 from comfy_updater.naming_ai import GROUP_INTRO
-from comfy_updater.rename_store import AnswerCache, BaseCodeStore, DecisionStore
+from comfy_updater.rename_store import AnswerCache, BaseCodeStore, DecisionStore, RenameJournal
+from comfy_updater.routes import rename_status
 from comfy_updater import renamer
 from comfy_updater.renamer import classify, collect_entries, name_groups, run_dry_run
 
@@ -137,8 +138,8 @@ class NamingTests(unittest.TestCase):
         self.roots = {"lora": [self.lora], "unet": [self.unet]}
         self.decisions = DecisionStore(self.data)
         self.base_codes = BaseCodeStore(self.data)
-        self.base_codes.set("Krea 2", "krea2")
-        self.base_codes.set("SDXL 1.0", "sdxl")
+        self.base_codes.override("Krea 2", "krea2")
+        self.base_codes.override("SDXL 1.0", "sdxl")
         self.cache = AnswerCache(self.data)
         self.emitted: list = []
 
@@ -169,6 +170,14 @@ class NamingTests(unittest.TestCase):
         matches = [r for r in rows if r["oldStem"].startswith(stem_start)]
         self.assertEqual(len(matches), 1, rows)
         return matches[0]
+
+    def test_the_folder_moves_know_the_model_roots(self) -> None:
+        # A tag folder never moves a model root, nor goes outside them all (rename_folders.plan_moves).
+        models = self.lumegrid()
+        generator = FakeGenerator({LUMEGRID: "title: lumegrid realism\noriginal:\nversion 1: zest preview fix"})
+        with mock.patch.object(renamer, "plan_moves") as plan_moves:
+            self.dry_run(models, generator)
+        self.assertEqual([str(self.lora), str(self.unet)], plan_moves.call_args.kwargs["roots"])
 
     def test_lumegrid_row(self) -> None:
         models = self.lumegrid()
@@ -431,7 +440,8 @@ class NamingTests(unittest.TestCase):
         _summary, rows = self.dry_run(models, FakeGenerator({AURA: answer}))
         self.assertEqual(self.row(rows, "aura v4")["newStem"], "calm_ridge - aura - v4 expanded (krea2)")
 
-    def test_new_base_code_from_the_answer(self) -> None:
+    @mock.patch("comfy_updater.rename_store.type_of", return_value=None)
+    def test_new_base_code_from_the_answer(self, _type_of) -> None:
         write_entry(self.lora, "x", 600, 6001, "gg")
         models = {600: live_model(600, "Glow", "maker", "LORA", [live_version(6001, "v1", "Flux.2 Klein 9B", [live_file(1, "gg")])])}
         generator = FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1: v1\nbase Flux.2 Klein 9B: flux2k9b"})
@@ -441,6 +451,165 @@ class NamingTests(unittest.TestCase):
         self.assertEqual(row["newStem"], "maker - glow - v1 (flux2k9b)")
         self.assertIn("new-base-code", row["flags"])
         self.assertIsNone(self.base_codes.code("Flux.2 Klein 9B"))
+
+    def test_an_ordinary_word_in_a_version_does_not_move_a_file_to_another_base(self) -> None:
+        # "alpha" is a table base word (PixArt a), but this library has only met SDXL.
+        self.base_codes.learn("SDXL 1.0", "sdxl")
+        write_entry(self.lora, "maker - glow - v1 alpha (sdxl)", 600, 6001, "gg")
+        models = {600: live_model(600, "Glow", "maker", "LORA", [live_version(6001, "v1 alpha", "SDXL 1.0", [live_file(1, "gg")])])}
+        generator = FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1: v1 alpha"})
+        _summary, rows = self.dry_run(models, generator)
+        row = self.row(rows, "maker - glow - v1 alpha (sdxl)")
+        self.assertEqual("maker - glow - v1 alpha (sdxl)", row["newStem"])
+        self.assertEqual("SDXL 1.0", row["baseModel"])
+        self.assertNotIn("base-conflict", row["flags"])
+
+    def test_a_learned_short_code_in_a_version_name_names_its_base(self) -> None:
+        # Civitai lists a Turbo LoRA as Base; its own name says "ZIT", this library's old code for Turbo.
+        self.base_codes.learn("ZImageTurbo", "zit")
+        self.base_codes.learn("ZImageBase", "zib")
+        write_entry(self.lora, "maker - swim - v1.0 (zib)", 600, 6001, "gg", base="ZImageBase")
+        models = {600: live_model(600, "Swim", "maker", "LORA", [
+            live_version(6001, "ZIT v1.0", "ZImageBase", [live_file(1, "gg")]),
+        ])}
+        _summary, rows = self.dry_run(models, FakeGenerator({"Swim": "title: swim\noriginal:\nversion 1: v1.0"}))
+        row = self.row(rows, "maker - swim")
+        self.assertEqual("ZImageTurbo", row["baseModel"])
+        self.assertEqual("z-image-turbo", row["parts"]["base"])
+        self.assertEqual(("ZImageBase", "version-name"), (row["civitaiBaseModel"], row["baseFrom"]))
+        self.assertNotIn("base-conflict:zit", row["flags"])
+
+    def test_a_short_code_two_types_shared_is_flagged_and_stays(self) -> None:
+        # Pony and NoobAI were both "pny" in this library: "pny" names neither on its own.
+        self.base_codes.learn("Pony", "pny")
+        self.base_codes.learn("NoobAI", "pny")
+        self.base_codes.learn("Illustrious", "ill")
+        write_entry(self.lora, "maker - swim - v2 (ill)", 600, 6001, "gg", base="Illustrious")
+        models = {600: live_model(600, "Swim", "maker", "LORA", [
+            live_version(6001, "pny v2", "Illustrious", [live_file(1, "gg")]),
+        ])}
+        _summary, rows = self.dry_run(models, FakeGenerator({"Swim": "title: swim\noriginal:\nversion 1: v2"}))
+        row = self.row(rows, "maker - swim")
+        self.assertIn("base-conflict:pny", row["flags"])
+        self.assertEqual("Illustrious", row["baseModel"])
+        self.assertFalse(row["selected"])
+        self.assertNotIn("newFolder", row)
+
+    def test_a_dry_run_meets_the_bases_of_the_library(self) -> None:
+        base_codes = BaseCodeStore(self.root / "fresh-met")
+        self.base_codes = base_codes
+        write_entry(self.lora, "maker - glow - v1", 600, 6001, "gg", base="Anima")
+        models = {600: live_model(600, "Glow", "maker", "LORA", [live_version(6001, "v1", "Anima", [live_file(1, "gg")])])}
+        self.dry_run(models, FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1: v1"}))
+        self.assertEqual({"Anima": "anima"}, base_codes.met())
+        status = rename_status({}, True, [], RenameJournal(self.root / "fresh-met"), base_codes=base_codes)
+        self.assertEqual({"Anima": "anima"}, status["baseCodes"])
+
+    def test_a_file_without_civitai_info_moves_with_its_folder(self) -> None:
+        zit, anima = self.lora / "zit", self.lora / "anima"
+        versions = []
+        for n in range(1, 4):
+            write_entry(zit, f"maker - glow - v{n} (zit)", 600, 6000 + n, f"g{n}", base="ZImageTurbo")
+            versions.append(live_version(6000 + n, f"v{n}", "ZImageTurbo", [live_file(n, f"g{n}")]))
+            write_entry(anima, f"maker - dawn - v{n} (anima)", 601, 6010 + n, f"h{n}", base="Anima")
+        models = {
+            600: live_model(600, "Glow", "maker", "LORA", versions),
+            601: live_model(601, "Dawn", "maker", "LORA", [
+                live_version(6010 + n, f"v{n}", "Anima", [live_file(10 + n, f"h{n}")]) for n in range(1, 4)
+            ]),
+        }
+        (zit / "my training.safetensors").write_bytes(b"mine")
+        generator = FakeGenerator({
+            "Glow": "title: glow\noriginal:\nversion 1: v1\nversion 2: v2\nversion 3: v3",
+            "Dawn": "title: dawn\noriginal:\nversion 1: v1\nversion 2: v2\nversion 3: v3",
+        })
+        summary, rows = self.dry_run(models, generator)
+        own = self.row(rows, "my training")
+        self.assertEqual(("change", "no-civitai-info"), (own["status"], own["reason"]))
+        self.assertEqual(str(self.lora / "z-image-turbo"), own["newFolder"])
+        self.assertEqual("lora", own["modelType"])
+        self.assertTrue(own["selected"])
+        self.assertEqual(str(self.lora / "z-image-turbo"), self.row(rows, "maker - glow - v1")["newFolder"])
+        self.assertEqual(rows, self.emitted)
+        self.assertEqual(6, summary["entries"])
+
+    def test_a_file_that_keeps_its_own_name_takes_the_new_tag_as_it_moves(self) -> None:
+        zit, anima = self.lora / "zit", self.lora / "anima"
+        versions = []
+        for n in range(1, 4):
+            write_entry(zit, f"maker - glow - v{n} (zit)", 600, 6000 + n, f"g{n}", base="ZImageTurbo")
+            versions.append(live_version(6000 + n, f"v{n}", "ZImageTurbo", [live_file(n, f"g{n}")]))
+            write_entry(anima, f"maker - dawn - v{n} (anima)", 601, 6010 + n, f"h{n}", base="Anima")
+        write_entry(zit, "other - gone - v1 (zit)", 602, 6021, "gz", base="ZImageTurbo")
+        models = {
+            600: live_model(600, "Glow", "maker", "LORA", versions),
+            601: live_model(601, "Dawn", "maker", "LORA", [
+                live_version(6010 + n, f"v{n}", "Anima", [live_file(10 + n, f"h{n}")]) for n in range(1, 4)
+            ]),
+            602: CivitaiRequestError("404 Not Found.", status=404),
+        }
+        generator = FakeGenerator({
+            "Glow": "title: glow\noriginal:\nversion 1: v1\nversion 2: v2\nversion 3: v3",
+            "Dawn": "title: dawn\noriginal:\nversion 1: v1\nversion 2: v2\nversion 3: v3",
+        })
+        _summary, rows = self.dry_run(models, generator)
+        gone = self.row(rows, "other - gone")
+        self.assertEqual(("change", "not-on-civitai"), (gone["status"], gone["reason"]))
+        self.assertEqual("other - gone - v1 (z-image-turbo)", gone["newStem"])
+        self.assertEqual(str(self.lora / "z-image-turbo"), gone["newFolder"])
+        self.assertTrue(gone["selected"])
+
+    def klein_library(self) -> dict:
+        """Lora\\flux2, the Klein 9B home (it moves to flux.2-klein-9b), beside Lora\\anima; "flux2k9b" was the
+        code of Klein 9B and Klein 9B-base before the table."""
+        self.base_codes.learn("Flux.2 Klein 9B", "flux2k9b")
+        self.base_codes.learn("Flux.2 Klein 9B-base", "flux2k9b")
+        flux2, anima = self.lora / "flux2", self.lora / "anima"
+        versions = []
+        for n in range(1, 4):
+            write_entry(flux2, f"maker - glow - v{n} (flux2k9b)", 600, 6000 + n, f"g{n}", base="Flux.2 Klein 9B")
+            versions.append(live_version(6000 + n, f"v{n}", "Flux.2 Klein 9B", [live_file(n, f"g{n}")]))
+            write_entry(anima, f"maker - dawn - v{n} (anima)", 601, 6010 + n, f"h{n}", base="Anima")
+        return {
+            600: live_model(600, "Glow", "maker", "LORA", versions),
+            601: live_model(601, "Dawn", "maker", "LORA", [
+                live_version(6010 + n, f"v{n}", "Anima", [live_file(10 + n, f"h{n}")]) for n in range(1, 4)
+            ]),
+            602: CivitaiRequestError("404 Not Found.", status=404),
+            603: CivitaiRequestError("404 Not Found.", status=404),
+        }
+
+    KLEIN_ANSWERS = {
+        "Glow": "title: glow\noriginal:\nversion 1: v1\nversion 2: v2\nversion 3: v3",
+        "Dawn": "title: dawn\noriginal:\nversion 1: v1\nversion 2: v2\nversion 3: v3",
+    }
+
+    def test_a_file_in_an_old_code_of_two_types_takes_the_tag_its_own_info_names(self) -> None:
+        models = self.klein_library()
+        write_entry(self.lora / "flux2", "other - gone - v1 (flux2k9b)", 602, 6021, "gz", base="Flux.2 Klein 9B-base")
+        write_entry(self.lora / "flux2", "other - lost - v1 (flux2k9b)", 603, 6031, "gy")  # its info names no base
+        _summary, rows = self.dry_run(models, FakeGenerator(self.KLEIN_ANSWERS))
+        gone, lost = self.row(rows, "other - gone"), self.row(rows, "other - lost")
+        self.assertEqual(("change", "other - gone - v1 (flux.2-klein-9b-base)", str(self.lora / "flux.2-klein-9b-base")),
+                         (gone["status"], gone["newStem"], gone["newFolder"]))
+        self.assertTrue(gone["selected"])
+        self.assertEqual(("kept", ["base-unsure:flux2k9b"], False), (lost["status"], lost["flags"], lost["selected"]))
+        self.assertNotIn("newFolder", lost)
+
+    def test_a_file_without_civitai_info_in_an_old_code_of_two_types_is_listed_wherever_it_is(self) -> None:
+        models = self.klein_library()
+        mine = self.lora / "Mine"
+        mine.mkdir()
+        (mine / "my klein (flux2k9b).safetensors").write_bytes(b"mine")
+        (mine / "my anima (anima).safetensors").write_bytes(b"mine")  # nothing to say about it: not listed
+        (self.lora / "flux2" / "raw klein (flux2k9b).safetensors").write_bytes(b"mine")
+        summary, rows = self.dry_run(models, FakeGenerator(self.KLEIN_ANSWERS))
+        for stem in ("my klein", "raw klein"):
+            own = self.row(rows, stem)
+            self.assertEqual(("kept", "no-civitai-info", ["base-unsure:flux2k9b"]), (own["status"], own["reason"], own["flags"]))
+            self.assertNotIn("newFolder", own)
+        self.assertEqual([], [row for row in rows if row["oldStem"].startswith("my anima")])
+        self.assertEqual(rows, self.emitted)
 
     def test_seed_runs_before_naming(self) -> None:
         base_codes = BaseCodeStore(self.root / "fresh")
@@ -458,11 +627,11 @@ class NamingTests(unittest.TestCase):
         }
         generator = FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1: v1\nversion 2: v2"})
         _summary, rows = self.dry_run(models, generator)
-        self.assertEqual(base_codes.code("Illustrious"), "ill")
-        self.assertEqual(base_codes.code("Pony"), "pny")
+        # Seeded from the sidecars' tags, but the table's tag wins for a base it knows.
+        self.assertEqual(base_codes.met(), {"Illustrious": "illustrious", "Pony": "pony"})
         self.assertNotIn("New base models", generator.messages[0])
-        self.assertEqual(self.row(rows, "maker - glow - v1")["status"], "unchanged")
-        self.assertEqual(self.row(rows, "maker - glow - v2")["newStem"], "maker - glow - v2 (pny)")
+        self.assertEqual(self.row(rows, "maker - glow - v1")["newStem"], "maker - glow - v1 (illustrious)")
+        self.assertEqual(self.row(rows, "maker - glow - v2")["newStem"], "maker - glow - v2 (pony)")
 
     def test_unsafe_parts_are_flagged(self) -> None:
         write_entry(self.lora, "x", 700, 7001, "hh")
@@ -622,7 +791,7 @@ class NamingTests(unittest.TestCase):
     # --- base words and version format ------------------------------------
 
     def glide(self, creator="brightfern", stem="brightfern - deep glide - v1 (anima)", description="") -> dict:
-        self.base_codes.set("Anima", "anima")
+        self.base_codes.override("Anima", "anima")
         write_entry(self.lora, stem, 900, 9001, "g9")
         return {900: live_model(900, "Deep Glide", creator, "LORA", [
             live_version(9001, "v1.0 Anima", "Anima", [live_file(1, "g9")]),
@@ -656,7 +825,7 @@ class NamingTests(unittest.TestCase):
 
     def test_xl_is_a_base_word_on_an_sdxl_family_base(self) -> None:
         write_entry(self.lora, "maker - glow xl - v2 (pony)", 910, 9101, "x9")
-        self.base_codes.set("Pony", "pony")
+        self.base_codes.override("Pony", "pony")
         models = {910: live_model(910, "Glow XL", "maker", "LORA", [live_version(9101, "v2", "Pony", [live_file(1, "x9")])])}
         answer = "title: glow xl\noriginal:\nversion 1: v2"
         _summary, rows = self.dry_run(models, FakeGenerator({"Glow XL": [answer, answer]}))
@@ -972,7 +1141,7 @@ class PipelineTests(unittest.TestCase):
         self.roots = {"lora": [self.lora]}
         self.decisions = DecisionStore(self.data)
         self.base_codes = BaseCodeStore(self.data)
-        self.base_codes.set("Krea 2", "krea2")
+        self.base_codes.override("Krea 2", "krea2")
         self.cache = AnswerCache(self.data)
         self.emitted: list = []
         self.progress: list = []
@@ -1177,7 +1346,7 @@ class PipelineTests(unittest.TestCase):
         client = GatedClient(models)
         self.run_bounded(client, FakeGenerator({}), control=control)
         self.assertEqual(client.fetched, [])
-        self.assertEqual(base_codes.all(), {})
+        self.assertEqual(base_codes.met(), {})
 
     def test_fetch_thread_error_fails_the_run(self) -> None:
         models = self.models(3)

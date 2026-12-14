@@ -57,7 +57,14 @@ from .naming_scheme import (
 from .path_identity import path_key
 from .path_resolver import list_model_files
 from .rename_apply import assign_siblings, file_identity, removable_copy_files
-from .rename_folders import plan_moves, recheck_folder_flags
+from .rename_folders import (
+    BEFORE_MOVE,
+    OWN_NAME_REASONS,
+    UNTRACKED,
+    folder_moves,
+    plan_moves,
+    recheck_folder_flags,
+)
 from .updater_service import _first_preview
 from .rename_store import AnswerCache, BaseCodeStore, DecisionStore
 from .sidecar import read_json
@@ -115,6 +122,7 @@ def _identifier(value) -> str:
 
 
 FOUND_ID_PREFIX = "found:"
+FOUND_FLAG = "found:"  # "found:<source>": a row named from info found outside Civitai
 
 
 def _found_record(info: dict) -> dict:
@@ -144,6 +152,11 @@ def _found_identity(info: dict, found: dict, sha256: str, path: Path) -> Optiona
     model_id = f"{FOUND_ID_PREFIX}{source}/{_id_word(creator)}/{_id_word(title)}"
     version_id = f"sha256:{sha256.lower()}" if sha256 else path_file_key(path)
     return model_id, version_id
+
+
+def renamed_roots(roots: Dict[str, List[Path]]) -> List[Path]:
+    """The model roots of the renamed types, in one list."""
+    return [root for model_type, paths in roots.items() if model_type in RENAME_TYPES for root in paths]
 
 
 def collect_entries(roots: Dict[str, List[Path]]) -> List[Entry]:
@@ -708,8 +721,9 @@ def _prepare(
 
 def _base_names(base_codes: BaseCodeStore, slots: List[Slot]) -> List[str]:
     names: List[str] = []
-    for base_model, code in base_codes.all().items():
+    for base_model, code in base_codes.met().items():
         names.extend((base_model, code))
+    names.extend(base_codes.raw_codes().values())
     names.extend(slot.base_model for slot in slots if slot.base_model)
     return names
 
@@ -1042,7 +1056,12 @@ def _group_rows(
     decided_keys: Set[str] = set()  # rows whose version the user decided
     model_bases = list(dict.fromkeys(slot.base_model for slot, _members in pending.slot_members if slot.base_model))
     vocabulary = base_vocabulary(pending.base_names + list(answer.bases.values()))
-    known_bases = base_codes.all()
+    # The bases this library has met, never the whole table; with the codes they had before it
+    # ("zit"), which version names still use.
+    known_bases = base_codes.met()
+    old_codes = base_codes.raw_codes()
+    # For a file whose info names no base: the tags it may be filed under.
+    current_tags, old_tags = base_codes.current_tags(), base_codes.old_codes()
     rows: List[dict] = []
     for slot, members in pending.slot_members:
         version_live = _find_version(group.model, slot.version_id) or {}
@@ -1074,11 +1093,17 @@ def _group_rows(
             flags.extend(f"glued-name:{word}" for word in title_glued)
             # Civitai's base field is set by hand: a version whose own name names another base
             # ("krea2 v1.0" listed as Flux.1 D) takes the base its name gives.
-            conflict = base_conflict(_text(version_live.get("name")), slot.base_model, known_bases)
-            named_base = base_named_by(conflict, known_bases, exclude=slot.base_model) if conflict else ""
+            conflict = base_conflict(_text(version_live.get("name")), slot.base_model, known_bases, aliases=old_codes)
+            named_base = (
+                base_named_by(conflict, known_bases, exclude=slot.base_model, aliases=old_codes) if conflict else ""
+            )
             row_base = named_base or slot.base_model
             code = base_codes.code(row_base) if row_base else None
-            if code is None:
+            if not row_base:
+                # No base in its info (found elsewhere, say): the tag it is filed under, when that is certain.
+                code, hint = _tag_of_file(entry.folder.name, entry.stem, current_tags, old_tags)
+                flags.extend([hint] if hint else [])
+            elif code is None:
                 code = answer.bases.get(row_base, "")
                 flags.append("new-base-code")
             parts = NameParts(
@@ -1105,7 +1130,7 @@ def _group_rows(
                 flags.append("maker-unknown")
             if group.found:
                 # Not Civitai's data: the user judges it, so the file starts unticked.
-                flags.append(f"found:{entry.found.get('source') or 'elsewhere'}")
+                flags.append(f"{FOUND_FLAG}{entry.found.get('source') or 'elsewhere'}")
             elif placed.file is None and entry.sha256:
                 flags.append("file-not-in-release")
             new_stem = assemble(parts)
@@ -1143,9 +1168,40 @@ def _group_rows(
             )
     _mark_version_clashes(rows)
     _names_from_files(rows, lambda row: bool(set(model_decision) & {"title", "creator"}) or row["key"] in decided_keys)
+    keep_own_names(rows, lambda row: decisions.file(str(row.get("fileKey") or "")).get("ownName") is True)
+    applied = model_decision.get("locked") is True
     for row in rows:
+        if row["status"] == "unchanged":
+            # Where a tag came from says nothing about a name that stays.
+            row["flags"] = [flag for flag in row["flags"] if flag not in _TAG_HINTS]
+            if applied or row["key"] in decided_keys or row.get("nameSource") == "file":
+                # Found elsewhere, but its name was applied (or is the version you typed, or the file's
+                # own) and stays: nothing left to judge.
+                row["flags"] = [flag for flag in row["flags"] if not flag.startswith(FOUND_FLAG)]
         row["selected"] = row["status"] == "change" and not needs_review(row["flags"])
     return rows
+
+
+# Hints on a row whose info names no base, saying where its tag came from (``_tag_of_file``).
+_TAG_HINTS = ("base-from-folder", "base-from-name", "base-from-new-folder")
+
+
+def _tag_of_file(folder: str, stem: str, current: Dict[str, str], old: Dict[str, Set[str]]) -> Tuple[str, str]:
+    """The tag a file whose info names no base is filed under, and the hint saying where it came from.
+
+    Its folder's name, else the tag its current name ends in: when that is a tag a
+    base carries now (``current``, ``BaseCodeStore.current_tags``), or an old code
+    that became exactly one (``old``, ``BaseCodeStore.old_codes``). Never an old
+    code itself. ("", "") when neither gives one.
+    """
+    for name, hint in ((folder, _TAG_HINTS[0]), (parse_stem(stem).base, _TAG_HINTS[1])):
+        key = name.lower()
+        if key in current:
+            return current[key], hint
+        tags = old.get(key) or set()
+        if len(tags) == 1:
+            return next(iter(tags)), hint
+    return "", ""
 
 
 def _names_from_files(rows: List[dict], decided: Optional[Callable[[dict], bool]] = None) -> None:
@@ -1153,7 +1209,8 @@ def _names_from_files(rows: List[dict], decided: Optional[Callable[[dict], bool]
 
     Only when every clashing file's current name has a creator and a title and
     the names that come out differ from each other; otherwise the clash stays
-    flagged. The base code is still Civitai's. A name the user decided (a title,
+    flagged. The base code is still Civitai's (or the tag the file is filed
+    under, ``_tag_of_file``), never the code the name ends in. A name the user decided (a title,
     creator or version) is never replaced: then the clash stays flagged.
     """
     clashing = [row for row in rows if "version-clash" in (row.get("flags") or [])]
@@ -1161,31 +1218,69 @@ def _names_from_files(rows: List[dict], decided: Optional[Callable[[dict], bool]
         return
     named = []
     for row in clashing:
-        own = parse_stem(str(row.get("oldStem") or ""))
-        if not own.creator or not own.title:
-            return
-        base = str((row.get("parts") or {}).get("base") or own.base)
-        parts = NameParts(
-            creator=format_part(own.creator), title=format_part(own.title), version=format_part(own.version), base=base,
-        )
-        if _parts_flags(parts):
+        parts = _own_parts(row)
+        if parts is None:
             return
         named.append((row, parts))
     stems = [assemble(parts).lower() for _row, parts in named]
     if len(set(stems)) != len(stems):
         return
     for row, parts in named:
-        new_stem = assemble(parts)
-        row.update(
-            parts=asdict(parts),
-            newStem=new_stem,
-            changed=_changed(str(row["oldStem"]), parts),
-            status="unchanged" if new_stem == row["oldStem"] else "change",
-            nameSource="file",
-        )
-        # Hints about the naming model's answer no longer apply to the user's own name.
-        row["flags"] = [flag for flag in row["flags"] if flag.split(":", 1)[0] not in _ANSWER_FLAG_KINDS]
+        _use_own_name(row, parts)
 
+
+def keep_own_names(rows: List[dict], locked: Callable[[dict], bool]) -> None:
+    """Files whose own name an Apply kept (``DecisionStore.lock_own_names``) keep it, whatever the model's
+    name (a sibling's applied name, say) or the naming model's answer is now.
+
+    The other rows' version clashes are then counted without them.
+    """
+    kept = False
+    for row in rows:
+        if row.get("status") in ("change", "unchanged") and locked(row):
+            parts = _own_parts(row)
+            if parts is not None:
+                _use_own_name(row, parts)
+                kept = True
+    if kept:
+        _mark_version_clashes([row for row in rows if row.get("nameSource") != "file"])
+
+
+def _own_parts(row: dict) -> Optional[NameParts]:
+    """A row's own name (its current one) in the scheme's shape, or None when it has no creator or title
+    or would be flagged as unsafe. The base code is the row's, never the code its name ends in."""
+    own = parse_stem(str(row.get("oldStem") or ""))
+    if not own.creator or not own.title:
+        return None
+    # Civitai's tag (or the one the file is filed under): never the code its name ends in, maybe an old one.
+    base = str((row.get("parts") or {}).get("base") or "")
+    parts = NameParts(
+        creator=format_part(own.creator), title=format_part(own.title), version=format_part(own.version), base=base,
+    )
+    if [flag for flag in _parts_flags(parts) if flag != "empty:base"]:  # no tag stays flagged as it was
+        return None
+    return parts
+
+
+def _use_own_name(row: dict, parts: NameParts) -> None:
+    new_stem = assemble(parts)
+    row.update(
+        parts=asdict(parts),
+        newStem=new_stem,
+        changed=_changed(str(row["oldStem"]), parts),
+        status="unchanged" if new_stem == row["oldStem"] else "change",
+        nameSource="file",
+    )
+    # Hints about the naming model's answer, and the problems of its name, no longer apply to the user's own.
+    flags = [
+        flag for flag in row.get("flags") or []
+        if flag.split(":", 1)[0] not in _ANSWER_FLAG_KINDS | _PART_PROBLEM_KINDS
+    ]
+    row["flags"] = list(dict.fromkeys(flags + _parts_flags(parts)))
+
+
+# The problems ``_parts_flags`` finds in an assembled name.
+_PART_PROBLEM_KINDS = {"empty", "separator", "forbidden", "reserved", "trailing", "non-ascii"}
 
 # What a row's flags say about the naming model's answer (dropped when the user's own name is used).
 _ANSWER_FLAG_KINDS = {
@@ -1648,20 +1743,120 @@ def name_groups(
         namer.flag_title_clashes()
 
 
-def place_moves(rows: List[dict]) -> None:
+def _untracked_rows(rows: List[dict], moves: Dict[str, str], listed: Iterable[Path]) -> List[dict]:
+    """A kept row for each model file in a folder that moves which the dry run does not cover
+    (``listed`` are the files it does): a file without Civitai info, such as one's own training."""
+    known = {path_key(str(path)) for path in listed}
+    known.update(path_key(str(row.get("modelPath") or "")) for row in rows)
+    types: Dict[str, str] = {}
+    for row in rows:
+        types.setdefault(path_key(str(row.get("folder") or "")), str(row.get("modelType") or ""))
+    added: List[dict] = []
+    for folder in sorted(moves, key=str.casefold):
+        try:
+            files = sorted((path for path in Path(folder).iterdir() if path.is_file()), key=lambda p: p.name.casefold())
+        except OSError:
+            continue
+        for path in files:
+            if path.suffix.lower() not in SUPPORTED_MODEL_EXTENSIONS or path_key(str(path)) in known:
+                continue
+            entry = Entry(
+                path=path, folder=Path(folder), stem=path.name[: -len(path.suffix)],
+                model_type=types.get(path_key(folder), ""), metadata_only=False, info={}, model_id="",
+                version_id="", sha256="", has_weights=True, identity=_identity(path),
+            )
+            added.append(_finished_row(entry, path_file_key(path), "kept", UNTRACKED))
+    return added
+
+
+def _two_type_rows(roots: Dict[str, List[Path]], rows: List[dict], listed: Iterable[Path], old_codes) -> List[dict]:
+    """A kept row ("No Civitai info") for each model file without Civitai info, anywhere under the renamed
+    ``roots``, whose name ends in an old code two types shared (``old_codes``: {old code: the tags it
+    became}): such a file is held wherever it is (``rename_folders.plan_moves``), so every dry run lists
+    it, not only one whose folder moves."""
+    shared = {str(code).lower() for code, tags in (old_codes or {}).items() if len(set(tags)) > 1}
+    if not shared:
+        return []
+    known = {path_key(str(path)) for path in listed}
+    known.update(path_key(str(row.get("modelPath") or "")) for row in rows)
+    rename_roots = {model_type: paths for model_type, paths in roots.items() if model_type in RENAME_TYPES}
+    added: List[dict] = []
+    for item in _dedupe_model_files(list_model_files(rename_roots)):
+        path: Path = item["path"]
+        stem = path.name[: -len(path.suffix)]
+        if path_key(str(path)) in known or parse_stem(stem).base.lower() not in shared:
+            continue
+        entry = Entry(
+            path=path, folder=path.parent, stem=stem, model_type=item["modelType"], metadata_only=False, info={},
+            model_id="", version_id="", sha256="", has_weights=True, identity=_identity(path),
+        )
+        added.append(_finished_row(entry, path_file_key(path), "kept", UNTRACKED))
+    return added
+
+
+def _mark_info_tags(rows: List[dict], entries: List[Entry], base_codes: BaseCodeStore) -> None:
+    """The tag of the base a kept file's own sidecar names (``infoTag``): it says which type a name ending
+    in an old code two types shared is (``rename_folders``). Only for files that keep their own name."""
+    bases = {_entry_key(entry): _text(entry.info.get("baseModel")).strip() for entry in entries}
+    for row in rows:
+        if row.get("status") != "kept" or row.get("reason") not in OWN_NAME_REASONS:
+            continue
+        base = bases.get(str(row.get("key") or ""))
+        code = base_codes.code(base) if base else None
+        if code:
+            row["infoTag"] = format_part(code)
+
+
+def mark_tag_choices(rows: Iterable[dict], decisions: DecisionStore) -> None:
+    """Your per-file decision for a file that keeps its own name and ends in an old code two types shared
+    (``tagChoice``): the tag you picked for it, or "" to keep it as it is (``DecisionStore.set_file(tag=...)``);
+    dropped when there is none. ``rename_folders.plan_moves`` checks the code and the tag."""
+    for row in rows:
+        if row.get("reason") not in OWN_NAME_REASONS:
+            continue
+        tag = decisions.file(str(row.get("fileKey") or "")).get("tag")
+        if isinstance(tag, str):
+            row["tagChoice"] = tag
+        else:
+            row.pop("tagChoice", None)
+
+
+def place_moves(
+    rows: List[dict],
+    roots: Iterable[Path] = (),
+    *,
+    learned: Optional[Dict[str, str]] = None,
+    listed: Iterable[Path] = (),
+    old_codes: Optional[Dict[str, Iterable[str]]] = None,
+) -> List[dict]:
     """Files filed under another base's folder move to their base's folder; the names
-    are then checked against what is already in the folders they move into."""
-    plan_moves(rows)
-    moving = [row for row in rows if row.get("newFolder")]
+    are then checked against what is already in the folders they move into. ``roots``
+    are the model roots: a tag folder never moves one, nor goes outside them all.
+    ``learned`` is {base model: its learned code} (``BaseCodeStore.raw_codes``), and
+    ``old_codes`` {old code: the tags it became} (``BaseCodeStore.old_codes``): a file
+    that keeps its own name may take the current tag for the old code it ends in.
+
+    A folder whose files go along as a whole takes its model files without Civitai
+    info too (files not in ``listed``, the files the dry run covers): they are
+    added to ``rows`` as kept rows that move with it, and returned.
+    """
+    tops = [str(root) for root in roots]
+    added = _untracked_rows(rows, folder_moves(rows, roots=tops, learned=learned, old_codes=old_codes), listed)
+    rows.extend(added)
+    plan_moves(rows, roots=tops, learned=learned, old_codes=old_codes)
+    # The files that move, and those that keep their own name but take a new tag where they are.
+    moving = [row for row in rows if row.get("newFolder") or row.get(BEFORE_MOVE)]
     if not moving:
-        return
+        return added
     paths: Dict[str, str] = {}
     for row in moving:
-        for folder in (str(row["folder"]), str(row["newFolder"])):
-            paths.setdefault(path_key(folder), folder)
+        for folder in (str(row["folder"]), str(row.get("newFolder") or "")):
+            if folder:
+                paths.setdefault(path_key(folder), folder)
 
     listing = {key: _disk_stems(Path(path)) for key, path in paths.items()}
     recheck_folder_flags(rows, set(paths), listing)
+    return added
 
 
 def _summary(entries: List[Entry], rows: List[dict]) -> dict:
@@ -1725,7 +1920,9 @@ def run_dry_run(
     if _stopped(control):
         return _summary(entries, rows), rows
     # Before the first question, so no model is named with a code the AI made up.
-    base_codes.seed(_local_base_pairs(entries))
+    local_pairs = _local_base_pairs(entries)
+    base_codes.meet(base for base, _stem in local_pairs)
+    base_codes.seed(local_pairs)
 
     by_model = _by_model(entries)
     total = len(by_model)
@@ -1817,7 +2014,17 @@ def run_dry_run(
         with lock:
             # Whenever naming ends (done, stopped or failed), before the run's rows are final.
             namer.flag_title_clashes()
-            place_moves(rows)
+            learned = base_codes.raw_codes()
+            listed = [entry.path for entry in entries]
+            old_codes = base_codes.old_codes()
+            _mark_info_tags(rows, entries, base_codes)
+            unsure = _two_type_rows(roots, rows, listed, old_codes)
+            rows.extend(unsure)
+            for row in unsure:
+                emit(row)  # a file without Civitai info whose name ends in an old code two types shared
+            mark_tag_choices(rows, decisions)
+            for row in place_moves(rows, renamed_roots(roots), learned=learned, listed=listed, old_codes=old_codes):
+                emit(row)  # a file without Civitai info, listed because its folder moves
             stop.set()
         # A cancelled fetch ends within a request. After a NamingModelError or a fetch error
         # one Civitai request may still be in flight and outlive the run: the client's

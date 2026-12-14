@@ -13,6 +13,8 @@ import threading
 from typing import Any, Iterable, Optional
 import uuid
 
+from .base_types import all_types, type_of
+from .naming_scheme import format_part
 from .sidecar import quarantine_corrupt_file, write_json
 
 DECISIONS_FILENAME = "rename_decisions.json"
@@ -21,6 +23,9 @@ NAMING_CACHE_FILENAME = "naming_cache.json"
 RENAME_JOURNAL_FILENAME = "rename_journal.json"
 LAST_DRY_RUN_FILENAME = "last_dry_run.json"
 RENAME_LOG_FILENAME = "rename_log.jsonl"
+
+BASE_CODES_BACKUP_FILENAME = "base_codes.before-types.json"
+BASE_CODES_VERSION = 2
 
 _TRAILING_TAG = re.compile(r"\(([^()]*)\)\s*$")
 
@@ -65,6 +70,10 @@ class _JsonStore:
 
 def _as_dict(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
+
+
+def _code_map(value: Any) -> dict[str, str]:
+    return {str(base): code for base, code in _as_dict(value).items() if isinstance(code, str) and code}
 
 
 def _clean(value: Any) -> str:
@@ -145,7 +154,11 @@ class DecisionStore(_JsonStore):
         with self._lock:
             return dict(self._files.get(_clean(file_key), {}))
 
-    def set_file(self, file_key: str, *, version: Optional[str] = None, keep: Optional[bool] = None) -> None:
+    def set_file(
+        self, file_key: str, *, version: Optional[str] = None, keep: Optional[bool] = None, tag: Optional[str] = None
+    ) -> None:
+        """``tag``: for a file whose name ends in an old code two types shared, the tag you picked for it,
+        or "" to keep it as it is (``rename_folders.plan_moves``)."""
         key = _clean(file_key)
         if not key:
             return
@@ -155,7 +168,22 @@ class DecisionStore(_JsonStore):
                 record["version"] = version
             if keep is not None:
                 record["keep"] = bool(keep)
+            if tag is not None:
+                record["tag"] = tag
             self._files[key] = record
+            self._save()
+
+    def forget_tag(self, file_key: str) -> None:
+        """Ask again on a file you picked a tag for (or kept as it is): it waits for you to decide again."""
+        key = _clean(file_key)
+        with self._lock:
+            if key not in self._files or "tag" not in self._files[key]:
+                return
+            record = {name: value for name, value in self._files[key].items() if name != "tag"}
+            if record:
+                self._files[key] = record
+            else:
+                self._files.pop(key)
             self._save()
 
     def lock_applied(
@@ -179,6 +207,32 @@ class DecisionStore(_JsonStore):
                 record["version"] = version
                 self._files[_clean(file_key)] = record
             self._save()
+
+    def lock_own_names(self, file_keys: Iterable[str]) -> None:
+        """Remember that these files keep the name now on disk (their own, which an Apply kept): later
+        runs keep it whatever the model's name or the naming model says. Never the model's name."""
+        self._set_own_names(file_keys, True)
+
+    def forget_own_names(self, file_keys: Iterable[str]) -> None:
+        """A name you typed for these files (their model's or version's) replaces their own."""
+        self._set_own_names(file_keys, False)
+
+    def _set_own_names(self, file_keys: Iterable[str], own: bool) -> None:
+        with self._lock:
+            changed = False
+            for file_key in file_keys:
+                key = _clean(file_key)
+                if not key or (self._files.get(key, {}).get("ownName") is True) == own:
+                    continue
+                record = dict(self._files.get(key, {}))
+                if own:
+                    record["ownName"] = True
+                else:
+                    record.pop("ownName", None)
+                self._files[key] = record
+                changed = True
+            if changed:
+                self._save()
 
     def ask_again(self, model_id: str | int, version_ids: list[str], file_keys: list[str]) -> None:
         """Forget a model's decisions and lock so the AI derives its names afresh."""
@@ -209,38 +263,129 @@ def _file_record(record: Any) -> dict:
         cleaned["version"] = record["version"]
     if isinstance(record.get("keep"), bool):
         cleaned["keep"] = record["keep"]
+    if record.get("ownName") is True:
+        cleaned["ownName"] = True
+    if isinstance(record.get("tag"), str):
+        cleaned["tag"] = record["tag"]
     return cleaned
 
 
 class BaseCodeStore(_JsonStore):
-    """One fixed short code per Civitai baseModel, e.g. "Krea 2" -> "krea2"."""
+    """The tag each Civitai baseModel carries in file names, e.g. "Krea 2" -> "krea-2".
+
+    A tag comes from a hand-typed override first, then the base type table, then
+    what was learned earlier (the AI's accepted code or a seeded one).
+    """
 
     def __init__(self, data_dir: Path) -> None:
         super().__init__(data_dir / BASE_CODES_FILENAME, "base-model codes")
         payload = _as_dict(self._read())
-        self._codes: dict[str, str] = {
-            str(base): code
-            for base, code in _as_dict(payload.get("codes")).items()
-            if isinstance(code, str) and code
-        }
+        self._codes = _code_map(payload.get("codes"))
+        self._overrides = _code_map(payload.get("overrides"))
         self._seeded = payload.get("seeded") is True
+        seen = payload.get("seen")
+        self._seen: set[str] = {base for base in seen if isinstance(base, str) and base} if isinstance(seen, list) else set()
+        if payload and "version" not in payload:
+            self._back_up_legacy_file()
         self._save()
 
+    def _back_up_legacy_file(self) -> None:
+        backup = self.path.with_name(BASE_CODES_BACKUP_FILENAME)
+        if backup.exists():
+            return
+        try:
+            backup.write_bytes(self.path.read_bytes())
+        except OSError as exc:
+            print(f"Civitai updater: could not back up {self.path} ({exc})")
+
     def _save(self) -> None:
-        self._write({"codes": dict(sorted(self._codes.items())), "seeded": self._seeded})
+        self._write(
+            {
+                "version": BASE_CODES_VERSION,
+                "codes": dict(sorted(self._codes.items())),
+                "overrides": dict(sorted(self._overrides.items())),
+                "seen": sorted(self._seen),
+                "seeded": self._seeded,
+            }
+        )
+
+    def _resolve(self, base_model: str) -> Optional[str]:
+        override = self._overrides.get(base_model)
+        if override:
+            return override
+        base_type = type_of(base_model)
+        if base_type is not None:
+            return base_type.tag
+        return self._codes.get(base_model)
 
     def code(self, base_model: str) -> Optional[str]:
         with self._lock:
-            return self._codes.get(base_model)
+            return self._resolve(base_model)
 
-    def set(self, base_model: str, code: str) -> None:
+    def learn(self, base_model: str, code: str) -> None:
+        """Keep a tag the AI proposed and the user accepted, or a seeded one."""
         with self._lock:
             self._codes[base_model] = code
             self._save()
 
-    def all(self) -> dict[str, str]:
+    def override(self, base_model: str, code: str) -> None:
+        """Keep a tag typed by hand; it beats the table."""
         with self._lock:
-            return dict(self._codes)
+            self._overrides[base_model] = code
+            self._save()
+
+    def all(self) -> dict[str, str]:
+        """The tag of every base in the table, learned or overridden."""
+        with self._lock:
+            bases = {name for base_type in all_types() for name in base_type.bases}
+            bases.update(self._codes)
+            bases.update(self._overrides)
+            return {base: self._resolve(base) for base in sorted(bases)}
+
+    def met(self) -> dict[str, str]:
+        """The tags of the bases this library has met: seen, learned or overridden ones only."""
+        with self._lock:
+            return {base: self._resolve(base) for base in sorted({*self._codes, *self._overrides, *self._seen})}
+
+    def raw_codes(self) -> dict[str, str]:
+        """Learned and hand-typed codes as stored, before the table is consulted."""
+        with self._lock:
+            return {**self._codes, **self._overrides}
+
+    def _now(self) -> dict[str, str]:
+        """{base model the library knows: the tag it carries now}. Call with the lock held."""
+        return {base: self._resolve(base) or "" for base in {*self._codes, *self._overrides, *self._seen}}
+
+    def current_tags(self) -> dict[str, str]:
+        """{tag, lowercased: the tag as names carry it (``format_part``)} for every tag a base carries
+        now: the table's types', and the tags of the bases this library knows. Never an old code."""
+        with self._lock:
+            tags = {base_type.tag.lower(): format_part(base_type.tag) for base_type in all_types()}
+            tags.update((tag.lower(), format_part(tag)) for tag in self._now().values() if tag)
+            return tags
+
+    def old_codes(self) -> dict[str, set[str]]:
+        """{a code learned before the table that no base carries any more, lowercased: the tags its
+        bases carry now, as names carry them}: "zit" -> {"z-image-turbo"}; a code two types shared
+        names both ("flux2k9b" -> the Klein 9B and 9B-base tags). A code that is still a tag
+        ("pony", NoobAI's old code and Pony's tag) is no old code."""
+        current = self.current_tags()
+        with self._lock:
+            now = self._now()
+            old: dict[str, set[str]] = {}
+            for base, code in self._codes.items():
+                key = code.lower()
+                if key not in current and now.get(base):
+                    old.setdefault(key, set()).add(format_part(now[base]))
+            return old
+
+    def meet(self, bases: Iterable[str]) -> None:
+        """Remember bases this library has files or versions of; saved only when the list grows."""
+        with self._lock:
+            new = {base for base in bases if isinstance(base, str) and base.strip()} - self._seen
+            if new:
+                self._seen.update(new)
+                self._save()
 
     def seed(self, pairs: list[tuple[str, str]]) -> None:
         """Once only: take each base's most common trailing "(tag)" from the current file stems."""
@@ -306,9 +451,10 @@ class AnswerCache(_JsonStore):
 
 def _journal_step(step: dict) -> dict:
     """The fields recovery reads. A deletion's ``delete`` (no kept copy to compare
-    with) and a rename's ``suffix`` (its temporary name) go along when present."""
+    with), a rename's ``suffix`` (its temporary name) and ``madeFolder`` (its folder
+    did not exist before the run: undo may remove it) go along when present."""
     saved = {"kind": step.get("kind"), "from": step.get("from"), "to": step.get("to"), "entry": step.get("entry")}
-    for name in ("delete", "suffix"):
+    for name in ("delete", "suffix", "madeFolder"):
         if name in step:
             saved[name] = step[name]
     saved["done"] = False

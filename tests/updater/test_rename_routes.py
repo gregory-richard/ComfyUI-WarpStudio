@@ -19,12 +19,15 @@ from comfy_updater.routes import (
     RENAME_REASON_NO_MODEL,
     RENAME_REASON_NO_TEXTGEN,
     STALE_DRY_RUN_ERROR,
+    _base_code_problem,
     _decision_problem,
     _existing_naming_model,
+    _name_check_flags,
     _normalize_apply_payload,
     _normalize_config_payload,
     _normalize_decision_payload,
     _short_error,
+    _tag_problem,
     RENAME_DRY_RUN_JOB,
     apply_followups,
     download_naming_model,
@@ -36,11 +39,14 @@ from comfy_updater.routes import (
     run_apply,
     update_check_job_paths,
     reassemble_rows,
+    retag_rows,
+    save_tag_decision,
     recovered_path_mapping,
     rename_job_problem,
     rename_status,
     reveal_command,
     reveal_response,
+    save_decision,
 )
 
 
@@ -99,6 +105,13 @@ class RenameRouteHelperTests(unittest.TestCase):
         self.assertEqual(RENAME_REASON_NO_MODEL, status["reason"])
         self.assertEqual(["q.safetensors"], status["namingModels"])
 
+    def test_a_learned_short_code_still_flags_a_version_named_for_it(self) -> None:
+        from comfy_updater.naming_scheme import NameParts
+        self.base_codes.learn("ZImageTurbo", "zit")
+        row = {"baseModel": "ZImageTurbo"}
+        parts = NameParts(creator="maker", title="glow", version="v1 zit", precision="", base="z-image-turbo")
+        self.assertIn("base-word:zit", _name_check_flags(row, parts, self.base_codes))
+
     def test_status_with_a_missing_naming_model(self) -> None:
         status = rename_status({"namingModel": "llm\\gone.safetensors"}, True, ["q.safetensors"], RenameJournal(self.data_dir))
         self.assertFalse(status["available"])
@@ -108,7 +121,7 @@ class RenameRouteHelperTests(unittest.TestCase):
         journal = RenameJournal(self.data_dir)
         journal.begin([{"kind": "rename", "from": "a", "to": "b", "entry": "a"}, {"kind": "rename", "from": "c", "to": "d", "entry": "c"}])
         journal.mark_done(0)
-        self.base_codes.set("SDXL 1.0", "sdxl")
+        self.base_codes.override("SDXL 1.0", "sdxl")
         status = rename_status(
             {"namingModel": "llm\\q.safetensors"}, True, ["llm\\q.safetensors"], journal, base_codes=self.base_codes
         )
@@ -233,6 +246,112 @@ class RenameRouteHelperTests(unittest.TestCase):
         self.decisions.set_version("10", "v4")
         self.assertEqual([a, b], reassemble_rows(rows, self.decisions, self.base_codes, listing, model_id="1"))
 
+    def test_a_recheck_never_moves_a_model_root(self) -> None:
+        zit, anima = self.root / "zit", self.root / "anima"
+        parts = {"creator": "maker", "title": "t", "version": "", "precision": "", "base": "z-image-turbo"}
+        rows = [
+            _row(zit, f"maker - t{n} (zit)", f"maker - t{n} (z-image-turbo)", model_id="2", version_id=f"2{n}",
+                 parts=dict(parts, title=f"t{n}"))
+            for n in range(5)
+        ]
+        rows += [
+            _row(anima, f"maker - a{n} (anima)", f"maker - a{n} (anima)", model_id="3", version_id=f"3{n}",
+                 parts=dict(parts, title=f"a{n}", base="anima"))
+            for n in range(3)
+        ]
+        # Each tag folder a model root of its own: z-image-turbo beside zit is outside them all.
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="9", roots=[zit, anima])
+        self.assertFalse(any(row.get("newFolder") for row in rows))
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="9", roots=[self.root])
+        self.assertEqual({str(self.root / "z-image-turbo")}, {row.get("newFolder") for row in rows[:5]})
+
+    def test_a_recheck_finishes_a_re_sort_by_the_learned_code(self) -> None:
+        # A re-sort applied but for one file never named "(zit)", left in zit: zit is no home any more.
+        zit, done, anima = self.root / "zit", self.root / "z-image-turbo", self.root / "anima"
+        self.base_codes.learn("ZImageTurbo", "zit")
+
+        def parts(title, base):
+            return {"creator": "maker", "title": title, "version": "", "precision": "", "base": base}
+
+        rows = [
+            _row(done, f"maker - t{n} (z-image-turbo)", f"maker - t{n} (z-image-turbo)", model_id=f"z{n}",
+                 version_id=f"z{n}v", parts=parts(f"t{n}", "z-image-turbo"), baseModel="ZImageTurbo")
+            for n in range(5)
+        ]
+        rows += [
+            _row(anima, f"maker - a{n} (anima)", f"maker - a{n} (anima)", model_id=f"a{n}", version_id=f"a{n}v",
+                 parts=parts(f"a{n}", "anima"), baseModel="Anima")
+            for n in range(3)
+        ]
+        left = _row(zit, "some download", "maker - left (z-image-turbo)", model_id="l", version_id="lv",
+                    parts=parts("left", "z-image-turbo"), baseModel="ZImageTurbo")
+        rows.append(left)
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="a1", roots=[self.root])
+        self.assertEqual(str(done), left["newFolder"])
+
+    def test_keeping_a_file_in_a_moving_folder_can_be_undone(self) -> None:
+        zit, anima = self.root / "zit", self.root / "anima"
+        moved = str(self.root / "z-image-turbo")
+
+        def parts(title, base):
+            return {"creator": "maker", "title": title, "version": "", "precision": "", "base": base}
+
+        rows = [
+            _row(zit, f"maker - t{n} (zit)", f"maker - t{n} (z-image-turbo)", model_id=f"z{n}", version_id=f"z{n}v",
+                 file_key=f"file:z{n}", parts=parts(f"t{n}", "z-image-turbo"), baseModel="ZImageTurbo")
+            for n in range(5)
+        ]
+        rows += [
+            _row(anima, f"maker - a{n} (anima)", f"maker - a{n} (anima)", model_id=f"a{n}", version_id=f"a{n}v",
+                 file_key=f"file:a{n}", parts=parts(f"a{n}", "anima"), baseModel="Anima")
+            for n in range(3)
+        ]
+        target = rows[0]
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="z1")
+        self.assertEqual(moved, target["newFolder"])
+
+        # Kept: it goes along with its folder under the name it has.
+        self.decisions.set_file(target["fileKey"], keep=True)
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="z0")
+        self.assertEqual(("change", "kept-by-you", "maker - t0 (zit)", moved),
+                         (target["status"], target["reason"], target["newStem"], target["newFolder"]))
+
+        # Kept no more: renamed again, as before it was kept.
+        self.decisions.set_file(target["fileKey"], keep=False)
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="z0")
+        self.assertEqual(("change", "", "maker - t0 (z-image-turbo)", moved),
+                         (target["status"], target["reason"], target["newStem"], target["newFolder"]))
+        self.assertNotIn("beforeMove", target)
+        self.assertNotIn("beforeKeep", target)
+
+    def test_a_file_going_along_with_its_folder_gets_no_title_clash(self) -> None:
+        zit, anima = self.root / "zit", self.root / "anima"
+
+        def parts(title, base):
+            return {"creator": "maker", "title": title, "version": "", "precision": "", "base": base}
+
+        rows = [
+            _row(zit, f"maker - t{n} (zit)", f"maker - t{n} (z-image-turbo)", model_id=f"z{n}", version_id=f"z{n}v",
+                 file_key=f"file:z{n}", parts=parts(f"t{n}", "z-image-turbo"), baseModel="ZImageTurbo")
+            for n in range(5)
+        ]
+        rows += [
+            _row(anima, f"maker - a{n} (anima)", f"maker - a{n} (anima)", model_id=f"a{n}", version_id=f"a{n}v",
+                 file_key=f"file:a{n}", parts=parts(f"a{n}", "anima"), baseModel="Anima")
+            for n in range(3)
+        ]
+        # Another model named like z0: z0's rows clash. z0's kept file only moves, under its own name.
+        rows.append(_row(anima, "other - t0", "maker - t0 (z-image-turbo)", model_id="y", version_id="yv",
+                         file_key="file:y", parts=parts("t0", "z-image-turbo"), baseModel="ZImageTurbo"))
+        extra = _row(zit, "maker - extra (zit)", "maker - extra (zit)", model_id="z0", version_id="z0x",
+                     file_key="file:z0x", parts=parts("extra", "zit"), status="kept", reason="type-mismatch",
+                     selected=False)
+        rows.append(extra)
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="a1")
+        self.assertIn("title-clash", rows[0]["flags"])
+        self.assertEqual(("change", str(self.root / "z-image-turbo"), [], True),
+                         (extra["status"], extra["newFolder"], extra["flags"], extra["selected"]))
+
     def test_a_recheck_gives_clashing_versions_the_users_own_names(self) -> None:
         parts = {"creator": "maker", "title": "speed", "version": "v2.2", "precision": "", "base": "sdxl"}
         high = _row(self.folder, "maker - speed - 4steps - high (sdxl)", "maker - speed - v2.2 (sdxl)", version_id="10",
@@ -310,8 +429,8 @@ class RenameRouteHelperTests(unittest.TestCase):
         return towel, towel2
 
     def test_a_version_named_for_another_base_takes_that_base_on_a_recheck(self) -> None:
-        self.base_codes.set("Krea 2", "krea2")
-        self.base_codes.set("Flux.1 D", "flux1d")
+        self.base_codes.override("Krea 2", "krea2")
+        self.base_codes.override("Flux.1 D", "flux1d")
         row = _row(self.folder, "maker - swim - v1 (krea2)", "maker - swim - v1 (flux1d)", baseModel="Flux.1 D",
                    flags=["base-conflict:krea2"], selected=False,
                    parts={"creator": "maker", "title": "swim", "version": "v1", "precision": "", "base": "flux1d"})
@@ -319,6 +438,24 @@ class RenameRouteHelperTests(unittest.TestCase):
         self.assertEqual("maker - swim - v1 (krea2)", row["newStem"])
         self.assertEqual("Krea 2", row["baseModel"])
         self.assertEqual("version-name", row["baseFrom"])
+        self.assertEqual([], row["flags"])
+
+    def test_a_base_code_windows_would_cut_short_is_refused(self) -> None:
+        # A code is a tag folder's name: "..." would be the model root, "x." the folder "x".
+        for code in ("...", ".", "x.", "zit.", "zit "):
+            self.assertIn("folder name", _base_code_problem(code), code)
+        for code in ("zit", "flux.2-klein-9b", "sd-3.5-large"):
+            self.assertEqual("", _base_code_problem(code), code)
+
+    def test_a_learned_short_code_names_the_base_of_a_conflict_on_a_recheck(self) -> None:
+        self.base_codes.learn("ZImageTurbo", "zit")
+        self.base_codes.meet(["ZImageBase"])
+        row = _row(self.folder, "maker - swim - v1 (zit)", "maker - swim - v1 (z-image-base)", baseModel="ZImageBase",
+                   flags=["base-conflict:zit"], selected=False,
+                   parts={"creator": "maker", "title": "swim", "version": "v1", "precision": "", "base": "z-image-base"})
+        reassemble_rows([row], self.decisions, self.base_codes, {}, model_id="1")
+        self.assertEqual("maker - swim - v1 (z-image-turbo)", row["newStem"])
+        self.assertEqual(("ZImageTurbo", "version-name"), (row["baseModel"], row["baseFrom"]))
         self.assertEqual([], row["flags"])
 
     def test_two_models_of_one_title_with_different_versions_do_not_clash(self) -> None:
@@ -506,7 +643,7 @@ class RenameRouteHelperTests(unittest.TestCase):
     def test_words_the_user_types_get_no_wording_hint(self) -> None:
         a = _row(self.folder, "old a", "maker - glow - v2 (sdxl)",
                  parts={"creator": "maker", "title": "glow", "version": "v2", "precision": "", "base": "sdxl"})
-        self.base_codes.set("Krea 2", "krea2")
+        self.base_codes.override("Krea 2", "krea2")
         self.decisions.set_model("1", title="Glow XL")
         self.decisions.set_version("10", "v2 krea2")
         reassemble_rows([a], self.decisions, self.base_codes, {}, model_id="1")
@@ -517,7 +654,7 @@ class RenameRouteHelperTests(unittest.TestCase):
     def test_the_naming_models_version_is_still_checked_after_a_title_edit(self) -> None:
         a = _row(self.folder, "old a", "maker - glow - v2 krea2 (sdxl)",
                  parts={"creator": "maker", "title": "glow", "version": "v2 krea2", "precision": "", "base": "sdxl"})
-        self.base_codes.set("Krea 2", "krea2")
+        self.base_codes.override("Krea 2", "krea2")
         self.decisions.set_model("1", title="Glow XL")
         reassemble_rows([a], self.decisions, self.base_codes, {}, model_id="1")
         # "xl" in the typed title is the user's; "krea2" in the naming model's version is not.
@@ -546,7 +683,7 @@ class RenameRouteHelperTests(unittest.TestCase):
     def test_base_code_from_the_table_replaces_a_new_code(self) -> None:
         a = _row(self.folder, "old a", "maker - title - v1 (sdxlx)", flags=["new-base-code"],
                  parts={"creator": "maker", "title": "title", "version": "v1", "precision": "", "base": "sdxlx"})
-        self.base_codes.set("SDXL 1.0", "sdxl")
+        self.base_codes.override("SDXL 1.0", "sdxl")
         reassemble_rows([a], self.decisions, self.base_codes, {}, model_id="1")
         self.assertEqual("maker - title - v1 (sdxl)", a["newStem"])
         self.assertEqual([], a["flags"])
@@ -577,6 +714,19 @@ class RenameRouteHelperTests(unittest.TestCase):
         reassemble_rows([a], self.decisions, self.base_codes, {}, model_id="1")
         self.assertEqual(("kept", "dry-run-again"), (a["status"], a["reason"]))
         self.assertFalse(a["selected"])
+
+    def test_an_edit_keeps_the_new_tag_of_a_file_that_keeps_its_own_name(self) -> None:
+        # An earlier apply moved it along with its folder but left the old code in its name.
+        stem = "me - k (krea2)"
+        stuck = _row(self.root / "krea-2", stem, stem, model_id="", version_id="", file_key="path:k", status="kept",
+                     reason="not-on-civitai", selected=False,
+                     parts={"creator": "me", "title": "k", "version": "", "precision": "", "base": "krea2"})
+        a = _row(self.folder, "old a", "maker - title - v1 (sdxl)")
+        self.base_codes.learn("Krea 2", "krea2")
+        self.decisions.set_model("1", title="Better")
+        reassemble_rows([a, stuck], self.decisions, self.base_codes, {}, model_id="1")
+        self.assertEqual(("change", "me - k (krea-2)"), (stuck["status"], stuck["newStem"]))
+        self.assertTrue(stuck["selected"])
 
     def test_other_statuses_are_left_alone(self) -> None:
         dup = _row(self.folder, "old d", "old d", status="duplicate", reason="duplicate", selected=False)
@@ -627,6 +777,54 @@ class RenameRouteHelperTests(unittest.TestCase):
         self.assertEqual({}, self.decisions.file("file:9"))
         self.assertEqual({}, self.decisions.model("3"))
         self.assertEqual("sdxl", self.base_codes.code("SDXL 1.0"))
+
+    def _applied(self, *rows) -> None:
+        steps = [
+            {"kind": "rename", "from": row["modelPath"], "to": str(Path(row.get("newFolder") or row["folder"]) / (row["newStem"] + ".safetensors")), "entry": row["key"]}
+            for row in rows
+        ]
+        apply_followups(list(rows), steps, {"done": [row["key"] for row in rows], "skipped": []}, data_dir=self.data_dir,
+                        decisions=self.decisions, base_codes=self.base_codes)
+
+    def _own_name(self, stem: str, version_id: str, **extra) -> dict:
+        """A row that keeps its own file name and only goes along with its folder (``plan_moves``)."""
+        parts = {"creator": "dawnreel", "title": "v2", "version": "", "precision": "", "base": "flux2k9b"}
+        return _row(self.folder, stem, stem, model_id="7", version_id=version_id, file_key=f"file:{version_id}",
+                    parts=parts, status="change", reason="release-gone", changed=["folder"],
+                    newFolder=str(self.root / "flux.2-klein-9b"),
+                    beforeMove={"status": "kept", "newStem": stem, "parts": dict(parts), "changed": [], "flags": [], "selected": False},
+                    **extra)
+
+    def test_the_lock_takes_no_name_from_a_file_that_keeps_its_own(self) -> None:
+        # Its old releases are gone, so their files keep their names and only move.
+        own = self._own_name("dawnreel - v2 (flux2k9b)", "20")
+        named = _row(self.folder, "lumen_works - dawn reel - v3 int8 (krea2)", "lumen_works - dawn reel - v3 int8 (krea-2)",
+                     model_id="7", version_id="30", file_key="file:30",
+                     parts={"creator": "lumen_works", "title": "dawn reel", "version": "v3", "precision": "int8", "base": "krea-2"})
+        self._applied(own, named)
+        self.assertEqual({"title": "dawn reel", "creator": "lumen_works", "locked": True}, self.decisions.model("7"))
+        self.assertEqual("v3", self.decisions.version("30"))
+        self.assertIsNone(self.decisions.version("20"))
+        self.assertEqual({}, self.decisions.file("file:20"))
+
+    def test_no_lock_when_only_files_that_keep_their_own_names_moved(self) -> None:
+        self._applied(self._own_name("dawnreel - v2 (flux2k9b)", "20"), self._own_name("dawnreel - v1 (zib)", "21"))
+        self.assertEqual({}, self.decisions.model("7"))
+        self.assertIsNone(self.decisions.version("20"))
+        self.assertIsNone(self.decisions.version("21"))
+
+    def test_the_lock_takes_no_name_from_versions_named_after_their_files(self) -> None:
+        # The naming model could not tell these versions apart: each keeps the user's own name.
+        own = [
+            _row(self.folder, f"maker - mine - {v} (sdxl)", f"maker - mine - {v} (sdxl)", version_id=vid, file_key=f"file:{vid}",
+                 status="change", newFolder=str(self.root / "sdxl"), nameSource="file",
+                 parts={"creator": "maker", "title": "mine", "version": v, "precision": "", "base": "sdxl"})
+            for v, vid in (("alpha", "40"), ("beta", "41"))
+        ]
+        self._applied(*own)
+        self.assertEqual({}, self.decisions.model("1"))
+        self.assertIsNone(self.decisions.version("40"))
+        self.assertIsNone(self.decisions.version("41"))
 
     def test_apply_followups_skip_title_refresh_without_live_title(self) -> None:
         new_info = self.folder / "maker - title - v1 (sdxl).civitai.info"
@@ -791,6 +989,21 @@ class RenameRouteHelperTests(unittest.TestCase):
             [(line["kind"], line["dryRunJobId"], line["from"], line["to"]) for line in lines],
         )
 
+    def test_run_apply_keeps_the_model_roots(self) -> None:
+        # A folder that is a model root stays when the files leave it.
+        old, new = self.folder / "zit", self.folder / "z-image-turbo"
+        old.mkdir()
+        (old / "old a.safetensors").write_bytes(b"w")
+        a = _row(old, "old a", "maker - title - v1 (z-image-turbo)", newFolder=str(new))
+        summary = run_apply(
+            [a], {a["key"]}, set(), RenameJournal(self.data_dir), data_dir=self.data_dir,
+            decisions=self.decisions, base_codes=self.base_codes, progress=lambda *args: None, control=None,
+            roots=[old],
+        )
+        self.assertEqual(1, summary["renamed"])
+        self.assertTrue((new / (a["newStem"] + ".safetensors")).exists())
+        self.assertTrue(old.is_dir())
+
     def test_status_says_whether_duplicates_can_be_removed(self) -> None:
         journal = RenameJournal(self.data_dir)
         status = rename_status({"namingModel": ""}, True, [], journal)
@@ -812,6 +1025,341 @@ class RenameRouteHelperTests(unittest.TestCase):
         self.assertEqual({"a": "a2"}, recovered_path_mapping(pending, {"done": [], "skipped": []}, "finish"))
         self.assertEqual({}, recovered_path_mapping(pending, {"done": ["a"], "skipped": []}, "undo"))
         self.assertEqual({}, recovered_path_mapping(None, {"done": ["a"], "skipped": []}, "finish"))
+
+
+class ApplyRoundTripTests(unittest.TestCase):
+    """Dry run, edit, Apply, dry run again: what was applied is what the next dry run lists, unchanged."""
+
+    def setUp(self) -> None:
+        from comfy_updater.rename_store import AnswerCache
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.data = root / "data"
+        self.data.mkdir()
+        self.lora = root / "loras"
+        self.roots = {"lora": [self.lora]}
+        self.decisions = DecisionStore(self.data)
+        self.base_codes = BaseCodeStore(self.data)
+        self.base_codes.override("Krea 2", "krea2")
+        self.cache = AnswerCache(self.data)
+
+    def dry_run(self, models, generator, client=None) -> list:
+        from comfy_updater.renamer import run_dry_run
+        from test_renamer_naming import FakeClient, no_progress
+
+        _summary, rows = run_dry_run(
+            self.roots, client or FakeClient(models), generator, decisions=self.decisions, base_codes=self.base_codes,
+            cache=self.cache, clip_name="q.safetensors", progress=no_progress, emit=lambda row: None, control=None,
+        )
+        return rows
+
+    def edit(self, rows: list, model_id: str, **payload) -> None:
+        """What the panel's edit does: the decision saved, the model's rows re-assembled."""
+        model_rows = [row for row in rows if str(row.get("modelId")) == model_id]
+        save_decision(self.decisions, dict(payload, modelId=model_id), model_rows)
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id=model_id)
+
+    @staticmethod
+    def names(rows: list) -> list:
+        return sorted((row["newStem"], row["status"], tuple(row["flags"])) for row in rows)
+
+    def apply(self, rows: list, only=None) -> None:
+        """What Apply does for the ticked change rows (``only``: of these versions; the rest unticked):
+        rename the files, then the follow-ups."""
+        steps = []
+        for row in rows:
+            if row["status"] != "change" or (only is not None and row["versionId"] not in only):
+                continue
+            folder = Path(row["folder"])
+            for suffix in (".safetensors", ".civitai.info"):
+                source = folder / (row["oldStem"] + suffix)
+                target = Path(row.get("newFolder") or folder) / (row["newStem"] + suffix)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source.rename(target)
+                steps.append({"kind": "rename", "from": str(source), "to": str(target), "entry": row["key"]})
+        done = sorted({step["entry"] for step in steps})
+        apply_followups(rows, steps, {"done": done, "skipped": []}, data_dir=self.data, decisions=self.decisions,
+                        base_codes=self.base_codes)
+
+    def pinewave(self) -> tuple:
+        """Two versions the naming model cannot tell apart: they keep their own names."""
+        from test_renamer_naming import FakeGenerator, live_file, live_model, live_version, write_entry
+
+        write_entry(self.lora, "maker - pine - high (krea2)", 830, 8301, "h1")
+        write_entry(self.lora, "maker - pine - low (krea2)", 830, 8302, "h2")
+        models = {830: live_model(830, "Pinewave", "maker", "LORA", [
+            live_version(8301, "V1 - High", "Krea 2", [live_file(1, "h1")]),
+            live_version(8302, "V1 - Low", "Krea 2", [live_file(2, "h2")]),
+        ])}
+        generator = FakeGenerator({"Pinewave": "title: pinewave\noriginal:\nversion 1: v1\nversion 2: v1"})
+        rows = self.dry_run(models, generator)
+        self.assertEqual(["file", "file"], [row.get("nameSource") for row in rows])
+        return models, generator, rows
+
+    def test_a_title_you_typed_for_versions_named_after_their_files_stays_applied(self) -> None:
+        models, generator, rows = self.pinewave()
+        self.decisions.set_model("830", title="Pine Wave")
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id="830")
+        self.assertEqual(["maker - pine wave - high (krea2)", "maker - pine wave - low (krea2)"],
+                         sorted(row["newStem"] for row in rows))
+        self.apply(rows)
+        again = self.dry_run(models, generator)
+        self.assertEqual([("unchanged", [])] * 2, [(row["status"], row["flags"]) for row in again])
+        self.assertEqual(["maker - pine wave - high (krea2)", "maker - pine wave - low (krea2)"],
+                         sorted(row["oldStem"] for row in again))
+
+    def test_versions_found_elsewhere_and_named_after_their_files_leave_needs_a_look_once_applied(self) -> None:
+        from test_renamer_found import SHA_A, SHA_B, NoCivitai, write_found
+        from test_renamer_naming import FakeGenerator
+
+        self.base_codes.learn("Qwen 2", "qwen2.1")
+        self.base_codes.learn("Qwen 2.1", "qwen2.1")
+        for n, sha in enumerate((SHA_A, SHA_B)):
+            write_found(self.lora / "qwen-2.1", f"prunaai - {n}step - v0.2 (qwen2.1)", base="", creator="prunaai",
+                        title="pqimage", version=f"pq v{n}", sha256=sha)
+        generator = FakeGenerator({"pqimage": "title: pq image\noriginal:\nversion 1: v0.2\nversion 2: v0.2"})
+        rows = self.dry_run({}, generator, NoCivitai())
+        self.assertEqual([("change", "file")] * 2, [(row["status"], row.get("nameSource")) for row in rows])
+        self.apply(rows)
+        self.assertEqual({}, self.decisions.model(rows[0]["modelId"]))  # never the model's name
+        again = self.dry_run({}, generator, NoCivitai())
+        self.assertEqual(
+            [("prunaai - 0step - v0.2 (qwen-2.1)", "unchanged", ()), ("prunaai - 1step - v0.2 (qwen-2.1)", "unchanged", ())],
+            self.names(again),
+        )
+        self.assertTrue(all(row["foundUrl"] for row in again))  # still labelled Found
+
+    def renamed_pinewave(self) -> tuple:
+        """Two versions named after their files, renamed for the new tag, and applied."""
+        from test_renamer_naming import FakeGenerator, live_file, live_model, live_version, write_entry
+
+        write_entry(self.lora, "maker - pine - high (k2)", 830, 8301, "h1")
+        write_entry(self.lora, "maker - pine - low (k2)", 830, 8302, "h2")
+        models = {830: live_model(830, "Pinewave", "maker", "LORA", [
+            live_version(8301, "V1 - High", "Krea 2", [live_file(1, "h1")]),
+            live_version(8302, "V1 - Low", "Krea 2", [live_file(2, "h2")]),
+        ])}
+        generator = FakeGenerator({"Pinewave": "title: pinewave\noriginal:\nversion 1: v1\nversion 2: v1"})
+        rows = self.dry_run(models, generator)
+        self.assertEqual([("change", "file")] * 2, [(row["status"], row.get("nameSource")) for row in rows])
+        self.apply(rows)
+        return models, rows
+
+    def test_an_applied_own_name_stays_when_the_naming_model_tells_the_versions_apart(self) -> None:
+        from test_renamer_naming import FakeGenerator
+
+        models, _rows = self.renamed_pinewave()
+        self.cache.drop_model("830")
+        apart = FakeGenerator({"Pinewave": "title: pinewave\noriginal:\nversion 1: v1 high\nversion 2: v1 low"})
+        again = self.dry_run(models, apart)
+        self.assertEqual(
+            [("maker - pine - high (krea2)", "unchanged", ()), ("maker - pine - low (krea2)", "unchanged", ())],
+            self.names(again),
+        )
+
+    def test_a_title_you_type_ends_an_applied_own_name(self) -> None:
+        from test_renamer_naming import FakeGenerator
+
+        models, _rows = self.renamed_pinewave()
+        rows = self.dry_run(models, FakeGenerator({"Pinewave": "title: pinewave\noriginal:\nversion 1: v1\nversion 2: v1"}))
+        self.edit(rows, "830", title="Pine Wave")
+        self.assertEqual(
+            [("maker - pine wave - high (krea2)", "change", ()), ("maker - pine wave - low (krea2)", "change", ())],
+            self.names(rows),
+        )
+        self.assertEqual([{}, {}], [self.decisions.file(row["fileKey"]) for row in rows])
+
+    def test_a_version_you_type_ends_the_own_name_of_its_files_only(self) -> None:
+        from test_renamer_naming import FakeGenerator
+
+        models, _rows = self.renamed_pinewave()
+        rows = self.dry_run(models, FakeGenerator({"Pinewave": "title: pinewave\noriginal:\nversion 1: v1\nversion 2: v1"}))
+        high = next(row for row in rows if row["versionId"] == "8301")
+        self.edit(rows, "830", versionId="8301", version="v1 high")
+        self.assertEqual("maker - pine - v1 high (krea2)", high["newStem"])
+        self.assertEqual(
+            [{}, {"ownName": True}], [self.decisions.file(row["fileKey"]) for row in sorted(rows, key=lambda r: r["versionId"])]
+        )
+        low = next(row for row in rows if row["versionId"] == "8302")
+        self.edit(rows, "830", fileKey=low["fileKey"], versionId="8302", version="v1 low")
+        self.assertEqual({"version": "v1 low"}, self.decisions.file(low["fileKey"]))
+
+    def test_versions_named_after_their_files_keep_their_names_once_a_sibling_is_applied(self) -> None:
+        from test_renamer_naming import FakeGenerator, live_file, live_model, live_version, write_entry
+
+        write_entry(self.lora, "me - pine - high (krea2)", 830, 8301, "h1")
+        write_entry(self.lora, "me - pine - low (krea2)", 830, 8302, "h2")
+        write_entry(self.lora, "me - pine - two (krea2)", 830, 8303, "h3")
+        models = {830: live_model(830, "Pinewave", "maker", "LORA", [
+            live_version(8301, "V1 - High", "Krea 2", [live_file(1, "h1")]),
+            live_version(8302, "V1 - Low", "Krea 2", [live_file(2, "h2")]),
+            live_version(8303, "v2", "Krea 2", [live_file(3, "h3")]),
+        ])}
+        generator = FakeGenerator({"Pinewave": "title: pinewave\noriginal:\nversion 1: v1\nversion 2: v1\nversion 3: v2"})
+        rows = self.dry_run(models, generator)
+        self.assertEqual(
+            [("maker - pinewave - v2 (krea2)", "change", ()), ("me - pine - high (krea2)", "unchanged", ()),
+             ("me - pine - low (krea2)", "unchanged", ())],
+            self.names(rows),
+        )
+        self.apply(rows)  # renames only the Civitai-named one, and locks the model's name
+        again = self.dry_run(models, generator)
+        expected = [("maker - pinewave - v2 (krea2)", "unchanged", ()), ("me - pine - high (krea2)", "unchanged", ()),
+                    ("me - pine - low (krea2)", "unchanged", ())]
+        self.assertEqual(expected, self.names(again))
+        # An edit of the model's other file re-assembles them all: the own names stay.
+        two = next(row for row in again if row["versionId"] == "8303")
+        self.edit(again, "830", versionId="8303", version="v2")
+        self.assertEqual(expected, self.names(again))
+        self.assertEqual("unchanged", two["status"])
+
+
+    def test_own_names_left_unticked_stay_offered_once_a_sibling_is_applied(self) -> None:
+        from test_renamer_naming import FakeGenerator, live_file, live_model, live_version, write_entry
+
+        self.base_codes.learn("Krea 2", "k2")
+        write_entry(self.lora, "me - pine - high (k2)", 830, 8301, "h1")
+        write_entry(self.lora, "me - pine - low (k2)", 830, 8302, "h2")
+        write_entry(self.lora, "me - pine - two (krea2)", 830, 8303, "h3")
+        models = {830: live_model(830, "Pinewave", "maker", "LORA", [
+            live_version(8301, "V1 - High", "Krea 2", [live_file(1, "h1")]),
+            live_version(8302, "V1 - Low", "Krea 2", [live_file(2, "h2")]),
+            live_version(8303, "v2", "Krea 2", [live_file(3, "h3")]),
+        ])}
+        generator = FakeGenerator({"Pinewave": "title: pinewave\noriginal:\nversion 1: v1\nversion 2: v1\nversion 3: v2"})
+        rows = self.dry_run(models, generator)
+        offered = [("maker - pinewave - v2 (krea2)", "change", ()), ("me - pine - high (krea2)", "change", ()),
+                   ("me - pine - low (krea2)", "change", ())]
+        self.assertEqual(offered, self.names(rows))
+        self.apply(rows, only={"8303"})  # the two own names left unticked
+        again = self.dry_run(models, generator)
+        self.assertEqual(
+            [("maker - pinewave - v2 (krea2)", "unchanged", ()), ("me - pine - high (krea2)", "change", ()),
+             ("me - pine - low (krea2)", "change", ())],
+            self.names(again),
+        )
+        # Even when the naming model now tells them apart: still the names you were shown.
+        self.cache.drop_model("830")
+        apart = FakeGenerator({"Pinewave": "title: pinewave\noriginal:\nversion 1: v1 high\nversion 2: v1 low\nversion 3: v2"})
+        self.assertEqual(
+            ["me - pine - high (krea2)", "me - pine - low (krea2)"],
+            sorted(row["newStem"] for row in self.dry_run(models, apart) if row["versionId"] != "8303"),
+        )
+
+
+class HeldFileDecisionTests(unittest.TestCase):
+    """A file held for its old code of two types (base-unsure): you pick one of its tags, or keep it as it
+    is, per file; Ask again undoes it."""
+
+    def setUp(self) -> None:
+        from comfy_updater.civitai_client import CivitaiRequestError
+        from comfy_updater.rename_store import AnswerCache
+        from test_renamer_naming import live_file, live_model, live_version, write_entry
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        data = root / "data"
+        data.mkdir()
+        self.lora = root / "loras"
+        self.roots = {"lora": [self.lora]}
+        self.decisions = DecisionStore(data)
+        self.base_codes = BaseCodeStore(data)
+        self.base_codes.learn("Flux.2 Klein 9B", "flux2k9b")
+        self.base_codes.learn("Flux.2 Klein 9B-base", "flux2k9b")
+        self.cache = AnswerCache(data)
+        # Lora\flux2, the Klein 9B home (it moves), beside Lora\anima; a file gone from Civitai in it, and
+        # one of yours without Civitai info in Lora\Mine, both ending in "flux2k9b".
+        flux2, anima, mine = self.lora / "flux2", self.lora / "anima", self.lora / "Mine"
+        versions = []
+        for n in range(1, 4):
+            write_entry(flux2, f"maker - glow - v{n} (flux2k9b)", 600, 6000 + n, f"g{n}", base="Flux.2 Klein 9B")
+            versions.append(live_version(6000 + n, f"v{n}", "Flux.2 Klein 9B", [live_file(n, f"g{n}")]))
+            write_entry(anima, f"maker - dawn - v{n} (anima)", 601, 6010 + n, f"h{n}", base="Anima")
+        write_entry(flux2, "other - gone - v1 (flux2k9b)", 602, 6021, "gz")
+        mine.mkdir()
+        (mine / "my klein (flux2k9b).safetensors").write_bytes(b"mine")
+        self.models = {
+            600: live_model(600, "Glow", "maker", "LORA", versions),
+            601: live_model(601, "Dawn", "maker", "LORA", [
+                live_version(6010 + n, f"v{n}", "Anima", [live_file(10 + n, f"h{n}")]) for n in range(1, 4)
+            ]),
+            602: CivitaiRequestError("404 Not Found.", status=404),
+        }
+
+    def dry_run(self) -> list:
+        from comfy_updater.renamer import run_dry_run
+        from test_renamer_naming import FakeClient, FakeGenerator, no_progress
+
+        generator = FakeGenerator({
+            "Glow": "title: glow\noriginal:\nversion 1: v1\nversion 2: v2\nversion 3: v3",
+            "Dawn": "title: dawn\noriginal:\nversion 1: v1\nversion 2: v2\nversion 3: v3",
+        })
+        _summary, rows = run_dry_run(
+            self.roots, FakeClient(self.models), generator, decisions=self.decisions, base_codes=self.base_codes,
+            cache=self.cache, clip_name="q.safetensors", progress=no_progress, emit=lambda row: None, control=None,
+        )
+        return rows
+
+    @staticmethod
+    def row(rows: list, start: str) -> dict:
+        return next(row for row in rows if row["oldStem"].startswith(start))
+
+    def decide(self, rows: list, file_key: str, **payload) -> list:
+        """What the panel's choice on the file does: checked, saved, the dry run planned again."""
+        payload = _normalize_decision_payload(dict(payload, jobId="j", fileKey=file_key))
+        mine = [row for row in rows if row.get("fileKey") == file_key]
+        self.assertEqual("", _tag_problem(payload, mine, self.base_codes.old_codes()))
+        save_tag_decision(self.decisions, payload)
+        return retag_rows(rows, self.decisions, self.base_codes, {}, file_key=file_key)
+
+    def test_a_tag_you_pick_renames_the_file_now_and_on_the_next_dry_run(self) -> None:
+        rows = self.dry_run()
+        gone = self.row(rows, "other - gone")
+        self.assertEqual((["base-unsure:flux2k9b"], ["flux.2-klein-9b", "flux.2-klein-9b-base"]), (gone["flags"], gone["baseTags"]))
+        changed = self.decide(rows, gone["fileKey"], tag="flux.2-klein-9b-base")
+        self.assertIn(gone, changed)
+        # Its folder moves: it goes where its tag's files go, as a named 9B-base file there would.
+        picked = ("change", "other - gone - v1 (flux.2-klein-9b-base)", str(self.lora / "flux.2-klein-9b-base"), [], True)
+        state = lambda row: (row["status"], row["newStem"], row.get("newFolder"), row["flags"], row["selected"])  # noqa: E731
+        self.assertEqual(picked, state(gone))
+        self.assertEqual(picked, state(self.row(self.dry_run(), "other - gone")))
+        # Ask again on the file: held again, now and on the next dry run.
+        self.decide(rows, gone["fileKey"], askAgain=True)
+        self.assertEqual(("kept", ["base-unsure:flux2k9b"], None), (gone["status"], gone["flags"], gone.get("tagChoice")))
+        self.assertEqual(["base-unsure:flux2k9b"], self.row(self.dry_run(), "other - gone")["flags"])
+
+    def test_a_file_you_keep_as_it_is_leaves_needs_a_look(self) -> None:
+        rows = self.dry_run()
+        mine = self.row(rows, "my klein")
+        self.assertEqual(("no-civitai-info", "", ["base-unsure:flux2k9b"]), (mine["reason"], mine["modelId"], mine["flags"]))
+        self.decide(rows, mine["fileKey"], tag="")
+        kept = ("kept", "my klein (flux2k9b)", None, [], "")
+        state = lambda row: (row["status"], row["newStem"], row.get("newFolder"), row["flags"], row.get("tagChoice"))  # noqa: E731
+        self.assertEqual(kept, state(mine))
+        self.assertEqual(kept, state(self.row(self.dry_run(), "my klein")))
+
+    def test_ask_again_on_its_model_forgets_the_tag_too(self) -> None:
+        rows = self.dry_run()
+        gone = self.row(rows, "other - gone")
+        self.decide(rows, gone["fileKey"], tag="flux.2-klein-9b")
+        model_rows = [row for row in rows if str(row.get("modelId")) == gone["modelId"]]
+        save_decision(self.decisions, {"modelId": gone["modelId"], "askAgain": True}, model_rows)
+        reassemble_rows(rows, self.decisions, self.base_codes, {}, model_id=gone["modelId"])
+        self.assertEqual(("kept", ["base-unsure:flux2k9b"]), (gone["status"], gone["flags"]))
+
+    def test_a_choice_must_be_one_of_the_tags_of_a_held_files_code(self) -> None:
+        rows = self.dry_run()
+        old = self.base_codes.old_codes()
+        gone, glow = self.row(rows, "other - gone"), self.row(rows, "maker - glow - v1")
+        self.assertTrue(_tag_problem({"fileKey": gone["fileKey"], "tag": "sdxl"}, [gone], old))
+        self.assertTrue(_tag_problem({"fileKey": glow["fileKey"], "tag": "flux.2-klein-9b"}, [glow], old))  # named
+        self.assertTrue(_tag_problem({"fileKey": "path:nowhere", "tag": ""}, [], old))
+        self.assertEqual("", _tag_problem({"fileKey": gone["fileKey"], "askAgain": True}, [gone], old))
+        self.assertEqual("", _tag_problem({"fileKey": gone["fileKey"], "tag": "FLUX.2-Klein-9B"}, [gone], old))
+        self.assertEqual({"jobId": "j", "fileKey": "f", "tag": ""}, _normalize_decision_payload({"jobId": "j", "fileKey": "f", "tag": ""}))
 
 
 class _Response:

@@ -12,9 +12,9 @@ name left in the title or version is flagged, and so is a version written
 from __future__ import annotations
 
 import re
-from typing import FrozenSet, Iterable, List, Set
+from typing import FrozenSet, Iterable, List, Optional, Set
 
-from .base_models import _FAMILY_PREFIXES, base_family
+from .base_types import is_sdxl_based
 
 GREEK = {"α": "alpha", "β": "beta", "γ": "gamma", "δ": "delta", "ω": "omega"}
 
@@ -104,8 +104,75 @@ GENERIC_BASE_WORDS = frozenset({
 })
 # What a model does ("i2v": image to video), not which base it is: never a base word.
 MODE_WORDS = frozenset({"i2v", "t2v", "ti2v", "i2i", "t2i", "v2v", "s2v"})
-# Base families whose models are SDXL-based, where a standalone "xl" names the base.
-XL_FAMILIES = frozenset({"SDXL", "Pony", "Illustrious", "NoobAI"})
+# Every prefix and family word of the old name-prefix table, kept so the
+# vocabulary of base words does not change.
+_KNOWN_BASE_WORDS: tuple[str, ...] = (
+    "stable diffusion 1",
+    "SD 1.5",
+    "stable diffusion 2",
+    "SD 2",
+    "stable diffusion 3",
+    "SD 3",
+    "sd 1",
+    "sd1",
+    "sd 2",
+    "sd2",
+    "sd 3",
+    "sd3",
+    "sdxl",
+    "SDXL",
+    "stable cascade",
+    "Stable Cascade",
+    "svd",
+    "SVD",
+    "stable video",
+    "pony",
+    "Pony",
+    "illustrious",
+    "Illustrious",
+    "noobai",
+    "NoobAI",
+    "flux",
+    "Flux",
+    "wan",
+    "Wan",
+    "zimage",
+    "Z-Image",
+    "z-image",
+    "z image",
+    "ltxv",
+    "LTXV",
+    "ltx",
+    "hunyuan",
+    "Hunyuan",
+    "qwen",
+    "Qwen",
+    "chroma",
+    "Chroma",
+    "anima",
+    "Anima",
+    "krea",
+    "Krea",
+    "minimax",
+    "MiniMax",
+    "hidream",
+    "HiDream",
+    "kolors",
+    "Kolors",
+    "aura",
+    "AuraFlow",
+    "playground",
+    "Playground",
+    "pixart",
+    "PixArt",
+    "mochi",
+    "Mochi",
+    "cogvideo",
+    "CogVideoX",
+    "open ai",
+    "OpenAI",
+    "openai",
+)
 
 _PIECE_SPLIT = re.compile(r"[\s\-_/+()\[\],（）【】「」『』]+")
 _WORD_PIECES = re.compile(r"[-_/+]")
@@ -142,28 +209,37 @@ def _words_of(*texts: str) -> Set[str]:
     return words
 
 
-def base_named_by(word: str, known_bases: dict, *, exclude: str = "") -> str:
+def _base_words(name: str, known_bases: dict, aliases: Optional[dict]) -> Set[str]:
+    """The words of a known base: its name, its code, and the other code it is known by (``aliases``)."""
+    alias = (aliases or {}).get(name) if name in known_bases else ""
+    return _words_of(name, str(known_bases.get(name) or ""), str(alias or ""))
+
+
+def base_named_by(word: str, known_bases: dict, *, exclude: str = "", aliases: Optional[dict] = None) -> str:
     """The known base model a word names ("krea2" -> "Krea 2"), or "" when it names none or several.
 
-    Base names that share one code (Krea 2, Krea 2 Turbo -> krea2) count as one.
+    Base names that share one code (Krea 2, Krea 2 Turbo -> krea-2) count as one.
+    ``aliases`` maps known bases to another code they go by (the library's code
+    from before the table, "zit" for ZImageTurbo), whose words name them too.
     """
     matches = sorted(
-        (name for name, code in known_bases.items()
-         if isinstance(name, str) and name != exclude and word and word in _words_of(name, str(code or ""))),
+        (name for name in known_bases
+         if isinstance(name, str) and name != exclude and word and word in _base_words(name, known_bases, aliases)),
         key=len,
     )
     codes = {known_bases[name] for name in matches}
     return matches[0] if len(codes) == 1 else ""
 
 
-def base_conflict(version_name: str, base_model: str, known_bases: dict) -> str:
+def base_conflict(version_name: str, base_model: str, known_bases: dict, *, aliases: Optional[dict] = None) -> str:
     """A word of the version's own name that names another base, or "".
 
     Civitai's base field is set by hand and is sometimes wrong: a version called
     "krea2 v1.0" listed as Flux.1 D. ``known_bases`` maps base-model names to
     codes (the base-code table). A word counts when it belongs to another base
     and not to this one, and the version name has no word of its own base that
-    the other lacks ("ZIT and ZIB v2" listed as ZImageBase is fine).
+    the other lacks ("ZIT and ZIB v2" listed as ZImageBase is fine). ``aliases``
+    maps known bases to another code whose words are theirs too (``base_named_by``).
     """
     if not version_name or not base_model:
         return ""
@@ -172,11 +248,11 @@ def base_conflict(version_name: str, base_model: str, known_bases: dict) -> str:
     words = written | {stem for stem in (re.sub(r"v?\d+[a-z]?\d*$", "", word) for word in written) if _vocab_word(stem)}
     if not words:
         return ""
-    own = _words_of(base_model, str(known_bases.get(base_model) or ""))
-    for other, code in known_bases.items():
+    own = _base_words(base_model, known_bases, aliases)
+    for other in known_bases:
         if not isinstance(other, str) or other == base_model:
             continue
-        theirs = _words_of(other, str(code or ""))
+        theirs = _base_words(other, known_bases, aliases)
         clash = sorted((word for word in words if word in theirs and word not in own), key=lambda w: (w not in written, w))
         if clash and not (words & (own - theirs)):
             return clash[0]  # as the name writes it, when it does
@@ -206,17 +282,16 @@ def base_vocabulary(names: Iterable[str]) -> FrozenSet[str]:
     for name in names:
         if isinstance(name, str):
             add(name)
-    for prefix, family in _FAMILY_PREFIXES:
-        for text in (prefix, family):
-            compact = _compact(text)
-            if _vocab_word(compact):
-                words.add(compact)
+    for text in _KNOWN_BASE_WORDS:
+        compact = _compact(text)
+        if _vocab_word(compact):
+            words.add(compact)
     return frozenset(words)
 
 
 def xl_is_base(base_model: str) -> bool:
     """True when the base model is SDXL-based, so a standalone "xl" names it."""
-    return base_family(base_model) in XL_FAMILIES
+    return is_sdxl_based(base_model)
 
 
 def _glued_rest_ok(rest: str, base: str, vocabulary: FrozenSet[str]) -> bool:
@@ -340,7 +415,10 @@ def users_own_words(flags: List[str], decided: Set[str], title: str, version: st
 
 
 # Hints that only tell where a part of the name came from: the file stays ticked.
-INFO_FLAG_KINDS = frozenset({"maker-from-description", "creator-from-file-name", "file-not-in-release"})
+INFO_FLAG_KINDS = frozenset(
+    {"maker-from-description", "creator-from-file-name", "file-not-in-release", "base-from-folder", "base-from-name",
+     "base-from-new-folder"}
+)
 
 
 def needs_review(flags) -> bool:

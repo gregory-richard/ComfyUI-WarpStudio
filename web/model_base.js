@@ -6,22 +6,26 @@
 import { fetchRoute } from "./api_base.js";
 import { guardHeaders } from "./request_guard.js";
 
-/** What a LoRA is filed under: what it says it is, else where it sits.
+/** What a LoRA is filed under: its base type's label, else what its sidecar
+ * calls the base, else where it sits.
  *
- * base_model comes from the .civitai.info sidecar and means the same thing in
- * anybody's collection. Folder names only mean something to whoever chose them,
- * so they are the fallback rather than the rule.
+ * The type (base_label) is the server's reading of the base: the spellings of
+ * one model design all land in one group. base_model comes from the
+ * .civitai.info sidecar and means the same thing in anybody's collection.
+ * Folder names only mean something to whoever chose them, so they are the
+ * last fallback rather than the rule.
  */
 export function groupOf(entry) {
-  return entry.base_model || entry.folder || "Unsorted";
+  return entry.base_label || entry.base_model || entry.folder || "Unsorted";
 }
 
-/** A base name the way the server files it: warp_pipe.normalise_base_model.
+/** A base name with a trailing "base" or "turbo" folded away.
  *
- * The index's base_model has been through that already, but the panel's other
- * views list Civitai's own spelling, so "ZImageTurbo" there is "ZImage" here.
- * Same rules: whitespace collapsed, a trailing "base" or "turbo" dropped with
- * the dash or space before it, and null for nothing left.
+ * The gallery's saved filters list Civitai's own spelling, so "ZImageTurbo"
+ * there matches a LoRA filed as "ZImage". It is also how two names compare
+ * when a base has no type: the types are the server's, and unknown names get
+ * the old rules. Whitespace collapsed, the word dropped with the dash or space
+ * before it, and null for nothing left.
  */
 export function normaliseBase(value) {
   if (typeof value !== "string" || !value.trim()) return null;
@@ -48,6 +52,10 @@ export function sameBase(a, b) {
  * tell" - a LoRA with no sidecar says nothing about its base, and a guess that
  * it does not fit would hide one that works.
  *
+ * When the LoRA and the model both have a base type, the types decide: the
+ * same type fits, and so does a type whose LoRAs the model accepts
+ * (base.type.loraFrom). Otherwise the names are compared, as below.
+ *
  * A base found only from the checkpoint's folder is a folder name, not a base
  * model: "moss" for Unet\moss\, which no Civitai sidecar will ever spell. Held
  * against the sidecars it matched nothing, so on a checkpoint from Hugging Face
@@ -58,9 +66,14 @@ export function sameBase(a, b) {
  */
 export function fitsBase(entry, base) {
   if (!entry || !base?.name) return null;
+  if (entry.base_type && base.type) {
+    return (
+      entry.base_type === base.type.tag || (base.type.loraFrom || []).includes(entry.base_type)
+    );
+  }
   if (base.fromFolder && sameBase(entry.folder, base.name)) return true;
   if (!entry.base_model) return null;
-  return sameBase(entry.base_model, base.name);
+  return sameBase(normaliseBase(entry.base_model), normaliseBase(base.name));
 }
 
 /** The families - as groupOf names them - holding LoRAs that fit this base,
@@ -75,9 +88,10 @@ export function fittingFamilies(entries, base) {
   return new Map([...counts.entries()].sort((a, b) => b[1] - a[1]));
 }
 
-/** The connected base, the way a sentence should name it. */
+/** The connected base, the way a sentence should name it. A type is named by
+ *  its label; a bare folder is named as a folder. */
 export function describeBase(base) {
-  return base?.fromFolder ? `a model filed under ${base.name}` : (base?.name ?? "");
+  return base?.fromFolder && !base.type ? `a model filed under ${base.name}` : (base?.name ?? "");
 }
 
 /** The model file feeding this node, found by walking back up the graph. */
@@ -110,8 +124,10 @@ export function forgetBases() {
 
 /** The base model of the file wired into this node, asked of the server.
  *
- * { name, fromFolder }, or null when nothing is known. fromFolder says the name
- * is only the folder the file sits in - see fitsBase for what that changes.
+ * { name, fromFolder, type }, or null when nothing is known. type is the base
+ * type the server found ({tag, label, loraFrom}) or null, and name is its label
+ * when there is one. fromFolder says the base is only the folder the file sits
+ * in - see fitsBase for what that changes.
  */
 export async function connectedBase(node) {
   const name = connectedModelName(node);
@@ -128,7 +144,9 @@ export async function connectedBase(node) {
       return r.json();
     });
     answered = true;
-    if (info.base_model) answer = { name: info.base_model, fromFolder: false };
+    const type = info.base_type || null;
+    const shown = type?.label ?? info.base_model;
+    if (shown) answer = { name: shown, fromFolder: info.from_folder === true, type };
   } catch {
     /* fall through to the folder, without remembering it */
   }
@@ -142,5 +160,5 @@ export async function connectedBase(node) {
  *  that way and simply matches nothing for the rest. */
 export function folderBase(modelName) {
   const parts = (modelName || "").replace(/\\/g, "/").split("/");
-  return parts.length > 1 && parts[0] ? { name: parts[0], fromFolder: true } : null;
+  return parts.length > 1 && parts[0] ? { name: parts[0], fromFolder: true, type: null } : null;
 }

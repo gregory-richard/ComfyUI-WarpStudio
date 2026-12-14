@@ -121,6 +121,19 @@ class PhaseCodes:
     def all(self) -> dict[str, str]:
         return {**self._base_codes.all(), **self._learned}
 
+    def met(self) -> dict[str, str]:
+        return {**self._base_codes.met(), **self._learned}
+
+    def raw_codes(self) -> dict[str, str]:
+        return {**self._base_codes.raw_codes(), **self._learned}
+
+    def current_tags(self) -> dict[str, str]:
+        return {**self._base_codes.current_tags(), **{code.lower(): code for code in self._learned.values()}}
+
+    def old_codes(self) -> dict[str, set[str]]:
+        learned = {code.lower() for code in self._learned.values()}
+        return {code: tags for code, tags in self._base_codes.old_codes().items() if code not in learned}
+
     def learn(self, base_model: str, code: str) -> None:
         if base_model and code:
             self._learned.setdefault(base_model, code)

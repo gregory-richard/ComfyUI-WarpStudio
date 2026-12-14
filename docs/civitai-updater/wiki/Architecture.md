@@ -20,7 +20,7 @@ The plugin has three layers:
 - `sidecar.py`: sidecar file read/write helpers and corrupt-file quarantine
 - `config_store.py`: persistent settings in `.civitai_updater/config.json`
 - `archived_updates.py`: persistent list of hidden releases in `.civitai_updater/archived_updates.json`
-- `base_models.py`: rolls Civitai base-model strings up into families for grouping
+- `base_types.py` and `base_types.json`: the table of base types (label, tag, encoder, VAE, LoRA crossovers) and the lookups over it, for grouping, tags and LoRA fit
 - `constants.py`: API URLs, supported types and extensions, sidecar suffixes, plugin version
 - `node_info.py`: the status node. ComfyUI registers it from the legacy mappings; the V3 `comfy_entrypoint` is only a fallback that ComfyUI does not reach while those mappings exist
 
