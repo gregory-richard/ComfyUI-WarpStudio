@@ -1874,9 +1874,12 @@ const HOVER_SELECT_MS = 150;
 
 function closeCardMenu() {
   if (!cardMenu) return;
-  cardMenu.menu.remove();
-  cardMenu.button.setAttribute("aria-expanded", "false");
+  const { button, menu } = cardMenu;
+  // Forgotten before it is removed: removing the focused entry fires focusout, which
+  // closes the menu too, and a second remove() would throw and drop the pick.
   cardMenu = null;
+  menu.remove();
+  button.setAttribute("aria-expanded", "false");
   document.removeEventListener("click", onCardMenuOutside, true);
   document.removeEventListener("keydown", onCardMenuKey, true);
 }
@@ -1899,7 +1902,8 @@ function toggleCardMenu(button) {
   closeCardMenu();
   if (same) return;
   const face = button.closest(".cu-u-face");
-  const row = button.closest(".cu-u-card")?.querySelector('.cu-u-row[aria-current="true"]');
+  const card = button.closest(".cu-u-card");
+  const row = card?.querySelector('.cu-u-row[aria-current="true"]');
   if (!face) return;
   const menu = document.createElement("div");
   menu.className = "cu-g-vmenu";
@@ -1907,6 +1911,7 @@ function toggleCardMenu(button) {
   menu.innerHTML = openMenuHtml(
     {
       filePath: row?.querySelector(".cu-copy-path")?.dataset.path || "",
+      ownPath: card?.querySelector(".cu-copy-path")?.dataset.path || "",
       civitaiUrl: civitaiVersionUrl(button.dataset.modelUrl || "", row?.dataset.versionId || ""),
     },
     escapeHtml
@@ -1925,10 +1930,23 @@ function toggleCardMenu(button) {
   menu.querySelector('.cu-g-vitem:not([aria-disabled="true"])')?.focus({ preventScroll: true });
 }
 
+/* Show a listed file in its folder. A panel left open while ComfyUI restarted still
+   names the old server's check: load the saved results and ask once more. */
+async function revealFile(path, jobId) {
+  try {
+    await postJson("/warp-studio/updater/reveal", { jobId, path });
+  } catch (error) {
+    if (!isLostJobError(error) || jobId !== state.checkJobId) throw error;
+    await recoverFromLostJob();
+    if (!state.checkJobId) throw error;
+    await postJson("/warp-studio/updater/reveal", { jobId: state.checkJobId, path });
+  }
+}
+
 async function revealCardFile(path) {
   if (!path || !state.checkJobId) return;
   try {
-    await postJson("/warp-studio/updater/reveal", { jobId: state.checkJobId, path });
+    await revealFile(path, state.checkJobId);
   } catch (error) {
     setStatus(error?.message || String(error), "error");
   }
@@ -3565,7 +3583,7 @@ async function copyOrReveal(target, path, jobId) {
   target.dataset.cuPending = "1";
   try {
     if (again) {
-      if (jobId) await postJson("/warp-studio/updater/reveal", { jobId, path });
+      if (jobId) await revealFile(path, jobId);
     } else {
       const copied = await copyToClipboard(path);
       show(copied ? "Copied ✓" : "Copy failed", copied ? "1" : "error");

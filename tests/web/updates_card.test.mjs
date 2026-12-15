@@ -960,6 +960,14 @@ test("openMenuHtml offers Explorer for a file and Civitai for a known model", ()
   assert.match(noFile, /data-u-reveal[^>]*aria-disabled="true"/);
   assert.match(noFile, /title="This version isn&#039;t on your drives"/);
   assert.doesNotMatch(noFile, /data-path=/);
+  // With another version on the drive, Explorer shows that file and says which;
+  // Choose source stays with the version the card shows.
+  const own = openMenuHtml({ filePath: "", ownPath: "D:\\L\\maker - v1.safetensors" }, escapeHtml);
+  assert.match(own, /data-u-reveal data-path="D:\\L\\maker - v1\.safetensors"/);
+  assert.match(own, /title="This version isn&#039;t on your drives\. Shows your maker - v1\.safetensors"/);
+  assert.doesNotMatch(own, /aria-disabled|data-u-source/);
+  // The shown version's own file comes first.
+  assert.match(openMenuHtml({ filePath: path, ownPath: "D:\\other" }, escapeHtml), new RegExp(`data-u-reveal data-path="${reEsc(escapeHtml(path))}">`));
   // A model Civitai doesn't know has no link.
   const noLink = openMenuHtml({ filePath: path, civitaiUrl: "" }, escapeHtml);
   assert.doesNotMatch(noLink, /data-u-civitai|<a /);
