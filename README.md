@@ -229,8 +229,9 @@ new** on its picture. No text wraps: a long one ends in "…", and its tooltip h
 all of it.
 
 The ↗ on the picture opens a menu for the version the card shows: **Open in
-Explorer** for its file (greyed, with the reason, for a release you haven't
-downloaded) and **Open on civitai.red** for that version's page.
+Explorer** for its file (for a release you haven't downloaded, your own file of
+that model; greyed when there is none) and **Open on civitai.red** for that
+version's page.
 
 An archived file that Civitai no longer has says **Error** (or **No match**)
 with "archived" after the date, and its tooltip gives the message. It still

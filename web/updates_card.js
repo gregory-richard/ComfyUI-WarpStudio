@@ -46,6 +46,7 @@ export const CARD_COPY = {
   chooseSource: "Choose source…",
   openOn: (host) => `Open on ${host}`,
   notOnDrive: "This version isn't on your drives",
+  showsOwn: (name) => `This version isn't on your drives. Shows your ${name}`,
 };
 
 const SEP = " · ";
@@ -71,14 +72,17 @@ export function civitaiVersionUrl(modelUrl, versionId) {
   }
 }
 
-/* The picture's open menu for the version the card shows: Explorer for its file (greyed
-   for a release not downloaded), Civitai for a model Civitai knows. */
-export function openMenuHtml({ filePath = "", civitaiUrl = "" } = {}, escapeHtml) {
+/* The picture's open menu for the version the card shows: Explorer for its file, Civitai
+   for a model Civitai knows. A release not downloaded has no file, so Explorer shows
+   ``ownPath``, the card's file of another version; greyed when there is none either. */
+export function openMenuHtml({ filePath = "", ownPath = "", civitaiUrl = "" } = {}, escapeHtml) {
   const esc = escapeHtml;
   const item = (icon, text) =>
     `<i class="pi ${icon} cu-u-oicon" aria-hidden="true"></i><span class="cu-g-vname">${esc(text)}</span>`;
-  const reveal = filePath
-    ? `<button type="button" class="cu-g-vitem" data-u-reveal data-path="${esc(filePath)}">`
+  const shown = filePath || ownPath;
+  const why = shown && !filePath ? ` title="${esc(CARD_COPY.showsOwn(shown.split(/[\\/]/).pop()))}"` : "";
+  const reveal = shown
+    ? `<button type="button" class="cu-g-vitem" data-u-reveal data-path="${esc(shown)}"${why}>`
     : `<button type="button" class="cu-g-vitem" data-u-reveal aria-disabled="true" title="${esc(CARD_COPY.notOnDrive)}">`;
   let host = "";
   try {

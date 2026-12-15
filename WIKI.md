@@ -550,9 +550,10 @@ most 42% of the card's width. A click on the picture opens it large. A card with
 more than one new release says `2 new` on its picture.
 
 The ↗ is an icon button with a menu for the version the card shows:
-**Open in Explorer** for its file (greyed, with `This version isn't on your
-drives`, for a release that isn't downloaded) and **Open on civitai.red** for
-that version's page. The menu closes on a pick, a click elsewhere, Tab out of it
+**Open in Explorer** for its file and **Open on civitai.red** for that version's
+page. For a release that isn't downloaded, Explorer shows your own file of that
+model, named in the tooltip; it is greyed, with `This version isn't on your
+drives`, only when no version is. The menu closes on a pick, a click elsewhere, Tab out of it
 or Escape, and each ↗ names its model for a screen reader. Hovering a row shows
 its version after a 150 ms rest, so passing over rows on the way to the ↗ keeps
 the version shown; the menu closes when the version changes.
