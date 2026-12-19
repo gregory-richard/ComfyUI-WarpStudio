@@ -70,7 +70,7 @@ $dst = "C:\path\to\ComfyUI\custom_nodes\civitai-updater"
 New-Item -ItemType Junction -Path $dst -Target $src
 ```
 
-Requires Python 3.9+. Pulls in `requests`, `Pillow`, `imageio-ffmpeg` (only
+Requires Python 3.10+. Pulls in `requests`, `Pillow`, `imageio-ffmpeg` (only
 to turn video previews into thumbnails) and `send2trash` (only to move the
 renamer's extra copies to the Recycle Bin).
 

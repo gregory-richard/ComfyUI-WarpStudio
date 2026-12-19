@@ -2,7 +2,6 @@ import http.client
 import importlib.util
 import inspect
 import json
-import socket
 import threading
 import urllib.error
 import urllib.request
@@ -1284,14 +1283,8 @@ def test_a_connection_that_breaks_off_is_an_error_the_user_can_read():
         pw._request("https://nano-gpt.com/api/v1/models", api_key="k", timeout=5, opener=opener)
 
 
-class _Py39Timeout(OSError):
-    """socket.timeout as Python 3.9 has it: an OSError that is not a TimeoutError."""
-
-
 @pytest.mark.parametrize("where", ["open", "url_error", "read"])
-def test_a_python_39_socket_timeout_says_the_provider_did_not_answer(monkeypatch, where):
-    monkeypatch.setattr(socket, "timeout", _Py39Timeout)
-
+def test_a_timeout_says_the_provider_did_not_answer(where):
     class _Resp:
         def __enter__(self):
             return self
@@ -1300,13 +1293,13 @@ def test_a_python_39_socket_timeout_says_the_provider_did_not_answer(monkeypatch
             return False
 
         def read(self):
-            raise _Py39Timeout("timed out")
+            raise TimeoutError("timed out")
 
     def opener(request, timeout):
         if where == "open":
-            raise _Py39Timeout("timed out")
+            raise TimeoutError("timed out")
         if where == "url_error":
-            raise urllib.error.URLError(_Py39Timeout("timed out"))
+            raise urllib.error.URLError(TimeoutError("timed out"))
         return _Resp()
 
     with pytest.raises(pw.PromptWriterError, match=r"did not answer within 5 s"):

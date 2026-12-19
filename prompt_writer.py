@@ -19,16 +19,14 @@ import math
 import mimetypes
 import os
 import re
-import socket
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +96,7 @@ def _host(url: str) -> str:
         return ""
 
 
-def key_for(url: str, env: Mapping[str, str], key_file: Optional[Path]) -> Optional[str]:
+def key_for(url: str, env: Mapping[str, str], key_file: Path | None) -> str | None:
     """The API key for the host of ``url``, or None. Keys are bound to hosts."""
     host = _host(url)
     if not host:
@@ -167,7 +165,7 @@ def _is_local(host: str) -> bool:
     )
 
 
-def check_provider(base_url: str, key_file: Optional[Path], *, this_pc: bool = False) -> None:
+def check_provider(base_url: str, key_file: Path | None, *, this_pc: bool = False) -> None:
     """Refuse a provider the user never chose: only NanoGPT, this computer, or a saved key's host.
 
     The address comes from ComfyUI's settings, which other code can change; a key can
@@ -229,7 +227,7 @@ def _web_opener() -> urllib.request.OpenerDirector:
 _open = _web_opener().open
 
 
-def _scrub(text: str, api_key: Optional[str]) -> str:
+def _scrub(text: str, api_key: str | None) -> str:
     if api_key:
         text = text.replace(api_key, "***")
     return text
@@ -252,16 +250,11 @@ def _error_message(code: int, raw: bytes) -> str:
     return f"HTTP {code}: {text[:300] or 'no response body'}"
 
 
-def _is_timeout(exc: BaseException) -> bool:
-    # Python 3.9's socket.timeout is an OSError but not yet a TimeoutError (3.10 made them one).
-    return isinstance(exc, (TimeoutError, socket.timeout))
-
-
 def _broke_off(
-    host: str, exc: Exception, api_key: Optional[str], timeout: float
+    host: str, exc: Exception, api_key: str | None, timeout: float
 ) -> "PromptWriterError":
     """A connection that failed while the answer was being read."""
-    if _is_timeout(exc):
+    if isinstance(exc, TimeoutError):
         return PromptWriterError(f"{host} did not answer within {timeout} s")
     return PromptWriterError(
         _scrub(f"The connection to {host} broke off ({type(exc).__name__})", api_key)
@@ -308,18 +301,18 @@ def _send(url, *, api_key, body=None, timeout, opener):
         raise PromptWriterError(_scrub(_error_message(exc.code, raw), api_key)) from None
     except urllib.error.URLError as exc:
         reason = getattr(exc, "reason", exc)
-        if _is_timeout(reason):
+        if isinstance(reason, TimeoutError):
             raise _broke_off(host, reason, api_key, timeout) from None
         raise PromptWriterError(_scrub(f"Could not reach {host}: {reason}", api_key)) from None
     except http.client.HTTPException as exc:
         raise _broke_off(host, exc, api_key, timeout) from None
     except OSError as exc:
-        if _is_timeout(exc):
+        if isinstance(exc, TimeoutError):
             raise _broke_off(host, exc, api_key, timeout) from None
         raise PromptWriterError(_scrub(f"Could not reach {host}: {exc}", api_key)) from None
 
 
-def _price(value) -> Optional[float]:
+def _price(value) -> float | None:
     if value is None or isinstance(value, bool):
         return None
     try:
@@ -360,7 +353,7 @@ def _endpoint(base_url: str, path: str) -> str:
 def list_models(
     base_url: str,
     *,
-    api_key: Optional[str],
+    api_key: str | None,
     refresh: bool = False,
     opener=_open,
 ) -> list:
@@ -379,7 +372,7 @@ def list_models(
     return models
 
 
-def _folder(folder: Optional[str]) -> Path:
+def _folder(folder: str | None) -> Path:
     if not folder or not str(folder).strip():
         raise PromptWriterError(f"Set the system prompt folder in Settings ({SETTING_DIR})")
     text = str(folder).strip()
@@ -401,7 +394,7 @@ def _prompt_version(name: str) -> tuple:
     return tuple(int(part) for part in found[-1].split(".")) if found else ()
 
 
-def prompt_settings(settings, *, this_pc: bool, folder_file: Optional[Path]) -> dict:
+def prompt_settings(settings, *, this_pc: bool, folder_file: Path | None) -> dict:
     """``settings`` with the system prompt folder this request may read.
 
     The folder comes from ComfyUI's settings, which any client can change. A browser
@@ -440,7 +433,7 @@ def save_prompt_folder(folder_file: Path, folder: str) -> dict:
     return {"folder": folder}
 
 
-def _settings_folder(settings) -> Optional[str]:
+def _settings_folder(settings) -> str | None:
     """The system prompt folder of ``prompt_settings``' result; raises when it may not be read."""
     settings = settings or {}
     refused = settings.get(_FOLDER_REFUSED)
@@ -449,13 +442,13 @@ def _settings_folder(settings) -> Optional[str]:
     return settings.get(SETTING_DIR)
 
 
-def _same_folder(one: Optional[str], other: Optional[str]) -> bool:
+def _same_folder(one: str | None, other: str | None) -> bool:
     if not one or not other:
         return False
     return os.path.normcase(os.path.normpath(one)) == os.path.normcase(os.path.normpath(other))
 
 
-def _remembered_folder(folder_file: Path) -> Optional[str]:
+def _remembered_folder(folder_file: Path) -> str | None:
     try:
         data = json.loads(Path(folder_file).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -475,7 +468,7 @@ def _remember_folder(folder_file: Path, folder: str) -> None:
         logger.warning("Prompt Writer: could not remember the system prompt folder", exc_info=True)
 
 
-def system_prompt_names(folder: Optional[str]) -> list:
+def system_prompt_names(folder: str | None) -> list:
     """The .txt files in the folder: newest version first, unversioned names last."""
     path = _folder(folder)
     names = sorted(
@@ -487,7 +480,7 @@ def system_prompt_names(folder: Optional[str]) -> list:
     return versioned + [name for name in names if not _prompt_version(name)]
 
 
-def read_system_prompt(folder: Optional[str], name: str) -> str:
+def read_system_prompt(folder: str | None, name: str) -> str:
     path = _folder(folder)
     name = name or ""
     if not name or "/" in name or "\\" in name or ".." in name or not name.lower().endswith(".txt"):
@@ -504,7 +497,7 @@ def read_system_prompt(folder: Optional[str], name: str) -> str:
 def build_messages(
     system: str,
     idea: str,
-    previous_result: Optional[str],
+    previous_result: str | None,
     image_data_urls: list,
     turns=(),
 ) -> list:
@@ -718,7 +711,7 @@ def _read_stream(resp, on_delta, stopped) -> dict:
     return {"choices": [{"message": message}], "usage": usage}
 
 
-def cost_of(payload: dict, model: Optional[dict]) -> Optional[float]:
+def cost_of(payload: dict, model: dict | None) -> float | None:
     """USD: the provider's own figure if it sends one, else usage x listed prices."""
     usage = payload.get("usage") if isinstance(payload, dict) else None
     if not isinstance(usage, dict):
@@ -746,16 +739,16 @@ def write(
     system: str,
     temperature: float,
     idea: str,
-    previous_result: Optional[str],
+    previous_result: str | None,
     image_data_urls: list,
     *,
-    api_key: Optional[str],
-    model: Optional[dict],
+    api_key: str | None,
+    model: dict | None,
     opener=_open,
     turns=(),
     on_delta=None,
     stopped=None,
-    reasoning_effort: Optional[str] = None,
+    reasoning_effort: str | None = None,
 ) -> dict:
     """Streamed when the server streams: `on_delta(thinking, text, tokens)` hears each piece,
     and `stopped()` returning true ends the request."""
@@ -833,7 +826,7 @@ def make_title(
     model_id: str,
     source: str,
     *,
-    api_key: Optional[str],
+    api_key: str | None,
     opener=_open,
     system: str = TITLE_SYSTEM,
 ) -> str:
@@ -897,7 +890,7 @@ def _clean_triggers(raw) -> list:
     return kept
 
 
-def _clean_lora(raw) -> Optional[dict]:
+def _clean_lora(raw) -> dict | None:
     title = (
         _one_line(raw["title"])
         if isinstance(raw, dict) and isinstance(raw.get("title"), str)
@@ -910,7 +903,7 @@ def _list_of(raw) -> list:
     return raw if isinstance(raw, list) else []
 
 
-def clean_loras(raw) -> Optional[dict]:
+def clean_loras(raw) -> dict | None:
     """The `loras` of a request, fit to go in a prompt. None means it was not sent."""
     if not isinstance(raw, dict):
         return None
@@ -1022,7 +1015,7 @@ def split_suggestions(text: str, valid_refs, limit: int = MAX_SUGGESTIONS) -> tu
     return "\n".join(lines[:at]).strip(), found
 
 
-def split_question(text: str) -> Optional[str]:
+def split_question(text: str) -> str | None:
     """The question, when the reply starts with the marker; None when the reply is a prompt."""
     lines = text.split("\n")
     first = next((i for i, line in enumerate(lines) if line.strip()), None)
@@ -1056,7 +1049,7 @@ def _turns(raw) -> list:
 # --- request handling (no aiohttp) -----------------------------------------
 
 
-def _key_or_error(base_url: str, env, key_file, this_pc: bool = False) -> Optional[str]:
+def _key_or_error(base_url: str, env, key_file, this_pc: bool = False) -> str | None:
     check_provider(base_url, key_file, this_pc=this_pc)
     key = key_for(base_url, env, key_file)
     if key is None and _host(base_url) in NANOGPT_HOSTS:
@@ -1118,7 +1111,7 @@ def handle_system_prompts(settings: dict) -> dict:
         return {"error": str(exc)}
 
 
-def _image_data_url(reference: str, image_path: Callable[[str], Optional[str]]) -> str:
+def _image_data_url(reference: str, image_path: Callable[[str], str | None]) -> str:
     bare = reference.split(" [")[0]
     if ".." in bare or bare.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", bare):
         raise PromptWriterError(f"Not a reference image name: {reference}")
@@ -1151,7 +1144,7 @@ _LOG_LOCK = threading.Lock()
 _WORKERS: set = set()
 
 
-def append_log(path: Optional[Path], entry: dict, rotate: bool = False) -> None:
+def append_log(path: Path | None, entry: dict, rotate: bool = False) -> None:
     """One line of the request log, written at once. A request's line may move a full
     log aside to .1 first, so a request and its result stay in one file. A log that
     cannot be written is only warned about: it never stops a write."""
@@ -1181,14 +1174,14 @@ def handle_write(
     body: dict,
     *,
     env,
-    key_file: Optional[Path],
+    key_file: Path | None,
     settings: dict,
-    image_path: Callable[[str], Optional[str]],
+    image_path: Callable[[str], str | None],
     this_pc: bool = False,
     opener=_open,
     on_delta=None,
     stopped=None,
-    log_path: Optional[Path] = None,
+    log_path: Path | None = None,
 ) -> dict:
     key = None
     request_id = None
@@ -1429,7 +1422,7 @@ def save_chats(path: Path, incoming, now_ms: float) -> dict:
     return merged
 
 
-def _comfy_chats_file(request) -> Optional[str]:
+def _comfy_chats_file(request) -> str | None:
     """Where ComfyUI's own /userdata route keeps the chat file for the user of this request."""
     from server import PromptServer  # type: ignore
 
@@ -1518,7 +1511,7 @@ def register(
     folder_file = Path(user_dir) / FOLDER_FILE_NAME
     chats_file = chats_path or _comfy_chats_file
 
-    def elsewhere(request) -> Optional[str]:
+    def elsewhere(request) -> str | None:
         """Why ``request`` is not from this PC, or None."""
         return this_pc_rejection(request) if this_pc_rejection is not None else ELSEWHERE_ERROR
 

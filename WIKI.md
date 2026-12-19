@@ -58,7 +58,7 @@ in rather than copying — see [Development](#setting-up).
 
 ### What it needs
 
-ComfyUI and Python 3.9 or newer. The nodes use only what ships with ComfyUI
+ComfyUI and Python 3.10 or newer. The nodes use only what ships with ComfyUI
 (`Pillow`, `aiohttp`, `torch`). The Warp Studio panel adds `requests`, `Pillow`,
 `imageio-ffmpeg` (only to turn video previews into thumbnails) and `send2trash`
 (only to move the renamer's extra copies to the Recycle Bin). The registry

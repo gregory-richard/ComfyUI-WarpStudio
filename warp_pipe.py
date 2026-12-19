@@ -11,7 +11,7 @@ import urllib.parse
 import uuid
 from collections import deque
 from datetime import datetime, timezone
-from typing import Any, ClassVar, Optional
+from typing import Any, ClassVar
 
 try:
     from .comfy_updater import model_files
@@ -231,7 +231,7 @@ def coerce_sampler(name: str) -> str:
 
 
 def _validate_linked_input_types(
-    input_types: Optional[dict[str, Any]],
+    input_types: dict[str, Any] | None,
     declared_inputs: dict[str, tuple],
     relaxed_inputs: set[str],
 ):
@@ -270,7 +270,7 @@ def _validate_linked_input_types(
 WARP_VALUES_KEY = "values"
 
 
-def warp_signal_values(warp: Any, consequence: str) -> Optional[dict[str, Any]]:
+def warp_signal_values(warp: Any, consequence: str) -> dict[str, Any] | None:
     """The bundle a WARPPIPE signal carries, or None when there is none.
 
     No warp connected is not worth a warning; anything else without a bundle is,
@@ -532,29 +532,29 @@ class Warp:
 
     def warp(
         self,
-        warp: Optional[dict[str, Any]] = None,
-        image: Optional[Any] = None,
-        mask: Optional[Any] = None,
-        model_1: Optional[Any] = None,
-        model_2: Optional[Any] = None,
-        clip: Optional[Any] = None,
-        clip_vision: Optional[Any] = None,
-        vae: Optional[Any] = None,
-        conditioning_positive: Optional[Any] = None,
-        conditioning_negative: Optional[Any] = None,
-        latent: Optional[Any] = None,
-        prompt_positive: Optional[str] = None,
-        prompt_negative: Optional[str] = None,
-        batch_size: Optional[int] = None,
-        seed: Optional[int] = None,
-        steps_1: Optional[int] = None,
-        steps_2: Optional[int] = None,
-        steps_3: Optional[int] = None,
-        cfg: Optional[float] = None,
-        sampler_name: Optional[str] = None,
-        scheduler: Optional[str] = None,
-        width: Optional[int] = None,
-        height: Optional[int] = None,
+        warp: dict[str, Any] | None = None,
+        image: Any | None = None,
+        mask: Any | None = None,
+        model_1: Any | None = None,
+        model_2: Any | None = None,
+        clip: Any | None = None,
+        clip_vision: Any | None = None,
+        vae: Any | None = None,
+        conditioning_positive: Any | None = None,
+        conditioning_negative: Any | None = None,
+        latent: Any | None = None,
+        prompt_positive: str | None = None,
+        prompt_negative: str | None = None,
+        batch_size: int | None = None,
+        seed: int | None = None,
+        steps_1: int | None = None,
+        steps_2: int | None = None,
+        steps_3: int | None = None,
+        cfg: float | None = None,
+        sampler_name: str | None = None,
+        scheduler: str | None = None,
+        width: int | None = None,
+        height: int | None = None,
     ) -> tuple:
         # A copy: the upstream bundle is shared with every other reader of it.
         upstream = warp_signal_values(warp, "Starting from empty values.")
@@ -669,7 +669,7 @@ class Unwarp:
         """Return a tuple of None values for all expected outputs"""
         return (None,) * len(self.RETURN_TYPES)
 
-    def unwarp(self, warp: Optional[dict[str, Any]] = None) -> tuple:
+    def unwarp(self, warp: dict[str, Any] | None = None) -> tuple:
         data = warp_signal_values(warp, "Returning empty values.")
         if data is None:
             return self._return_empty_values()
@@ -1055,7 +1055,7 @@ _hash_cache_lock = threading.Lock()
 _hash_cache_loaded = False
 
 
-def _hash_cache_path() -> Optional[str]:
+def _hash_cache_path() -> str | None:
     """Writable location for the hash cache, or None when running outside ComfyUI."""
     try:
         import folder_paths
@@ -1130,7 +1130,7 @@ def _persist_hash_cache() -> None:
     _write_atomically(path, write)
 
 
-def _cache_key(file_path: str) -> Optional[str]:
+def _cache_key(file_path: str) -> str | None:
     """Identify a file by path, size and mtime so a replaced file re-hashes."""
     try:
         stat = os.stat(file_path)
@@ -1139,7 +1139,7 @@ def _cache_key(file_path: str) -> Optional[str]:
     return f"{os.path.abspath(file_path)}|{stat.st_size}|{int(stat.st_mtime)}"
 
 
-def sha256_file(file_path: str, chunk_size: int = 1024 * 1024) -> Optional[str]:
+def sha256_file(file_path: str, chunk_size: int = 1024 * 1024) -> str | None:
     """SHA256 of a file, cached on disk. Returns None if the file cannot be read."""
     key = _cache_key(file_path)
     if key is None:
@@ -1167,7 +1167,7 @@ def sha256_file(file_path: str, chunk_size: int = 1024 * 1024) -> Optional[str]:
     return value
 
 
-def read_civitai_sidecar(file_path: str) -> Optional[dict[str, Any]]:
+def read_civitai_sidecar(file_path: str) -> dict[str, Any] | None:
     """Read the .civitai.info sidecar written by Civitai Updater and similar tools."""
     base, _ = os.path.splitext(file_path)
     sidecar = base + CIVITAI_INFO_SUFFIX
@@ -1182,7 +1182,7 @@ def read_civitai_sidecar(file_path: str) -> Optional[dict[str, Any]]:
     return payload if isinstance(payload, dict) else None
 
 
-def _sha256_from_sidecar(payload: dict[str, Any]) -> Optional[str]:
+def _sha256_from_sidecar(payload: dict[str, Any]) -> str | None:
     for entry in payload.get("files") or ():
         if not isinstance(entry, dict):
             continue
@@ -1194,7 +1194,7 @@ def _sha256_from_sidecar(payload: dict[str, Any]) -> Optional[str]:
     return None
 
 
-def model_autov2(file_path: Optional[str]) -> Optional[str]:
+def model_autov2(file_path: str | None) -> str | None:
     """AutoV2 for a model file: the sidecar's SHA256 when present, else hash it."""
     if not file_path:
         return None
@@ -1228,7 +1228,7 @@ def _within(root: str, path: str) -> bool:
         return False
 
 
-def _resolve_model_path(folder: str, name: Optional[str]) -> Optional[str]:
+def _resolve_model_path(folder: str, name: str | None) -> str | None:
     """The file ``name`` names in one of ComfyUI's ``folder`` folders, never a path outside them."""
     if not _safe_model_name(name):
         return None
@@ -1263,7 +1263,7 @@ def _as_float(value: Any, default: float = 1.0) -> float:
         return default
 
 
-def extract_lora_tags(text: Optional[str]) -> list[tuple[str, float]]:
+def extract_lora_tags(text: str | None) -> list[tuple[str, float]]:
     """Pull <lora:name:weight> tags out of prompt text."""
     if not isinstance(text, str):
         return []
@@ -1295,7 +1295,7 @@ MODEL_SUFFIXES: tuple[str, ...] = (
 )
 
 
-def model_named_by(inputs: dict[str, Any]) -> Optional[str]:
+def model_named_by(inputs: dict[str, Any]) -> str | None:
     """The model file a loader names, however that loader spells its input.
 
     ``ckpt_name`` and ``unet_name`` are tried first because they cost nothing:
@@ -1329,7 +1329,7 @@ def model_named_by(inputs: dict[str, Any]) -> Optional[str]:
 _SWITCH_INPUT_RE = re.compile(r"input(\d+)$")
 
 
-def _literal_int(graph: dict[str, Any], value: Any) -> Optional[int]:
+def _literal_int(graph: dict[str, Any], value: Any) -> int | None:
     """An integer written on the graph, directly or one link away.
 
     A switch's selector is usually not a number sitting on the switch: it is
@@ -1354,7 +1354,7 @@ def _literal_int(graph: dict[str, Any], value: Any) -> Optional[int]:
     return None
 
 
-def switch_choice(graph: dict[str, Any], node: dict[str, Any]) -> Optional[str]:
+def switch_choice(graph: dict[str, Any], node: dict[str, Any]) -> str | None:
     """For a node that picks one of its inputs at run time, the one it picks.
 
     A switch names its inputs input1..inputN and carries a `select` saying which
@@ -1377,7 +1377,7 @@ def switch_choice(graph: dict[str, Any], node: dict[str, Any]) -> Optional[str]:
     return name if name in inputs else None
 
 
-def trace_upstream(graph: dict[str, Any], start_id: Optional[str]) -> Optional[dict[str, int]]:
+def trace_upstream(graph: dict[str, Any], start_id: str | None) -> dict[str, int] | None:
     """Node ids that feed the given node, mapped to how far back each one is.
 
     A large workflow holds many loaders behind switches and subgraphs; only the
@@ -1445,9 +1445,9 @@ def _lora_strength(inputs: dict[str, Any], suffix: str = "") -> float:
 
 
 def collect_graph_resources(
-    prompt_graph: Optional[dict[str, Any]],
-    start_id: Optional[str] = None,
-) -> tuple[Optional[str], list[tuple[str, float]]]:
+    prompt_graph: dict[str, Any] | None,
+    start_id: str | None = None,
+) -> tuple[str | None, list[tuple[str, float]]]:
     """Find the model and LoRAs that produced the image being saved.
 
     Handles ComfyUI's own loaders, UNet/diffusion and GGUF loaders, loaders from
@@ -1532,7 +1532,7 @@ def collect_graph_resources(
     return model_name, deduped
 
 
-def resolve_model_file(name: Optional[str]) -> Optional[str]:
+def resolve_model_file(name: str | None) -> str | None:
     """Locate a model file across the folder types different loaders use."""
     if not name:
         return None
@@ -1552,16 +1552,16 @@ def _lora_display_name(name: str) -> str:
 def build_civitai_parameters(
     positive: str = "",
     negative: str = "",
-    steps: Optional[int] = None,
-    sampler_name: Optional[str] = None,
-    scheduler: Optional[str] = None,
-    cfg: Optional[float] = None,
-    seed: Optional[int] = None,
-    width: Optional[int] = None,
-    height: Optional[int] = None,
-    model_name: Optional[str] = None,
-    model_hash: Optional[str] = None,
-    loras: Optional[list[tuple[str, float, Optional[str]]]] = None,
+    steps: int | None = None,
+    sampler_name: str | None = None,
+    scheduler: str | None = None,
+    cfg: float | None = None,
+    seed: int | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    model_name: str | None = None,
+    model_hash: str | None = None,
+    loras: list[tuple[str, float, str | None]] | None = None,
 ) -> str:
     """Assemble the A1111-style parameters block that Civitai parses."""
     loras = loras or []
@@ -1619,7 +1619,7 @@ def build_civitai_parameters(
     return "\n".join(lines)
 
 
-def trigger_words_in(payload: Optional[dict[str, Any]]) -> list[str]:
+def trigger_words_in(payload: dict[str, Any] | None) -> list[str]:
     """Trigger words out of a sidecar that has already been read.
 
     Split from the reading so a caller holding the payload does not open and
@@ -1637,7 +1637,7 @@ def trigger_words_in(payload: Optional[dict[str, Any]]) -> list[str]:
     return words
 
 
-def civitai_trigger_words(file_path: Optional[str]) -> list[str]:
+def civitai_trigger_words(file_path: str | None) -> list[str]:
     """Trigger words for a model, from its .civitai.info sidecar."""
     if not file_path:
         return []
@@ -1664,9 +1664,9 @@ def _normalise(value: str) -> str:
 
 def resolve_lora_name(
     query: str,
-    candidates: Optional[list[str]] = None,
+    candidates: list[str] | None = None,
     strict: bool = False,
-) -> Optional[str]:
+) -> str | None:
     """Match what a tag names against the LoRAs on disk.
 
     Tried in order: the full name, the filename without folder or extension,
@@ -1765,21 +1765,21 @@ _TIDY = (
 )
 
 
-def strip_comments(text: Optional[str]) -> str:
+def strip_comments(text: str | None) -> str:
     """Remove // notes. They are for the person writing the prompt, not the model."""
     if not isinstance(text, str):
         return ""
     return _COMMENT_RE.sub("", text)
 
 
-def strip_lora_tags(text: Optional[str]) -> str:
+def strip_lora_tags(text: str | None) -> str:
     """Remove <lora:...> tags, leaving the prompt that should be encoded."""
     if not isinstance(text, str):
         return ""
     return _LORA_TAG_RE.sub("", text)
 
 
-def clean_prompt(text: Optional[str]) -> str:
+def clean_prompt(text: str | None) -> str:
     """The prompt as the encoder should see it: no tags, no notes, no debris.
 
     Removing a tag from the middle of a sentence leaves gaps behind it - a space
@@ -1956,7 +1956,7 @@ class WarpLoraPrompt:
         return resolved, trigger_words
 
     @staticmethod
-    def patch(model: Optional[Any], clip: Optional[Any], resolved: list[dict[str, Any]]) -> tuple:
+    def patch(model: Any | None, clip: Any | None, resolved: list[dict[str, Any]]) -> tuple:
         """Apply one stack of LoRAs to one model, and to the clip if given.
 
         Passing clip=None patches the model alone and returns None for the clip,
@@ -2001,9 +2001,9 @@ class WarpLoraPrompt:
         loras: str = "",
         loras_2_on: bool = False,
         loras_2: str = "",
-        model: Optional[Any] = None,
-        model_2: Optional[Any] = None,
-        clip: Optional[Any] = None,
+        model: Any | None = None,
+        model_2: Any | None = None,
+        clip: Any | None = None,
     ) -> tuple:
         # A tag that cannot be resolved fails the run: generating without a
         # LoRA the prompt asked for produces a wrong image and wrong metadata.
@@ -2061,14 +2061,14 @@ _DATE_FIELD_RE = re.compile("|".join(sorted(_DATE_FIELDS, key=len, reverse=True)
 _ILLEGAL_IN_FILENAME = str.maketrans({c: "-" for c in '<>:"|?*'})
 
 
-def format_date_pattern(pattern: str, now: Optional[time.struct_time] = None) -> str:
+def format_date_pattern(pattern: str, now: time.struct_time | None = None) -> str:
     """Render one %date:...% body, e.g. "yy-MM-dd hh-mm-ss" -> "26-08-28 17-28-56"."""
     stamp = now or time.localtime()
     rendered = _DATE_FIELD_RE.sub(lambda m: _DATE_FIELDS[m.group(0)](stamp), pattern)
     return rendered.translate(_ILLEGAL_IN_FILENAME)
 
 
-def expand_filename_prefix(prefix: str, now: Optional[time.struct_time] = None) -> str:
+def expand_filename_prefix(prefix: str, now: time.struct_time | None = None) -> str:
     """Expand every %date:FORMAT% in a filename prefix."""
     if not prefix or "%date:" not in prefix:
         return prefix
@@ -2105,7 +2105,7 @@ _BASE_TAIL_RE = re.compile(r"\s*\(([^()]+)\)\s*$")
 _VERSION_RE = re.compile(r"^(v[\d.]+\S*|beta|alpha|final|nano|slim|low|high|full|exp)\b", re.I)
 
 
-def parse_lora_filename(name: str) -> dict[str, Optional[str]]:
+def parse_lora_filename(name: str) -> dict[str, str | None]:
     """Split a LoRA filename into the parts worth showing separately."""
     folder = ""
     normalised = name.replace("\\", "/")
@@ -2138,7 +2138,7 @@ def parse_lora_filename(name: str) -> dict[str, Optional[str]]:
     }
 
 
-def _collapse_base_model(value: Optional[str]) -> Optional[str]:
+def _collapse_base_model(value: str | None) -> str | None:
     """Civitai's base-model spelling with its whitespace tidied, and nothing else.
 
     Grouping and matching go by base type (comfy_updater.base_types), which
@@ -2150,7 +2150,7 @@ def _collapse_base_model(value: Optional[str]) -> Optional[str]:
     return re.sub(r"\s+", " ", value.strip())
 
 
-def _base_type_of(base_model: Optional[str], name: str):
+def _base_type_of(base_model: str | None, name: str):
     """(type, from_folder) of a file: its filename's tag, else its sidecar's base,
     else a tag-named first folder.
 
@@ -2187,7 +2187,7 @@ def model_base_info(name: str) -> dict[str, Any]:
     }
 
 
-def find_model_path(name: str) -> Optional[str]:
+def find_model_path(name: str) -> str | None:
     """Locate a model by name across the folders different loaders use."""
     for folder in ("loras", "checkpoints", "diffusion_models", "unet", "embeddings"):
         path = _resolve_model_path(folder, name)
@@ -2196,7 +2196,7 @@ def find_model_path(name: str) -> Optional[str]:
     return None
 
 
-def lora_preview_path(model_path: Optional[str]) -> Optional[str]:
+def lora_preview_path(model_path: str | None) -> str | None:
     """The preview image sitting beside a model file, if there is one."""
     if not model_path:
         return None
@@ -2208,7 +2208,7 @@ def lora_preview_path(model_path: Optional[str]) -> Optional[str]:
     return None
 
 
-def _sidecar_title(payload: Optional[dict[str, Any]]) -> Optional[str]:
+def _sidecar_title(payload: dict[str, Any] | None) -> str | None:
     """The name Civitai gives the model, which beats guessing from a filename."""
     model = (payload or {}).get("model")
     name = model.get("name") if isinstance(model, dict) else None
@@ -2223,7 +2223,7 @@ def _sidecar_title(payload: Optional[dict[str, Any]]) -> Optional[str]:
 CIVITAI_SITE = "https://civitai.red"
 
 
-def _civitai_url(payload: Optional[dict[str, Any]]) -> Optional[str]:
+def _civitai_url(payload: dict[str, Any] | None) -> str | None:
     """The page this file came from, so a row can link back to it."""
     model_id = (payload or {}).get("modelId")
     version_id = (payload or {}).get("id")
@@ -2233,14 +2233,14 @@ def _civitai_url(payload: Optional[dict[str, Any]]) -> Optional[str]:
     return f"{url}?modelVersionId={version_id}" if isinstance(version_id, int) else url
 
 
-def _sidecar_base_model(payload: Optional[dict[str, Any]]) -> Optional[str]:
+def _sidecar_base_model(payload: dict[str, Any] | None) -> str | None:
     if not payload:
         return None
     value = payload.get("baseModel")
     return value if isinstance(value, str) and value else None
 
 
-def _thumbnail_dir() -> Optional[str]:
+def _thumbnail_dir() -> str | None:
     cache = _hash_cache_path()
     if not cache:
         return None
@@ -2252,7 +2252,7 @@ def _thumbnail_dir() -> Optional[str]:
     return directory
 
 
-def thumbnail_for(preview_path: str) -> Optional[str]:
+def thumbnail_for(preview_path: str) -> str | None:
     """Path to a cached thumbnail, building it on first request.
 
     Keyed by path, size and mtime, so replacing a preview refreshes it.
@@ -2315,11 +2315,11 @@ def lora_index() -> list[dict[str, Any]]:
     return model_index("loras")
 
 
-def _int_or_none(value: Any) -> Optional[int]:
+def _int_or_none(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _sidecar_published(payload: dict[str, Any]) -> Optional[str]:
+def _sidecar_published(payload: dict[str, Any]) -> str | None:
     """When Civitai published the version, as written; its creation time when that is all there is."""
     for key in ("publishedAt", "createdAt"):
         value = payload.get(key)
@@ -2328,7 +2328,7 @@ def _sidecar_published(payload: dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _added_time(path: Optional[str]) -> Optional[str]:
+def _added_time(path: str | None) -> str | None:
     """The weights file's modification time as ISO-8601 UTC; None when there is no file."""
     if not path:
         return None
@@ -2340,8 +2340,8 @@ def _added_time(path: Optional[str]) -> Optional[str]:
 
 def _index_entry(
     name: str,
-    path: Optional[str],
-    payload: Optional[dict[str, Any]],
+    path: str | None,
+    payload: dict[str, Any] | None,
     folder_key: str,
     thumb_kind: str,
 ) -> dict[str, Any]:
@@ -2431,7 +2431,7 @@ def missing_lora_index() -> list[dict[str, Any]]:
     return entries
 
 
-def thumbnail_source(name: str, kind: str) -> Optional[str]:
+def thumbnail_source(name: str, kind: str) -> str | None:
     """The preview image a thumbnail request names, or None.
 
     ``name`` must be a model file: the picture served is always the one beside it,
@@ -2543,7 +2543,7 @@ def _register_prompt_writer_routes(routes, web, instance) -> None:
         except Exception:
             return {}
 
-    def image_path(name: str) -> Optional[str]:
+    def image_path(name: str) -> str | None:
         # Only files inside ComfyUI's input/output/temp folders; a shared
         # workflow must not be able to send an arbitrary file to a provider.
         try:
@@ -2697,17 +2697,17 @@ class SaveImageCivitai:
             },
         }
 
-    def _warp_values(self, warp: Optional[dict[str, Any]]) -> dict[str, Any]:
+    def _warp_values(self, warp: dict[str, Any] | None) -> dict[str, Any]:
         values = warp_signal_values(warp, "Saving without it.")
         return dict(values) if values is not None else {}
 
     def build_metadata(
         self,
-        warp: Optional[dict[str, Any]] = None,
-        prompt: Optional[dict[str, Any]] = None,
-        width: Optional[int] = None,
-        height: Optional[int] = None,
-        unique_id: Optional[str] = None,
+        warp: dict[str, Any] | None = None,
+        prompt: dict[str, Any] | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        unique_id: str | None = None,
     ) -> str:
         """Resolve every resource and return the parameters block.
 
@@ -2776,10 +2776,10 @@ class SaveImageCivitai:
         embed_workflow: bool = True,
         file_format: str = "png",
         preview: bool = True,
-        warp: Optional[dict[str, Any]] = None,
-        prompt: Optional[dict[str, Any]] = None,
-        extra_pnginfo: Optional[dict[str, Any]] = None,
-        unique_id: Optional[str] = None,
+        warp: dict[str, Any] | None = None,
+        prompt: dict[str, Any] | None = None,
+        extra_pnginfo: dict[str, Any] | None = None,
+        unique_id: str | None = None,
     ) -> dict[str, Any]:
         if images is None or len(images) == 0:
             # Nothing arrived. This is not an error - a bypassed branch upstream
@@ -3020,7 +3020,7 @@ if ENABLE_V3_NODES:
             )
 
         @classmethod
-        def execute(cls, warp: Optional[dict[str, Any]] = None) -> io.NodeOutput:
+        def execute(cls, warp: dict[str, Any] | None = None) -> io.NodeOutput:
             return io.NodeOutput(*Unwarp().unwarp(warp))
 
     class WarpProviderV3(io.ComfyNode):
