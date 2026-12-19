@@ -479,7 +479,7 @@ The tab lists the library the Prompt + LoRAs node already uses, and changes noth
 
 The Updates tab checks the models on your disk against their Civitai releases, and tells you which ones have moved on without you. It reads what you already have, model files and their `.civitai.info` sidecars, identifies each by SHA256 hash and lists only the models with a newer release. Checking downloads no model and touches no model file; it only writes `.civitai.info` and `.preview.png` sidecars next to your models. A download starts only when you click **Download** on a card, and a file moves only when you click **Archive** or **Unarchive**, as described under [Reading a result card](#6-reading-a-result-card).
 
-Base models are grouped by family, because Civitai records one per version and the spellings multiply: `Flux.1 D`, `Flux.2 Klein 9B` and `Flux.2 Klein 9B-base` all file under **Flux**, while every row still prints its exact base. A version counts as **new** when its `publishedAt` date (or `createdAt`, when `publishedAt` is missing) is later than the newest local version you have of that model, not by version number.
+Base models are grouped by [base type](#base-types), because Civitai records one per version and the spellings multiply: `SDXL 1.0` and `SDXL Lightning` both file under **SDXL**, while every row still prints its exact base. A version counts as **new** when its `publishedAt` date (or `createdAt`, when `publishedAt` is missing) is later than the newest local version you have of that model, not by version number.
 
 
 ### 1. Open panel
@@ -696,7 +696,8 @@ after a restart.
   partial file. A stopped one shows no note, and **Download** comes back. The job
   bar follows the run, and ends with `Done — 2 downloaded`, plus `, 1 moved`,
   `, 1 failed` and `, 1 stopped` when they are not zero. A reloaded panel finds
-  the running job and paints every row again.
+  the running job and paints every row again. Downloads and moves run on the
+  ComfyUI server, so they carry on when you close the tab.
 - The file is written as `<name>.part`, checked against the SHA-256 Civitai lists
   for it, and only then renamed into place. A wrong hash or an early stop deletes
   the `.part` and the row says so. An existing file is never overwritten.
@@ -822,8 +823,8 @@ applied inside them.
 - Default is `Model type` then `Base model`, sorted `Name A–Z`.
 - `Furthest behind` sorts by the gap between your newest local version and the
   newest release.
-- Base models are grouped by family (`Flux.1 D` and `Flux.2 Klein 9B` both file
-  under `Flux`); each row still shows its exact base.
+- Base models are grouped by [base type](#base-types) (`SDXL 1.0` and `SDXL
+  Lightning` both file under `SDXL`); each row still shows its exact base.
 - A card is filed under the base model of the release it is headlining, because
   one Civitai model page can publish on several base models.
 - Group headers count the whole result set, not the current page. Click one to
@@ -1724,7 +1725,8 @@ these routes. `WARP_STUDIO_TRUSTED_HOSTS` does not lift it, since a tunnel you
 trust still brings requests from elsewhere. The routes are `POST llm/key`, `POST
 llm/prompt_folder`, `POST updater/downloads`, `POST updater/moves`, `POST
 updater/delete-model`, `POST updater/delete-file`, `POST updater/jobs/rename-apply`,
-`POST updater/rename/recover` and `POST updater/jobs/download-naming-model`;
+`POST updater/rename/recover`, `POST updater/jobs/download-naming-model`, `POST
+updater/reveal` and `POST updater/rename/reveal` (**Open in Explorer**);
 `POST updater/config` is answered, but without any folder change.
 
 Each action also checks its own input where it acts: Delete refuses a file
