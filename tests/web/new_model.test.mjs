@@ -169,6 +169,17 @@ test("an empty field can't be typed into while its name is on the way", () => {
   assert.deepEqual(fields(named(found)), []);
 });
 
+test("a list with one entry is greyed out, one with a choice is not", () => {
+  const greyed = (found) =>
+    [...newModelBodyHtml(found, named(found), {}, escapeHtml).matchAll(/<select data-nm="([\w-]+)"( disabled)?/g)]
+      .filter(([, , off]) => off)
+      .map(([, name]) => name);
+  assert.deepEqual(greyed(model()), ["version-pick", "file-pick"]);
+  assert.deepEqual(greyed(model({ folders: [KREA] })), ["version-pick", "file-pick", "folder"]);
+  const two = version({ files: [file(), file({ id: "2" })] });
+  assert.deepEqual(greyed(model({ versions: [two, version({ versionId: "501" })] })), []);
+});
+
 test("the box says when the naming model waits for a running workflow", () => {
   const found = model();
   const draft = withDraft(found, choiceFor(found, "502"), DRAFT);

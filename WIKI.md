@@ -669,9 +669,10 @@ after a restart.
 **Download** starts a download of that release on the server.
 
 - A release with several files opens a list first. Each file shows its precision,
-  size and the part of its name that differs from the others. The one most like
-  your own file of that model comes first, marked `like <version>` with your
-  version; it is found by your file's hash when the check has it, else by its
+  size and the part of its name that differs from the others. An int8 file comes
+  first when the release has one that can be downloaded. Else the one most like
+  your own file of that model does, marked `like <version>` with your version; your
+  file is found by your file's hash when the check has it, else by its
   size on disk, else by the precision its name ends with (a deleted row still
   counts). A file Civitai hasn't hashed, or that its scan flagged, is listed but
   greyed, with the reason as its tooltip, and the server refuses a flagged file
@@ -730,8 +731,9 @@ Pasting looks it up at once; a typed link needs **Look up** or Enter.
 
 - **Version and file.** The version of the link is picked, else the newest one that
   is free to download. A version in early access says that it costs Buzz and until
-  when, and can't be downloaded here. The file is the release's main one, or the one
-  most like your own file of that model. For a file Civitai hasn't hashed, or that its
+  when, and can't be downloaded here. The file is the int8 one if there is one, else
+  the one most like your own file of that model, else the release's main one. A list
+  with one entry is greyed out. For a file Civitai hasn't hashed, or that its
   scan flagged, the box says why it can't be had.
 - **Name.** The naming model works it out by the rules of
   [Rename](#renaming-your-library): creator, title and version, with the base's tag
@@ -2165,8 +2167,9 @@ model's; `404` for an unknown job or one that is not a check job; `502` with Civ
 when Civitai can't be asked. Civitai is asked with a 10 second limit and no
 retries. It answers `{files, like}`: each file is `{id, name, short, fp,
 sizeKB, primary, checked, reason, guess}`, in Civitai's order except that the
-guess, the file most like your own file of the model, comes first; `like` is the
-version name of that file (`""` without a guess). `checked` is false, with a
+guess comes first: an int8 file, else the file most like your own file of the
+model; `like` is the version name of your file (`""` when the guess isn't like
+it, or without one). `checked` is false, with a
 `reason`, for a file Civitai hasn't hashed or that its scan flagged. Your
 variant comes from your file's hash when the check has it, else its size on
 disk, else the precision its name ends with; a deleted row still counts.

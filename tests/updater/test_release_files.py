@@ -108,6 +108,13 @@ MODEL = {
     ],
 }
 
+
+
+def _without_int8(model: dict) -> dict:
+    versions = [{**v, "files": [f for f in v["files"] if f["metadata"]["fp"] != "int8"]} for v in model["modelVersions"]]
+    return {**model, "modelVersions": versions}
+
+
 OWNED = [
     {"versionId": "3393047", "sha256": "c1"},
     {"versionId": "3429412", "sha256": "b1"},
@@ -164,16 +171,44 @@ class ReleaseFilesTests(unittest.TestCase):
 
     def test_the_guess_is_only_ever_a_file_that_can_be_downloaded(self) -> None:
         owned = [{"versionId": "3429412", "sha256": "b2"}]  # you had beta7's bf16
-        listed = release_files(MODEL, "3481735", owned)
+        listed = release_files(_without_int8(MODEL), "3481735", owned)
         # The bf16 main file has no hash yet: the other bf16 file is the guess.
         self.assertEqual(("5", True), (listed["files"][0]["id"], listed["files"][0]["guess"]))
 
     def test_without_a_file_you_had_nothing_is_guessed(self) -> None:
         for owned in ([], [{"versionId": "3429412", "sha256": "not-listed"}]):
-            listed = release_files(MODEL, "3481735", owned)
-            self.assertEqual(["1", "2", "3", "4", "5"], [f["id"] for f in listed["files"]])
+            listed = release_files(_without_int8(MODEL), "3481735", owned)
+            self.assertEqual(["2", "3", "5"], [f["id"] for f in listed["files"]])
             self.assertFalse(any(f["guess"] for f in listed["files"]))
             self.assertEqual("", listed["like"])
+
+    def test_an_int8_file_leads_whatever_you_had(self) -> None:
+        # beta7's bf16, and nothing: an int8 file comes first, and isn't said to be like yours.
+        for owned in ([{"versionId": "3429412", "sha256": "b2"}], []):
+            listed = release_files(MODEL, "3481735", owned)
+            first = listed["files"][0]
+            self.assertEqual(("int8", True, ""), (first["fp"], first["guess"], listed["like"]))
+            self.assertEqual(1, sum(f["guess"] for f in listed["files"]))
+
+    def test_an_int8_file_that_cannot_be_downloaded_does_not_lead(self) -> None:
+        files = [
+            _file(1, "a_bf16.safetensors", "bf16", 20, "d1", primary=True),
+            _file(2, "a_int8.safetensors", "int8", 10, "d2", scan="Danger"),
+        ]
+        listed = release_files({"modelVersions": [{"id": 9, "name": "v1", "files": files}]}, "9", [])
+        self.assertEqual(["1", "2"], [f["id"] for f in listed["files"]])
+        self.assertFalse(any(f["guess"] for f in listed["files"]))
+
+    def test_int8_is_read_from_the_name_when_civitai_does_not_say_it(self) -> None:
+        def first(name, fp):
+            files = [_file(1, "a_bf16.safetensors", "bf16", 20, "d1", primary=True), _file(2, name, fp, 10, "d2")]
+            listed = release_files({"modelVersions": [{"id": 9, "name": "v1", "files": files}]}, "9", [])
+            return listed["files"][0]["id"]
+
+        for name, fp in (("a_int8.safetensors", None), ("a-INT8HQ.safetensors", "fp16"), ("a.safetensors", "int8")):
+            self.assertEqual("2", first(name, fp), name)
+        for name in ("a_int80.safetensors", "paint8.safetensors", "a_w3a8.safetensors"):
+            self.assertEqual("1", first(name, None), name)
 
     def test_a_release_whose_files_are_not_typed_as_models_still_lists_its_weights(self) -> None:
         model = {
@@ -193,7 +228,7 @@ class ReleaseFilesTests(unittest.TestCase):
         }
         listed = release_files(model, "9", [])
         self.assertEqual(
-            [("1", "beta3"), ("2", "beta3_int8")], [(f["id"], f["short"]) for f in listed["files"]]
+            [("2", "beta3_int8"), ("1", "beta3")], [(f["id"], f["short"]) for f in listed["files"]]
         )
 
     def test_short_names_cut_the_shared_start_at_a_separator(self) -> None:
@@ -210,7 +245,7 @@ class ReleaseFilesTests(unittest.TestCase):
             ]
         }
         shorts = [f["short"] for f in release_files(model, "9", [])["files"]]
-        self.assertEqual(["hyb", "hybrid_int8"], shorts)
+        self.assertEqual(["hybrid_int8", "hyb"], shorts)
         one = {
             "modelVersions": [
                 {"id": 9, "name": "v1", "files": [_file(1, "glow.safetensors", "bf16", 10, "f1")]}

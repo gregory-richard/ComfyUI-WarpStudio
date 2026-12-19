@@ -26,6 +26,8 @@ NO_SHA_REASON = "Civitai lists no SHA-256 for this file."
 FLAGGED_REASON = "Civitai's scan flagged this file."
 _SEPARATORS = "_-. "
 _TOKEN = re.compile(r"[a-z]+|\d+")
+# "a_int8", "hybrid-int8HQ"; not "paint8" or "int80".
+_INT8_NAME = re.compile(r"(?<![a-z])int8(?!\d)")
 # The precisions a file name can end its version with, as the renamer and Civitai write them.
 NAME_PRECISIONS = frozenset(
     {"fp32", "fp16", "bf16", "fp8", "int8", "int4", "nf4", "nvfp4", "q8_0", "q6_k", "q5_k", "q4_k"}
@@ -39,8 +41,9 @@ def release_files(model: dict, version_id: str, owned: list[dict]) -> dict:
 
     ``owned`` lists the user's files of the model as ``{"versionId", "sha256"}``.
     Each file is ``{id, name, short, fp, sizeKB, primary, checked, reason, guess}``,
-    in Civitai's order with the guess (the file most like the newest one the user
-    had) first; ``like`` names that file's version, or is "" without a guess.
+    in Civitai's order with the guess first: an int8 file when the release has one,
+    else the file most like the newest one the user had. ``like`` names that file's
+    version, or is "" when the guess isn't like it or there is none.
     """
     versions = _versions(model)
     version = next((v for v in versions if str(v.get("id")) == str(version_id)), None)
@@ -50,6 +53,12 @@ def release_files(model: dict, version_id: str, owned: list[dict]) -> dict:
     shorts = _short_names([_stem(f) for f in candidates])
     had = _variant(versions, owned)
     guess = _guess(candidates, had[0]) if had else None
+    like = had[1] if had and guess is not None else ""
+    if guess is None or not _is_int8(guess):
+        int8 = [f for f in candidates if _is_int8(f) and not _reason(f)]
+        if int8:
+            guess = _closest(int8, had[0] if had else {})
+            like = ""
     files = [
         {
             "id": _file_id(f),
@@ -65,7 +74,7 @@ def release_files(model: dict, version_id: str, owned: list[dict]) -> dict:
         for f, short in zip(candidates, shorts)
     ]
     files.sort(key=lambda entry: not entry["guess"])  # stable: the rest keep Civitai's order
-    return {"files": files, "like": had[1] if had and guess is not None else ""}
+    return {"files": files, "like": like}
 
 
 def owned_file(item: dict, *, stat: Callable = os.stat) -> dict:
@@ -192,8 +201,11 @@ def _guess(candidates: list[dict], had: dict) -> dict | None:
         same = [f for f in pickable if _fp(f) == fp]
     else:
         same = pickable if (_stem(had) or _size(had)) else []
-    if not same:
-        return None
+    return _closest(same, had) if same else None
+
+
+def _closest(files: list[dict], had: dict) -> dict:
+    """The file of ``files`` most like ``had`` by name and size, then the main one, then Civitai's first."""
     had_tokens = _tokens(_stem(had))
     had_size = _size(had)
 
@@ -204,7 +216,12 @@ def _guess(candidates: list[dict], had: dict) -> dict | None:
         return (len(tokens & had_tokens) / union, closeness, f.get("primary") is True)
 
     # The first of equals: Civitai's order.
-    return max(same, key=score)
+    return max(files, key=score)
+
+
+def _is_int8(f: dict) -> bool:
+    """Whether a file is int8, by Civitai's data or its name (many uploads keep the form's "fp16")."""
+    return _fp(f) == "int8" or bool(_INT8_NAME.search(_stem(f).lower()))
 
 
 def _short_names(stems: list[str]) -> list[str]:

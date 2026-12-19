@@ -292,8 +292,9 @@ export function nameHints(found, choice) {
 
 const option = (value, label, chosen, esc) =>
   `<option value="${esc(value)}"${value === chosen ? " selected" : ""}>${esc(label)}</option>`;
+/* With one option there is nothing to pick: the list is greyed out. */
 const select = (name, label, options) =>
-  `<label class="cu-nm-field" data-nm-of="${name}"><span>${label}</span><select data-nm="${name}">${options}</select></label>`;
+  `<label class="cu-nm-field" data-nm-of="${name}"><span>${label}</span><select data-nm="${name}"${options.length > 1 ? "" : " disabled"}>${options.join("")}</select></label>`;
 const input = (name, label, value, esc, extra = "") =>
   `<label class="cu-nm-field" data-nm-of="${name}"><span>${label}</span>` +
   `<input type="text" data-nm="${name}" value="${esc(value)}" autocomplete="off" spellcheck="false"${extra}></label>`;
@@ -381,16 +382,14 @@ export function newModelBodyHtml(found, choice, { mature = "show", formatDate } 
       ? select(
           "version-pick",
           "Version",
-          found.versions
-            .map((v) => option(v.versionId, versionLabel(v), choice.versionId, esc))
-            .join("")
+          found.versions.map((v) => option(v.versionId, versionLabel(v), choice.versionId, esc))
         )
       : "") +
     (files.length
       ? select(
           "file-pick",
           "File",
-          files.map((f) => option(f.id, fileLabel(f), choice.fileId, esc)).join("")
+          files.map((f) => option(f.id, fileLabel(f), choice.fileId, esc))
         )
       : "");
   const now = situation(found, choice, formatDate);
@@ -420,16 +419,14 @@ export function newModelBodyHtml(found, choice, { mature = "show", formatDate } 
           ` title="${esc(`${version.baseModel || "This base"} is new here: its files end in this tag.`)}"`
         )
       : "";
-  const folders = folderOptions(found, choice)
-    .map((folder) =>
-      option(
-        folder.path,
-        folder.new ? `${folder.label} (${NEW_MODEL_COPY.madeFolder})` : folder.label,
-        choice.folder,
-        esc
-      )
+  const folders = folderOptions(found, choice).map((folder) =>
+    option(
+      folder.path,
+      folder.new ? `${folder.label} (${NEW_MODEL_COPY.madeFolder})` : folder.label,
+      choice.folder,
+      esc
     )
-    .join("");
+  );
   return (
     head(picks) +
     haveHtml(found, choice, esc) +
@@ -848,6 +845,11 @@ export const NEW_MODEL_CSS = `
     .cu-nm select:focus-visible {
       outline: 1px solid var(--cu-bone);
       outline-offset: 0;
+    }
+
+    .cu-nm select:disabled {
+      opacity: 0.55;
+      cursor: default;
     }
 
     .cu-nm input::placeholder {
