@@ -994,7 +994,7 @@ async function openSourceDialog(target, label) {
 /* Download a new model: the box a pasted Civitai link opens (new_model.js). One at a time. */
 function openNewModel() {
   if (!state.rootEl || state.newModelBox?.isOpen() || typeof HTMLDialogElement === "undefined") return;
-  state.newModelBox = openNewModelBox(state.rootEl, {
+  const box = openNewModelBox(state.rootEl, {
     escapeHtml,
     postJson,
     queue: async (payload) => {
@@ -1007,9 +1007,11 @@ function openNewModel() {
     hasKey: () => Boolean(String(getSetting(SETTINGS.apiKey, "") || "").trim()),
     formatDate: shortDate,
     onClose: () => {
-      state.newModelBox = null;
+      // The close event comes a moment late: another box may be open by then.
+      if (state.newModelBox === box) state.newModelBox = null;
     },
   });
+  state.newModelBox = box;
   // Downloads another window of ComfyUI asked for are listed too.
   loadDownloads().then(paintDownloads, () => {});
 }

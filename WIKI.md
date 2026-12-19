@@ -435,7 +435,7 @@ flagged safe.
 
 The sidebar tab **Warp Studio** has a header with the title and a ⚙, and four tabs under it: **Gallery**, **Updates**, **Issues** and **Rename**. The Gallery comes first and is described next; the rest is the updater. The ⚙ opens the settings that belong to the updater: **Model Scope**, **Force rehash**, **Refetch metadata that already exists** and the resolved roots. While any job runs, a job bar under the tabs shows its progress, **Pause** and **Stop**, in every tab. Errors show inline where they happen; routine status sits behind the ⓘ.
 
-Each tab has one toolbar. The Gallery has 🔍, **Filter** and **Sort**; **Updates** and **Issues** have **Filter**, **Sort** and ⓘ; **Rename** has **Filter**. Tabs that cannot search have no 🔍. **Filter** shows a count when something is narrowed, and Types and Bases are one selection shared by the tabs.
+Each tab has one toolbar. The Gallery has 🔍, **Filter** and **Sort**; **Updates** and **Issues** have **Filter**, **Sort** and ⓘ; **Rename** has **Filter**. The Gallery and Updates also have a download button, for [a new model](#download-a-new-model). Tabs that cannot search have no 🔍. **Filter** shows a count when something is narrowed, and Types and Bases are one selection shared by the tabs.
 
 ### The Gallery tab
 
@@ -477,7 +477,7 @@ The tab lists the library the Prompt + LoRAs node already uses, and changes noth
 
 ### Updates, Issues and Rename
 
-The Updates tab checks the models on your disk against their Civitai releases, and tells you which ones have moved on without you. It reads what you already have, model files and their `.civitai.info` sidecars, identifies each by SHA256 hash and lists only the models with a newer release. Checking downloads no model and touches no model file; it only writes `.civitai.info` and `.preview.png` sidecars next to your models. A download starts only when you click **Download** on a card, and a file moves only when you click **Archive** or **Unarchive**, as described under [Reading a result card](#6-reading-a-result-card).
+The Updates tab checks the models on your disk against their Civitai releases, and tells you which ones have moved on without you. It reads what you already have, model files and their `.civitai.info` sidecars, identifies each by SHA256 hash and lists only the models with a newer release. Checking downloads no model and touches no model file; it only writes `.civitai.info` and `.preview.png` sidecars next to your models. A download starts only when you click **Download**, on a card or in the box for [a new model](#download-a-new-model), and a file moves only when you click **Archive** or **Unarchive**, as described under [Reading a result card](#6-reading-a-result-card).
 
 Base models are grouped by [base type](#base-types), because Civitai records one per version and the spellings multiply: `SDXL 1.0` and `SDXL Lightning` both file under **SDXL**, while every row still prints its exact base. A version counts as **new** when its `publishedAt` date (or `createdAt`, when `publishedAt` is missing) is later than the newest local version you have of that model, not by version number.
 
@@ -720,6 +720,45 @@ after a restart.
   followed, without the key.
 - Waiting and running downloads are kept in the server's memory. After a restart of ComfyUI the queue is gone. A `.part` left behind is not
   listed as a model, and the next try replaces it.
+
+#### Download a new model
+
+The download button in the **Gallery** and **Updates** toolbars opens a box for a
+model you don't have yet. Paste its Civitai link: a model page, a page with a
+version picked (`?modelVersionId=…`) or a download link. Pasting looks it up at
+once; a typed link needs **Look up** or Enter.
+
+- **Version and file.** The version of the link is picked, else the newest one that
+  is free to download. A version in early access says what it costs and until when,
+  and can't be downloaded here. The file is the release's main one, or the one most
+  like your own file of that model; a file Civitai hasn't hashed, or that its scan flagged, is greyed, with the reason.
+- **Name.** The naming model works it out by the rules of
+  [Rename](#renaming-your-library): creator, title and version, with the base's tag
+  added. A model you already have, or named before, keeps its title and creator. You
+  can change every part, also while the naming model is still working: what you typed
+  stays. The line below shows the whole file name. A name the checks doubt says why.
+  With no naming model set up, the fields hold Civitai's own words.
+- **Folder.** The folder that holds your files of that base, or the one your other
+  versions of the model are in. A base you have no files of gets a new folder named
+  after its tag, and **Base tag** lets you change that tag first. Any other folder of
+  that type can be picked.
+- **Files you have.** A file you already have is named, with its folder, and isn't
+  downloaded twice. Other versions you have are listed. When only a file's
+  `.civitai.info` is left, Download puts the model back beside it under that name.
+- **Types.** Checkpoints, diffusion models, LoRAs (LoCon, DoRA and LyCORIS too), embeddings
+  and VAEs. A VAE keeps Civitai's file name, which you can change. For anything
+  else, such as a workflow, a ControlNet or an upscaler, the box says that it can't be
+  filed here. Hugging Face links are not taken.
+
+**Download** puts it in the same queue as every other download, and the box is free
+for the next link. It lists what it queued, with progress, **Stop** or **Cancel**, and
+the reason when one fails. You can close it: the downloads carry on. Pressed before
+the name is there, the server names the file on the way; if that name is in doubt,
+the file gets Civitai's plain words instead and the next dry run lists it.
+
+The name and tag you download with are kept like a name applied in Rename: later
+versions of the model follow them. The new file shows in the Gallery when the
+download ends, and the next check includes it.
 
 #### Archive and Unarchive
 
@@ -2210,14 +2249,19 @@ GET  /warp-studio/updater/downloads
 POST /warp-studio/updater/downloads
 POST /warp-studio/updater/moves
 POST /warp-studio/updater/downloads/{request_id}/stop
+POST /warp-studio/updater/new-model/look
+POST /warp-studio/updater/new-model/name
 POST /warp-studio/updater/delete-model
 POST /warp-studio/updater/delete-file
 ```
 
 - `GET downloads` returns `{jobId, requests, canTrash}`: the running download job's id (or `null`) and every request with its state (`waiting`, `downloading`, `done`, `stopped` or `error`), progress and message, and its `kind` (`download` or `move`). A reloaded panel reads it to paint its cards.
-- `POST downloads` (this PC only) takes `{source: "updates", jobId, modelId, versionId, modelPath, fileId, replace}` for a release in a check job's results, or `{source: "gallery", name}` for a LoRA that is not on this drive. It answers `{request, jobId}`. `fileId` is the file picked in **Download**'s list; it is checked against the release again, and a file Civitai's scan flagged is refused, picked or not. Without it the main file is taken. For a checkpoint or UNet release with several files, the picked file's precision is added to the name. A download from Updates takes the name the check stored for the release, when there is one. A release in early access, a file not in the results, or a second Replace of the same file is refused. The panel no longer sends `replace`; the server still honours it. A request made while another kind of job runs is not refused: it waits (its record in `GET downloads` carries `waitingFor`, the job's type) and starts when that job ends. Only a rename that was cut off and still needs recovering answers HTTP 409.
+- `POST downloads` (this PC only) takes `{source: "updates", jobId, modelId, versionId, modelPath, fileId, replace}` for a release in a check job's results, or `{source: "gallery", name}` for a LoRA that is not on this drive, or `{source: "new", …}` for a model looked up from a link (below). It answers `{request, jobId}`. `fileId` is the file picked in **Download**'s list; it is checked against the release again, and a file Civitai's scan flagged is refused, picked or not. Without it the main file is taken. For a checkpoint or UNet release with several files, the picked file's precision is added to the name. A download from Updates takes the name the check stored for the release, when there is one. A release in early access, a file not in the results, or a second Replace of the same file is refused. The panel no longer sends `replace`; the server still honours it. A request made while another kind of job runs is not refused: it waits (its record in `GET downloads` carries `waitingFor`, the job's type) and starts when that job ends. Only a rename that was cut off and still needs recovering answers HTTP 409.
 - `POST moves` (this PC only) takes `{jobId, path, to}`: the `modelPath` of a version row in that check job's results, and `to` is `archive` (Archive, from this drive) or `drive` (Unarchive). The move is queued with the downloads, under the row's `moveKey`, and answers `{request, jobId}` as `POST downloads` does. It is refused, with the reason, for a path the job doesn't list or a file that is gone (404), without `send2trash`, or without an archive folder that is set, reachable and clear of the model folders (409), for a row on the wrong side, an info file alone, a file Civitai did not identify or one in no model folder (400), when a file of that name is already on the other side or the file is being moved (409), and while a rename that was cut off needs recovering (409). A missing `jobId`, `path` or `to` answers 400.
 - `POST downloads/{request_id}/stop` cancels a waiting request or stops the running one. `404` for an unknown id.
+- `POST new-model/look` (this PC only) takes `{url}`, a Civitai model, version or download link, and changes nothing. It answers the model (`modelId`, `name`, `creator`, `type`, `nsfw`, `url`), its `versions` (each with its base, tag, early access and files; each file with its precision, the folder suggested for it in `place`, and your own copy in `owned`), the `folders` of that type, the versions you have in `owned`, the creator and title your files carry in `own`, and the `versionId` to start with. `refused` says why a model of that type can't be filed. A link that names no Civitai model, a Hugging Face link or a removed model answers 400, and Civitai failing 502.
+- `POST new-model/name` (this PC only) takes `{modelId, versionId, fileId, modelType, own}` and answers the suggested `creator`, `title`, `version` and `tag` (or `fileName` for a VAE), with its `source` (`yours`, `check`, `ai`, `plain` or `civitai`) and the `flags` the renamer would raise. The naming model stops when the request is dropped.
+- `POST downloads` with `source: "new"` takes `{modelId, versionId, fileId, modelType, folder, tag, precision, label, newName}`, with `newName` as `{creator, title, version}` or `{fileName}`; without it the server names the file, with `own` as its creator and title. `infoPath` instead of a folder and name puts the weights back beside your info file of that version. A folder outside the model folders of that type, more than one new folder, or a part that can't be in a file name answers 400, and a name already taken 409.
 - `POST delete-model` (this PC only) takes `{name, kind}`: `name` is a model's `id` from the index, and `kind` is one of `loras` (the default), `embeddings`, `checkpoints` or `diffusion_models`; any other `kind` answers 400. It sends the weights and sidecars to the Recycle Bin and answers `{removed, warnings}`. It refuses a file outside the folders it is given. It is refused (409) without `send2trash`, while another kind of job runs, or while that file is waiting to be replaced, and answers 404 when the LoRA is gone.
 - `POST delete-file` (this PC only) takes `{jobId, path}`: the `modelPath` of a version row in that check job's results (an Updates or Issues card). It deletes only a file the job lists, the same way as `delete-model`, and answers `{removed, warnings}`. A path the job doesn't list, or a row with only an info file, answers 404. An archived row's file goes to the archive drive's recycle bin, and only from inside the archive folder set now: a row outside it, or any archived row while no archive folder is set, answers 409 (`That file isn't in the archive folder set now, so it is left alone.`), as does an archive folder that can't be reached, a file being moved, and the `delete-model` refusals. A missing `jobId` or `path` answers 400.
 
@@ -2451,6 +2495,8 @@ The panel has two layers: a backend service (`comfy_updater/`) and a frontend si
 - `request_guard.py`: the header, `Origin` and `Host` checks every route passes, and `this_pc_rejection`, which keeps the routes that change files to a browser on the PC running ComfyUI
 - `model_files.py`: which files travel with a model when it is moved or deleted (its info, pictures, videos and data files, not a program that shares its name)
 - `release_files.py`: the files of a release for **Download**'s list, and which one is most like your own
+- `new_model.py`: a model from a pasted Civitai link: its versions and files, the folder and name suggested for each, and which of them you have
+- `download_target.py`: the folder and name a download gets
 - `model_moves.py`: Archive and Unarchive, a version's files copied, checked and only then sent to the Recycle Bin
 - `base_types.py` and `base_types.json`: the table of base types (label, tag, encoder, VAE, LoRA crossovers) and the lookups over it, for grouping, tags and LoRA fit
 - `constants.py`: API URLs, supported types and extensions, sidecar suffixes, plugin version
@@ -2469,7 +2515,8 @@ The panel has two layers: a backend service (`comfy_updater/`) and a frontend si
 
 The Updates and Issues card itself (its rows, its line and its buttons) is built
 by `web/updates_card.js`, which has no side effects; `civitai_updater.js` wires
-in the selection, the pictures and the clicks.
+in the selection, the pictures and the clicks. `web/new_model.js` is the box that
+downloads a new model from its link.
 
 #### Data flow
 

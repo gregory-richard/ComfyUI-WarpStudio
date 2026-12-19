@@ -19,6 +19,7 @@ export const NEW_MODEL_COPY = {
   looking: "Asking Civitai…",
   naming:
     "The naming model is working out a name. You can download now: it names the file on the way.",
+  namingRest: "The naming model is working out the rest of the name.",
   namingPlace: "naming…",
   download: "Download",
   close: "Close",
@@ -402,8 +403,9 @@ export function hintsHtml(found, choice, { hasKey = true } = {}, escapeHtml) {
   const problem = nameProblem(choice);
   const name = choice.name;
   const lines = [];
-  if (problem) lines.push(["problem", problem]);
-  if (!name) lines.push(["wait", NEW_MODEL_COPY.naming]);
+  // While the name is on its way, what is missing isn't a mistake yet.
+  if (problem && name) lines.push(["problem", problem]);
+  if (!name) lines.push(["wait", problem ? NEW_MODEL_COPY.namingRest : NEW_MODEL_COPY.naming]);
   else {
     lines.push(...nameHints(found, choice).map((text) => ["check", text]));
     if (!choice.typed.length)
@@ -493,8 +495,7 @@ export function openNewModelBox(root, deps) {
     download.disabled = !ready();
     const name = at("[data-nm-name]");
     if (!name) return;
-    name.textContent = wholeName(found, choice);
-    name.hidden = !name.textContent;
+    name.textContent = wholeName(found, choice) || "…";
     at("[data-nm-hints]").innerHTML = hintsHtml(
       found,
       choice,
@@ -637,6 +638,14 @@ export function openNewModelBox(root, deps) {
     event.preventDefault();
     look();
   });
+  // A picture Civitai no longer has leaves its place empty, not broken. (Load errors don't bubble.)
+  body.addEventListener(
+    "error",
+    (event) => {
+      if (event.target.closest?.(".cu-nm-pic")) event.target.remove();
+    },
+    true
+  );
   body.addEventListener("input", (event) => {
     const field = event.target.dataset.nm;
     if (!field || !choice || event.target.tagName !== "INPUT") return;
@@ -694,8 +703,11 @@ export function openNewModelBox(root, deps) {
 export const NEW_MODEL_CSS = `
     /* ---- Download a new model: the box a pasted link opens ---- */
 
+    /* Held at its top: the link field stays put while the box grows below it. */
     .cu-nm-dialog {
-      max-height: calc(100vh - 32px);
+      --cu-nm-top: min(12vh, 110px);
+      margin-top: var(--cu-nm-top);
+      max-height: calc(100vh - var(--cu-nm-top) - 16px);
       overflow: auto;
     }
 
@@ -830,7 +842,7 @@ export const NEW_MODEL_CSS = `
       gap: 8px 12px;
     }
 
-    .cu-nm-fields .cu-nm-field:last-child {
+    .cu-nm-fields .cu-nm-field:last-child:nth-child(odd) {
       grid-column: 1 / -1;
     }
 
@@ -853,7 +865,7 @@ export const NEW_MODEL_CSS = `
       overflow-wrap: anywhere;
     }
 
-    .cu-nm [hidden] {
+    .cu-nm-note[hidden] {
       display: none;
     }
 
@@ -900,8 +912,11 @@ export const NEW_MODEL_CSS = `
       gap: 8px;
     }
 
+    .cu-nm-req > .cu-dl-ring,
     .cu-nm-req > .pi {
+      flex: 0 0 16px;
       width: 16px;
+      margin: 0;
       color: var(--cu-ash);
       font-size: 12px;
       text-align: center;

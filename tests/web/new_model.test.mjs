@@ -225,6 +225,9 @@ test("the naming model's doubts are said until the name is changed", () => {
   assert.doesNotMatch(nameHints(found, choice).join(" "), /ticked/);
   assert.deepEqual(nameHints(found, withTyped(choice, "title", "x")), []);
   assert.match(hintsHtml(found, choiceFor(found, "502"), {}, escapeHtml), /You can download now/);
+  const half = hintsHtml(found, withTyped(choiceFor(found, "502"), "title", "x"), {}, escapeHtml);
+  assert.match(half, /rest of the name/);
+  assert.doesNotMatch(half, /Type a creator/);
   assert.match(hintsHtml(found, named(found), { hasKey: false }, escapeHtml), /API key/);
 });
 
