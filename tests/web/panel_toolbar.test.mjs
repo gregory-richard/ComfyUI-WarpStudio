@@ -214,6 +214,20 @@ function fakeRoot() {
   return { root, added, removed, filterBtn, filterMenu, click };
 }
 
+test("the download button is there only with a label, and runs onAdd", () => {
+  const html = toolbarHtml({ ...base, add: "Download a <new> model" }, escapeHtml);
+  assert.ok(buttonOf(html, "add").includes('title="Download a &lt;new&gt; model"'));
+  assert.ok(html.indexOf('data-tb="add"') < html.indexOf('data-tb="search"'));
+  assert.ok(!toolbarHtml(base, escapeHtml).includes('data-tb="add"'));
+  const f = fakeRoot();
+  let asked = 0;
+  wireToolbar(f.root, { onAdd: () => (asked += 1) });
+  f.click("filter");
+  f.click("add");
+  assert.equal(asked, 1);
+  assert.equal(f.filterMenu.hidden, true);
+});
+
 test("wiring the same root twice removes the first wiring", () => {
   const f = fakeRoot();
   wireToolbar(f.root, {});

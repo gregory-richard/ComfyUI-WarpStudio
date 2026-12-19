@@ -36,6 +36,7 @@ import { createScrollMemory, findScroller } from "./scroll_memory.js";
 // The server refuses requests without this header (see request_guard.js).
 import { guardHeaders } from "./request_guard.js";
 import { SOURCE_COPY, chosenSourceUrl, sourceDialogHtml, sourceRowsHtml } from "./source_dialog.js";
+import { NEW_MODEL_COPY, NEW_MODEL_CSS, openNewModelBox } from "./new_model.js";
 
 const TAB_ID = "warp-studio-updater";
 const EXTENSION_NAME = "warpstudio.updater";
@@ -289,6 +290,8 @@ const state = {
   // whether the server can send a file to the Recycle Bin.
   downloads: new Map(),
   canTrash: false,
+  newModelBox: null, // the Download a new model box, while it is open
+  newModelStates: new Map(), // request id -> its state when last drawn
   // The row each Updates or Issues card shows, by card key, for the check it was
   // picked in. A card redrawn by a refresh comes back on that row.
   cardSelection: new Map(),
@@ -988,6 +991,40 @@ async function openSourceDialog(target, label) {
   use.disabled = false;
 }
 
+/* Download a new model: the box a pasted Civitai link opens (new_model.js). One at a time. */
+function openNewModel() {
+  if (!state.rootEl || state.newModelBox?.isOpen() || typeof HTMLDialogElement === "undefined") return;
+  state.newModelBox = openNewModelBox(state.rootEl, {
+    escapeHtml,
+    postJson,
+    queue: async (payload) => {
+      const data = await postJson("/warp-studio/updater/downloads", payload);
+      takeRequest(data, `version:${payload.versionId}`, "Downloading\u2026");
+    },
+    stop: stopDownload,
+    records: () => [...state.downloads.values()],
+    mature: () => state.matureMode,
+    hasKey: () => Boolean(String(getSetting(SETTINGS.apiKey, "") || "").trim()),
+    formatDate: shortDate,
+    onClose: () => {
+      state.newModelBox = null;
+    },
+  });
+  // Downloads another window of ComfyUI asked for are listed too.
+  loadDownloads().then(paintDownloads, () => {});
+}
+
+/* A new model has no card to show its failure: the status line says it. */
+function tellNewModels() {
+  for (const record of state.downloads.values()) {
+    if (record.source !== "new") continue;
+    const was = state.newModelStates.get(record.id);
+    state.newModelStates.set(record.id, record.state);
+    if (was === "error" || record.state !== "error" || was === undefined) continue;
+    setStatus(`Could not download ${record.fileName || record.name}: ${record.error}`, "error");
+  }
+}
+
 /* Check for Updates while the saved results are fresh asks first, in a box over
    the page: true to check again. Escape or a click beside it keeps the results. */
 function confirmFreshCheck() {
@@ -1089,6 +1126,7 @@ function toolbarProps(tab) {
     filtered: filterCount(tab),
     sortLabel: sortLabel(tab),
     info: tab === "updates",
+    add: tab === "rename" ? "" : NEW_MODEL_COPY.button,
     search: tab === "gallery",
   };
 }
@@ -1106,6 +1144,7 @@ function setupToolbars() {
     state.toolbarWiring[tab] = wireToolbar(root, {
       onQuery: (value) => onToolbarQuery(tab, value),
       onOpen: (name) => fillToolbarMenu(tab, name),
+      onAdd: openNewModel,
     });
   }
 }
@@ -2663,6 +2702,8 @@ function watchDownloads() {
 function paintDownloads() {
   for (const acts of state.resultsEl?.querySelectorAll(".cu-u-acts[data-dl-key]") || []) paintRowSlot(acts);
   state.galleryView?.paintDownloads?.();
+  state.newModelBox?.paint();
+  tellNewModels();
 }
 
 // The row's own state and, for a failure or a warning, the reason in place of the
@@ -2681,17 +2722,21 @@ function paintRowDownload(row, view) {
   }
 }
 
+// The server's answer to a queued request: its record, and the job that does it.
+function takeRequest(data, key, statusText) {
+  if (data.request) state.downloads.set(data.request.key || key, data.request);
+  paintDownloads();
+  // Held behind another job, the request has no job yet: the watch shows it and binds when it starts.
+  watchDownloads();
+  if (data.jobId && data.jobId !== state.currentJobId) {
+    bindJob(data.jobId, MODEL_DOWNLOAD_JOB, statusText);
+  }
+}
+
 // Downloads and moves go through the same queue, one at a time, with the same ring.
 async function queueRequest(endpoint, payload, key, statusText) {
   try {
-    const data = await postJson(endpoint, payload);
-    if (data.request) state.downloads.set(data.request.key || key, data.request);
-    paintDownloads();
-    // Held behind another job, the request has no job yet: the watch shows it and binds when it starts.
-    watchDownloads();
-    if (data.jobId && data.jobId !== state.currentJobId) {
-      bindJob(data.jobId, MODEL_DOWNLOAD_JOB, statusText);
-    }
+    takeRequest(await postJson(endpoint, payload), key, statusText);
   } catch (error) {
     state.downloads.set(key, { key, state: "error", error: String(error?.message || error) });
     paintDownloads();
@@ -3709,11 +3754,12 @@ async function getJson(path) {
   return response.json();
 }
 
-async function postJson(path, payload) {
+async function postJson(path, payload, signal) {
   const response = await api.fetchApi(path, {
     method: "POST",
     headers: guardHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
+    signal,
   });
   if (!response.ok) throw new Error(await errorMessage(response));
   return response.json();
@@ -6685,6 +6731,7 @@ function injectStyles() {
 
     /* ---- Updates and Issues cards (updates_card.js) ---- */
     ${UPDATES_CARD_CSS}
+    ${NEW_MODEL_CSS}
 
     /* A second-level band head spans the grid like the first-level one. */
     .cu-results > .cu-subgroup-head-wrap {
