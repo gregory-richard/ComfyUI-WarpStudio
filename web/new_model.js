@@ -706,9 +706,12 @@ export const NEW_MODEL_CSS = `
     /* Held at its top: the link field stays put while the box grows below it. */
     .cu-nm-dialog {
       --cu-nm-top: min(12vh, 110px);
+      box-sizing: border-box;
       margin-top: var(--cu-nm-top);
       max-height: calc(100vh - var(--cu-nm-top) - 16px);
       overflow: auto;
+      scrollbar-width: thin;
+      scrollbar-color: var(--cu-seam-strong) transparent;
     }
 
     .cu-nm {
