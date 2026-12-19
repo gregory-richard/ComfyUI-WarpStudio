@@ -71,6 +71,21 @@ def _blocking_runner(event: threading.Event):
     return runner
 
 
+def _blocking_download(queue: DownloadQueue, event: threading.Event):
+    """A download job that runs nothing but, like the real one, leaves nothing waiting.
+
+    A request still waiting when a job ends starts the next job, so a stand-in that
+    ignores the queue starts one after another for the rest of the test run.
+    """
+
+    def runner(progress, emit, control):
+        event.wait(5)
+        queue.stop_all()
+        return {}, []
+
+    return runner
+
+
 class _CountingJobManager(JobManager):
     """A real JobManager that remembers every start it was asked for, and the ones it granted."""
 
@@ -496,15 +511,16 @@ class DownloadHelperTests(_Dirs):
             started = time.monotonic()
             request, job_id = asyncio.run(
                 submit_download(
-                    queue, manager, _request("202"), _blocking_runner(release), delay=1.0
+                    queue, manager, _request("202"), _blocking_download(queue, release), delay=1.0
                 )
             )
             elapsed = time.monotonic() - started
+            waits = (request.state, request.waiting_for)
         finally:
             release.set()
             _join_job_threads()
         self.assertIsNone(job_id)
-        self.assertEqual(("waiting", "check-updates"), (request.state, request.waiting_for))
+        self.assertEqual(("waiting", "check-updates"), waits)
         self.assertLess(elapsed, 0.5)  # no polling: only a closing download job is waited for
 
     def test_one_listener_serves_every_waiting_download(self) -> None:
@@ -540,7 +556,9 @@ class DownloadHelperTests(_Dirs):
         try:
             manager.start("check-updates", _blocking_runner(check))
             asyncio.run(
-                submit_download(queue, manager, _request("202"), _blocking_runner(download))
+                submit_download(
+                    queue, manager, _request("202"), _blocking_download(queue, download)
+                )
             )
             listener = manager._finish_listeners[0]
             check.set()

@@ -44,11 +44,6 @@ jobs:
       - name: Check formatting
         run: python -m ruff format --check . --exclude .agents --exclude .claude
       - name: Run tests
-        # The tests write and delete thousands of temporary files. On some
-        # runners the disk is so slow that this took 14 minutes instead of one,
-        # so the files go to memory.
-        env:
-          TMPDIR: /dev/shm
         run: python -m pytest -q
       - name: Build package
         run: python -m build

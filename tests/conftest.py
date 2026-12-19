@@ -1,5 +1,7 @@
 import importlib.util
 import sys
+import threading
+import time
 import types
 import uuid
 from pathlib import Path
@@ -208,3 +210,20 @@ def warp_pipe_loader(monkeypatch):
 @pytest.fixture
 def package_loader(monkeypatch):
     return lambda enable_v3=False: load_package(monkeypatch, enable_v3=enable_v3)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_job_outlives_the_tests():
+    """Fail the run when a test left updater jobs going.
+
+    Two once restarted each other for the rest of the run, 300,000 threads that
+    made GitHub need 14 minutes instead of one, with every test green.
+    """
+    yield
+    end = time.monotonic() + 6  # a stand-in job waits at most 5 seconds
+    while True:
+        left = [t.name for t in threading.enumerate() if t.name.startswith("civitai-updater-")]
+        if not left:
+            return
+        assert time.monotonic() < end, f"a test left a job running: {left[:3]}"
+        time.sleep(0.05)
