@@ -22,7 +22,7 @@ LAST_CHECK_FILENAME = "last_check.json"
 # One writer of the held jobs and the saved check at a time.
 _WRITE_LOCK = threading.Lock()
 # What a fresh download takes from the record of another file of its model.
-_CARRIED_FIELDS = ("remoteVersions", "creatorName", "modelUrl", "nsfw")
+_CARRIED_FIELDS = ("remoteVersions", "creatorName", "modelUrl", "nsfw", "helperFile")
 
 
 def _norm(path: object) -> str:

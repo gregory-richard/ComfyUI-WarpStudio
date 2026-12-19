@@ -2142,8 +2142,10 @@ def _register_model_action_routes(
         )
         if not offered:
             return web.json_response({"error": "That release is not one of this model's."}, status=400)
-        # Every file of the model the user has or had (a deleted row still says which).
-        owned = await asyncio.to_thread(lambda: [owned_file(item) for item in items])
+        # Every file of the model the user has or had (a deleted row still says which). The
+        # VAE or text encoder beside it says nothing of which variant of the model they keep.
+        variants = [item for item in items if not item.get("helperFile")]
+        owned = await asyncio.to_thread(lambda: [owned_file(item) for item in variants])
         config = config_store.get()
         # Asked while Download spins: a short wait and one try, then the panel takes the main file.
         client = CivitaiClient(

@@ -2200,9 +2200,10 @@ function cardSignature(item) {
   return JSON.stringify([item, state.savedArchiveFolder, archiveOffline()]);
 }
 
-// A card's identity across reloads. A model Civitai never matched has no id: its first file stands in.
+// A card's identity across reloads. A model Civitai never matched has no id, and a helper
+// file shares the id of the model whose listing it is in: the first file stands in.
 function cardKey(item) {
-  const firstPath = item.modelId ? "" : String((item.localVersions || [])[0]?.modelPath || "");
+  const firstPath = item.modelId && !item.helperFile ? "" : String((item.localVersions || [])[0]?.modelPath || "");
   return `c:${item.modelId ?? ""}|${item.groupPathKey || ""}|${firstPath}`;
 }
 

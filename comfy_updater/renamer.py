@@ -18,6 +18,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 from .civitai_client import CivitaiRequestError
 from .constants import INFO_SIDECAR_SUFFIX, SUPPORTED_MODEL_EXTENSIONS
 from .file_precision import read_precision
+from .file_roles import MAIN_FILE_TYPES, TYPE_FIT
 from .naming_ai import (
     PROMPT_VERSION,
     ModelAnswer,
@@ -71,13 +72,6 @@ from .sidecar import read_json
 from .updater_service import _dedupe_model_files, _stored_sha256
 
 RENAME_TYPES = ("checkpoint", "lora", "unet", "embedding")
-MAIN_FILE_TYPES = {"Model", "Pruned Model", "Diffusion Model"}
-TYPE_FIT = {
-    "lora": {"LORA", "LoCon", "DoRA", "LyCORIS"},
-    "checkpoint": {"Checkpoint"},
-    "unet": {"Checkpoint"},
-    "embedding": {"TextualInversion"},
-}
 
 
 @dataclass

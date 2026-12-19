@@ -783,7 +783,9 @@ def _group_items_by_model(
     downloaded_after: datetime | None = None,
     names: dict | None = None,
 ) -> list[dict]:
-    groups: dict[str, list[dict]] = {}
+    # A listing's helper files get a card of their own: they are no versions of its
+    # model, so they neither hold a release nor lend the model's card their type.
+    groups: dict[tuple[str, str], list[dict]] = {}
     ungrouped: list[dict] = []
 
     for item in items:
@@ -796,12 +798,13 @@ def _group_items_by_model(
         if not key:
             ungrouped.append(item)
             continue
-        groups.setdefault(key, []).append(item)
+        helper_type = str(item.get("modelType") or "") if item.get("helperFile") else ""
+        groups.setdefault((key, helper_type), []).append(item)
 
     result: list[dict] = []
     archived_versions = archived_versions or {}
 
-    for model_id, members in groups.items():
+    for (model_id, _helper_type), members in groups.items():
         result.append(
             _build_group(
                 model_id, members, archived_versions.get(model_id, set()), provisional, downloaded_after, names
@@ -1022,6 +1025,7 @@ def _build_group(
         "isProvisional": provisional and any(member.get("_seeded") for member in members),
         "issueCount": issue_count,
         "deletedIssues": deleted_issues,
+        "helperFile": bool(representative.get("helperFile")),
         "archived": archived_only,
         "hasUpdate": bool(new_versions),
         "hasHiddenUpdates": bool(hidden_versions),

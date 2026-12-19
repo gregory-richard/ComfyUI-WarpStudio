@@ -80,7 +80,8 @@ export function openMenuHtml({ filePath = "", ownPath = "", civitaiUrl = "" } = 
   const item = (icon, text) =>
     `<i class="pi ${icon} cu-u-oicon" aria-hidden="true"></i><span class="cu-g-vname">${esc(text)}</span>`;
   const shown = filePath || ownPath;
-  const why = shown && !filePath ? ` title="${esc(CARD_COPY.showsOwn(shown.split(/[\\/]/).pop()))}"` : "";
+  const why =
+    shown && !filePath ? ` title="${esc(CARD_COPY.showsOwn(shown.split(/[\\/]/).pop()))}"` : "";
   const reveal = shown
     ? `<button type="button" class="cu-g-vitem" data-u-reveal data-path="${esc(shown)}"${why}>`
     : `<button type="button" class="cu-g-vitem" data-u-reveal aria-disabled="true" title="${esc(CARD_COPY.notOnDrive)}">`;

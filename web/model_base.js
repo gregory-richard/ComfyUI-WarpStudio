@@ -156,6 +156,42 @@ export async function connectedBase(node) {
   return answer;
 }
 
+/** The base of the model wired into this node, kept for as long as that model stays.
+ *
+ * `follow()` asks only when the model changed, and `heard()` runs once the answer
+ * is in: what was painted before it was judged without a base.
+ */
+export function followBase(node, heard, ask = connectedBase) {
+  let seen = { name: undefined, base: null };
+  let asking = null;
+  return {
+    get base() {
+      return seen.base;
+    },
+    forget() {
+      seen = { name: undefined, base: null };
+      asking = null;
+    },
+    follow() {
+      const name = connectedModelName(node);
+      if (name === seen.name) return Promise.resolve(seen.base);
+      if (asking?.name === name) return asking.answer;
+      const mine = { name };
+      mine.answer = ask(node).then((base) => {
+        // Rewired or forgotten while it was asked: a later question counts.
+        if (asking === mine) {
+          asking = null;
+          seen = { name, base };
+          heard();
+        }
+        return base;
+      });
+      asking = mine;
+      return mine.answer;
+    },
+  };
+}
+
 /** No sidecar: fall back to the folder, which is right for collections filed
  *  that way and simply matches nothing for the rest. */
 export function folderBase(modelName) {
