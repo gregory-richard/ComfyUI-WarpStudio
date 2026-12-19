@@ -39,6 +39,11 @@ class DownloadRequest:
     move_from: str = ""
     move_to: str = ""
     check_item: dict = field(default_factory=dict)
+    # A model from a link (source "new"): the folder it goes to, and its name as the box
+    # showed it (creator, title, version and tag; or fileName). With no name shown yet, only
+    # the tag and the creator and title of the user's other versions ("own").
+    folder: str = ""
+    new_name: dict = field(default_factory=dict)
     id: str = field(default_factory=_new_id)
     state: str = "waiting"
     written: int = 0
