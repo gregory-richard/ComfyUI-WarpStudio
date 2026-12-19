@@ -32,7 +32,7 @@ Civitai Updater in one package.
 comfy node install warp-studio
 ```
 
-Or clone `https://github.com/gregory-richard/ComfyUI-WarpStudio` into `ComfyUI/custom_nodes`, run `pip install -r requirements.txt` with ComfyUI's Python, and restart. Python 3.9+. The registry installs the requirements for you.
+Or clone `https://github.com/gregory-richard/ComfyUI-WarpStudio` into `ComfyUI/custom_nodes`, run `pip install -r requirements.txt` with ComfyUI's Python, and restart. Python 3.10+, like ComfyUI itself. The registry installs the requirements for you.
 
 Already using WarpPipe or Civitai Updater? Read [how to switch](#coming-from-warppipe-or-civitai-updater) first: the old and new packages must not both be active.
 
