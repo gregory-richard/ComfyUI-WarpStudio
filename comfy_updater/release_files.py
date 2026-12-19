@@ -18,8 +18,8 @@ from pathlib import Path
 from typing import Callable
 
 from .constants import INFO_SIDECAR_SUFFIX, SUPPORTED_MODEL_EXTENSIONS
+from .file_roles import MAIN_FILE_TYPES
 from .naming_scheme import parse_stem
-from .renamer import MAIN_FILE_TYPES
 
 UNCHECKED_REASON = "Civitai hasn't checked this file yet."
 NO_SHA_REASON = "Civitai lists no SHA-256 for this file."

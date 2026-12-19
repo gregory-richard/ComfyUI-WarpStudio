@@ -1153,6 +1153,38 @@ class DownloadRouteTests(_Dirs):
         self.assertEqual("v1", body["like"])
         self.assertEqual(["k", (10, 0), ("101", True)], asked)
 
+    def test_release_files_takes_no_hint_from_a_helper_file_of_the_listing(self) -> None:
+        # The VAE on a checkpoint's page is bf16; that says nothing of the checkpoint's variant.
+        self.jobs.restore_job(
+            "check-updates",
+            "check-1",
+            startedAt="",
+            finishedAt="",
+            summary={},
+            items=[
+                self.item(localHash="nowhere"),
+                self.item(modelPath=self.v1 + "x", localHash="va", helperFile=True),
+            ],
+        )
+
+        def weights(file_id, fp, sha, kind="Model"):
+            return {"id": file_id, "name": f"g_{fp}.safetensors", "type": kind, "sizeKB": 9,
+                    "hashes": {"SHA256": sha}, "metadata": {"fp": fp}}
+
+        model = {
+            "id": 101,
+            "modelVersions": [
+                {"id": 202, "name": "v2", "files": [weights(1, "int8", "B1"), weights(2, "bf16", "B2")]},
+                {"id": 201, "name": "v1", "files": [weights(3, "bf16", "VA", "VAE")]},
+            ],
+        }
+        with mock.patch("comfy_updater.routes.CivitaiClient") as client:
+            client.return_value.get_model.return_value = model
+            status, body = self.release_files()
+        self.assertEqual(200, status, body)
+        self.assertEqual(["1", "2"], [f["id"] for f in body["files"]])
+        self.assertEqual("", body["like"])
+
     def test_release_files_only_for_a_release_the_results_offer(self) -> None:
         with mock.patch("comfy_updater.routes.CivitaiClient") as client:
             self.assertEqual(404, self.release_files(jobId="nope")[0])

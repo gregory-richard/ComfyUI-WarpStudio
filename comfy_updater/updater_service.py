@@ -13,6 +13,7 @@ from .archive import (
 )
 from .civitai_client import CivitaiClient, CivitaiRequestError
 from .fallback_http import FallbackHttp
+from .file_roles import is_helper_file
 from .path_identity import path_key
 from .path_resolver import list_model_files, normalize_model_types, resolve_model_roots
 from .preview_fallback import FallbackOutcome, PreviewFallback
@@ -580,6 +581,13 @@ class UpdaterService:
             local_date = local_remote["versionDate"]
             version_data = dict(version_data)
             version_data["publishedAt"] = local_date
+        # A VAE or an encoder's LoRA on a checkpoint's page: the page's releases are the
+        # checkpoint's, so none of them is a newer version of this file.
+        helper = is_helper_file(
+            model_type, _listing_type(version_data), _files_of(model_versions, local_id), local_hash or stored_hash
+        )
+        if helper:
+            remote_versions = []
         new_versions = [
             remote_version
             for remote_version in remote_versions
@@ -614,6 +622,7 @@ class UpdaterService:
 
         if local_hash and version_data and not read_only:
             sidecar_payload = dict(version_data)
+            _file_first(sidecar_payload, local_hash)
             _set_sha256_hash(sidecar_payload, local_hash)
             sidecar_payload.setdefault("extensions", {})
             sidecar_payload["extensions"]["source"] = "comfy-civitai-updater"
@@ -655,6 +664,8 @@ class UpdaterService:
             "nsfw": is_nsfw,
             "lastCheckedAt": _utc_now(),
         }
+        if helper:
+            item["helperFile"] = True
         model_stats = client.model_stats(model_id)
         if model_stats:
             item["modelStats"] = model_stats
@@ -833,6 +844,20 @@ def _model_name(version_data: dict) -> str:
         if isinstance(name, str) and name:
             return name
     return ""
+
+
+def _listing_type(version_data: dict) -> str:
+    model = version_data.get("model")
+    return _text(model.get("type")) if isinstance(model, dict) else ""
+
+
+def _files_of(model_versions: list[dict] | None, version_id: str) -> list:
+    """What Civitai lists now for one version of a model."""
+    for version in model_versions or []:
+        if isinstance(version, dict) and str(version.get("id") or "") == version_id:
+            files = version.get("files")
+            return files if isinstance(files, list) else []
+    return []
 
 
 def _first_download_url(version_data: dict) -> str | None:

@@ -26,6 +26,7 @@ from .civitai_client import CivitaiRequestError
 from .constants import INFO_SIDECAR_SUFFIX, PREVIEW_SIDECAR_SUFFIX, SUPPORTED_MODEL_EXTENSIONS
 from .download_queue import MB, DownloadRequest
 from .download_target import OUTSIDE_ROOTS_MESSAGE, ai_stem, choose_target, inside_roots
+from .file_roles import MAIN_FILE_TYPES
 from .jobs import _paid_access_now
 from .model_download import (
     NO_SHA_MESSAGE,
@@ -38,7 +39,7 @@ from .model_download import (
 from .model_files import missing_info, stem_files
 from .naming_scheme import NameParts, assemble, format_part, parse_stem
 from .release_files import FLAGGED_REASON, NAME_PRECISIONS, file_by_id, file_problem
-from .renamer import MAIN_FILE_TYPES, PRECISION_TYPES
+from .renamer import PRECISION_TYPES
 from .rename_apply import send_to_trash
 from .sidecar import preview_path_for, stored_sha256, write_json
 from .updater_service import _download_preview_if_needed, _paid_access

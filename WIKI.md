@@ -585,6 +585,16 @@ The line over the picture says where the selected version is:
 
 No text on a card wraps. A long one ends in `…`, and its tooltip holds all of it.
 
+A checkpoint's page on Civitai often carries optional files beside the model: a
+VAE, a text encoder, a LoRA for that encoder. Such a **helper file** is found by
+its hash like any other, but the page's releases are the checkpoint's, so a
+helper is never offered one and never counts as a version of the model. It gets
+a card of its own only when it has an issue. A file is a helper when its folder
+doesn't fit the page's type (a LoRA or a VAE on a Checkpoint page) and Civitai
+doesn't type the file as a model; a checkpoint build its creator uploaded as
+"Other" is still the checkpoint. A newer version of the helper itself isn't
+reported.
+
 A row for a file you have shows the `version (base)` part of its name, such as
 `v3 (krea2)`, or the whole name when the name doesn't follow the scheme. Its
 tooltip has the file name; a click copies the file's path, and a second click
