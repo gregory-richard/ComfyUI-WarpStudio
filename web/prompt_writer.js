@@ -13,6 +13,7 @@ import { api } from "../../scripts/api.js";
 import { loras as loraLibrary } from "./library.js";
 import { connectedBase, connectedModelName } from "./model_base.js";
 import { guardHeaders } from "./request_guard.js";
+import { pathField } from "./settings_fields.js";
 import {
   addPiece,
   addTriggerLine,
@@ -4326,7 +4327,7 @@ app.registerExtension({
     {
       id: SETTING_DIR,
       name: "System prompt folder",
-      type: "text",
+      type: pathField,
       defaultValue: "",
       category: ["Warp Studio", "Prompt Writer", "System prompt folder"],
       tooltip:

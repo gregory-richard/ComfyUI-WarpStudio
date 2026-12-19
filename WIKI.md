@@ -946,7 +946,7 @@ Some models Civitai does not serve: removed models, merges, your own trainings.
 `.preview.png`. They are asked in this order, and the first answer wins:
 
 1. **ai-toolkit.** Your own trainings. Set the output folders that hold your runs under **Civitai Preview Fallback → ai-toolkit Folders**. The sample images of a run become the previews of its files. **Own Creator** is the creator name those files are filed under.
-2. **Hugging Face.** Authors or repos you name (`author` or `owner/name`, separated by `;` or new lines), matched by file hash. Leave it empty to skip Hugging Face.
+2. **Hugging Face.** Authors or repos you name (`author` or `owner/name`, one per line), matched by file hash. Leave it empty to skip Hugging Face.
 3. **civarchive.** Looked up by the file's SHA256 hash; only the hash is sent. It is off until you turn on **Look up previews on civarchive**.
 
 A hit writes the preview and fills only the empty fields of the `.civitai.info`.
@@ -2330,6 +2330,7 @@ __init__.py           starts both halves, or stands down for an old package
 web/
   civitai_updater.js  the Warp Studio sidebar panel
   rename_view.js      its Rename view
+  settings_fields.js  the path and list boxes in ComfyUI's settings
   gallery_view.js     its Gallery view: the cards, the Add buttons, the node picker, the bands
   gallery_core.js     the Gallery's search, filters, bands and card data, without markup
   prompt_target.js    which Prompt + LoRAs node a Gallery Add button adds to

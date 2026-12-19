@@ -1,5 +1,6 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { fieldStyles, listEntries, listField, listSetting, pathField } from "./settings_fields.js";
 import { renderRenameView, createRenameStore, namingModelChoices, RENAME_JOB_TYPES } from "./rename_view.js";
 import { renderGalleryView } from "./gallery_view.js";
 import { statusRowView } from "./status_row.js";
@@ -80,6 +81,28 @@ const SETTINGS = {
 const DEFAULT_NAMING_SERVER = "http://127.0.0.1:1234/v1";
 // The settings of a naming AI ComfyUI can't run itself, by their name in the updater's config.
 const LOCAL_AI_SETTINGS = ["namingServerUrl", "namingServerModel", "llamaServerPath", "llamaModelPath"];
+
+// Paths and lists of them get a whole line in ComfyUI's settings, short texts a longer box.
+const WIDE_SETTINGS = [
+  SETTINGS.archiveFolder,
+  SETTINGS.customCheckpoint,
+  SETTINGS.customLora,
+  SETTINGS.customVae,
+  SETTINGS.customUnet,
+  SETTINGS.customEmbedding,
+  SETTINGS.llamaServerPath,
+  SETTINGS.llamaModelPath,
+  SETTINGS.fallbackHuggingFace,
+  SETTINGS.fallbackAiToolkitFolders,
+  "WarpStudio.PromptWriter.SystemPromptDir", // prompt_writer.js
+];
+const MEDIUM_SETTINGS = [
+  SETTINGS.apiKey,
+  SETTINGS.namingModel,
+  SETTINGS.namingServerUrl,
+  SETTINGS.namingServerModel,
+  SETTINGS.fallbackOwnCreator,
+];
 
 const GROUP_OPTIONS = [
   { value: "none", label: "Nothing", short: "None" },
@@ -322,12 +345,12 @@ app.registerExtension({
     { id: SETTINGS.useComfyPaths, name: "Use Comfy Default Paths", type: "boolean", defaultValue: true, category: ["Warp Studio", "Civitai Path Sources", "Comfy Defaults"], onChange: () => scheduleSettingsSync() },
     { id: SETTINGS.useExtraModelPaths, name: "Use extra_model_paths.yaml", type: "boolean", defaultValue: true, category: ["Warp Studio", "Civitai Path Sources", "Extra Model Paths"], onChange: () => scheduleSettingsSync() },
     { id: SETTINGS.useCustomPaths, name: "Use Custom Paths", type: "boolean", defaultValue: true, category: ["Warp Studio", "Civitai Path Sources", "Custom Paths"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.archiveFolder, name: "Archive Folder", type: "text", defaultValue: "", tooltip: "A folder of models you moved off this drive. Check with archive, under ⋯ in Updates, looks for new versions of them. Archive and Unarchive on a card move a version between this drive and the archive.", category: ["Warp Studio", "Civitai Path Sources", "Archive Folder"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.customCheckpoint, name: "Checkpoint Paths", type: "text", defaultValue: "", tooltip: "Optional extra checkpoint roots. Use ';' or new lines.", category: ["Warp Studio", "Civitai Custom Paths", "Checkpoint"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.customLora, name: "LoRA Paths", type: "text", defaultValue: "", tooltip: "Optional extra LoRA roots. Use ';' or new lines.", category: ["Warp Studio", "Civitai Custom Paths", "LoRA"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.customVae, name: "VAE Paths", type: "text", defaultValue: "", tooltip: "Optional extra VAE roots. Use ';' or new lines.", category: ["Warp Studio", "Civitai Custom Paths", "VAE"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.customUnet, name: "UNet Paths", type: "text", defaultValue: "", tooltip: "Optional extra UNet roots. Use ';' or new lines.", category: ["Warp Studio", "Civitai Custom Paths", "UNet"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.customEmbedding, name: "Embedding Paths", type: "text", defaultValue: "", tooltip: "Optional extra embedding roots. Use ';' or new lines.", category: ["Warp Studio", "Civitai Custom Paths", "Embedding"], onChange: () => scheduleSettingsSync() },
+    { id: SETTINGS.archiveFolder, name: "Archive Folder", type: pathField, defaultValue: "", tooltip: "A folder of models you moved off this drive. Check with archive, under ⋯ in Updates, looks for new versions of them. Archive and Unarchive on a card move a version between this drive and the archive.", category: ["Warp Studio", "Civitai Path Sources", "Archive Folder"], onChange: () => scheduleSettingsSync() },
+    { id: SETTINGS.customCheckpoint, name: "Checkpoint Paths", type: listField, defaultValue: "", tooltip: "Optional extra checkpoint roots. One per line.", category: ["Warp Studio", "Civitai Custom Paths", "Checkpoint"], onChange: () => scheduleSettingsSync() },
+    { id: SETTINGS.customLora, name: "LoRA Paths", type: listField, defaultValue: "", tooltip: "Optional extra LoRA roots. One per line.", category: ["Warp Studio", "Civitai Custom Paths", "LoRA"], onChange: () => scheduleSettingsSync() },
+    { id: SETTINGS.customVae, name: "VAE Paths", type: listField, defaultValue: "", tooltip: "Optional extra VAE roots. One per line.", category: ["Warp Studio", "Civitai Custom Paths", "VAE"], onChange: () => scheduleSettingsSync() },
+    { id: SETTINGS.customUnet, name: "UNet Paths", type: listField, defaultValue: "", tooltip: "Optional extra UNet roots. One per line.", category: ["Warp Studio", "Civitai Custom Paths", "UNet"], onChange: () => scheduleSettingsSync() },
+    { id: SETTINGS.customEmbedding, name: "Embedding Paths", type: listField, defaultValue: "", tooltip: "Optional extra embedding roots. One per line.", category: ["Warp Studio", "Civitai Custom Paths", "Embedding"], onChange: () => scheduleSettingsSync() },
     { id: SETTINGS.matureMode, name: "Mature content", type: "combo", defaultValue: "show", options: [
         { value: "show", text: "Show everything" },
         { value: "blur", text: "Blur previews" },
@@ -341,11 +364,11 @@ app.registerExtension({
     } },
     { id: SETTINGS.namingServerUrl, sortOrder: -1, name: "Local AI server: address", type: "text", defaultValue: DEFAULT_NAMING_SERVER, tooltip: "For the naming model 'Local AI server'. Any OpenAI-compatible server on this PC: LM Studio is http://127.0.0.1:1234/v1, Ollama http://127.0.0.1:11434/v1, llama.cpp http://127.0.0.1:8080/v1.", category: ["Warp Studio", "Civitai Rename", "Server Address"], onChange: () => scheduleSettingsSync() },
     { id: SETTINGS.namingServerModel, sortOrder: -2, name: "Local AI server: model", type: "text", defaultValue: "", tooltip: "The model's name as the server lists it, such as qwen3.5:9b. Empty: the first one it offers.", category: ["Warp Studio", "Civitai Rename", "Server Model"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.llamaServerPath, sortOrder: -3, name: "llama.cpp: program", type: "text", defaultValue: "", tooltip: "For the naming model 'llama.cpp, started by Warp Studio'. The full path of llama-server (llama-server.exe on Windows).", category: ["Warp Studio", "Civitai Rename", "llama.cpp Program"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.llamaModelPath, sortOrder: -4, name: "llama.cpp: model file", type: "text", defaultValue: "", tooltip: "The full path of a .gguf model. For one split into parts, the first part (-00001-of-...).", category: ["Warp Studio", "Civitai Rename", "llama.cpp Model"], onChange: () => scheduleSettingsSync() },
+    { id: SETTINGS.llamaServerPath, sortOrder: -3, name: "llama.cpp: program", type: pathField, defaultValue: "", tooltip: "For the naming model 'llama.cpp, started by Warp Studio'. The full path of llama-server (llama-server.exe on Windows).", category: ["Warp Studio", "Civitai Rename", "llama.cpp Program"], onChange: () => scheduleSettingsSync() },
+    { id: SETTINGS.llamaModelPath, sortOrder: -4, name: "llama.cpp: model file", type: pathField, defaultValue: "", tooltip: "The full path of a .gguf model. For one split into parts, the first part (-00001-of-...).", category: ["Warp Studio", "Civitai Rename", "llama.cpp Model"], onChange: () => scheduleSettingsSync() },
     { id: SETTINGS.fallbackCivarchive, name: "Look up previews on civarchive", type: "boolean", defaultValue: false, tooltip: "Files Civitai can't serve are looked up on civarchive.com by their SHA256 hash. Only the hash is sent.", category: ["Warp Studio", "Civitai Preview Fallback", "Civarchive"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.fallbackHuggingFace, name: "Hugging Face authors and repos", type: "text", defaultValue: "malcolmrey", tooltip: "Matched by file hash. Authors (malcolmrey) or repos (owner/name), separated by ';' or new lines. Leave empty to skip Hugging Face.", category: ["Warp Studio", "Civitai Preview Fallback", "Hugging Face"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.fallbackAiToolkitFolders, name: "ai-toolkit output folders", type: "text", defaultValue: "", tooltip: "Folders that hold your ai-toolkit training runs. Their sample images become previews for your own trainings. Use ';' or new lines.", category: ["Warp Studio", "Civitai Preview Fallback", "ai-toolkit Folders"], onChange: () => scheduleSettingsSync() },
+    { id: SETTINGS.fallbackHuggingFace, name: "Hugging Face authors and repos", type: listField, defaultValue: "malcolmrey", tooltip: "Matched by file hash. Authors (malcolmrey) or repos (owner/name), one per line. Leave empty to skip Hugging Face.", category: ["Warp Studio", "Civitai Preview Fallback", "Hugging Face"], onChange: () => scheduleSettingsSync() },
+    { id: SETTINGS.fallbackAiToolkitFolders, name: "ai-toolkit output folders", type: listField, defaultValue: "", tooltip: "Folders that hold your ai-toolkit training runs. Their sample images become previews for your own trainings. One per line.", category: ["Warp Studio", "Civitai Preview Fallback", "ai-toolkit Folders"], onChange: () => scheduleSettingsSync() },
     { id: SETTINGS.fallbackOwnCreator, name: "Creator of your own trainings", type: "text", defaultValue: "", category: ["Warp Studio", "Civitai Preview Fallback", "Own Creator"], onChange: () => scheduleSettingsSync() },
   ],
   async setup() {
@@ -3421,14 +3444,14 @@ async function hydrateSettingsFromBackend() {
     setSetting(SETTINGS.archiveFolder, String(cfg.archiveFolder || ""));
     state.savedArchiveFolder = savedArchiveFolder(data);
     const custom = cfg.customPaths || {};
-    setSetting(SETTINGS.customCheckpoint, listToSettingString(custom.checkpoint));
-    setSetting(SETTINGS.customLora, listToSettingString(custom.lora));
-    setSetting(SETTINGS.customVae, listToSettingString(custom.vae));
-    setSetting(SETTINGS.customUnet, listToSettingString(custom.unet));
-    setSetting(SETTINGS.customEmbedding, listToSettingString(custom.embedding));
+    setSetting(SETTINGS.customCheckpoint, listSetting(custom.checkpoint));
+    setSetting(SETTINGS.customLora, listSetting(custom.lora));
+    setSetting(SETTINGS.customVae, listSetting(custom.vae));
+    setSetting(SETTINGS.customUnet, listSetting(custom.unet));
+    setSetting(SETTINGS.customEmbedding, listSetting(custom.embedding));
     setSetting(SETTINGS.fallbackCivarchive, Boolean(cfg.fallbackCivarchive ?? false));
-    setSetting(SETTINGS.fallbackHuggingFace, listToSettingString(cfg.fallbackHuggingFace));
-    setSetting(SETTINGS.fallbackAiToolkitFolders, listToSettingString(cfg.fallbackAiToolkitFolders));
+    setSetting(SETTINGS.fallbackHuggingFace, listSetting(cfg.fallbackHuggingFace));
+    setSetting(SETTINGS.fallbackAiToolkitFolders, listSetting(cfg.fallbackAiToolkitFolders));
     setSetting(SETTINGS.fallbackOwnCreator, String(cfg.fallbackOwnCreator || ""));
     state.matureMode = String(cfg.matureMode || "show");
     setSetting(SETTINGS.matureMode, state.matureMode);
@@ -3491,16 +3514,16 @@ async function syncSettingsOnce() {
     useExtraModelPaths: Boolean(getSetting(SETTINGS.useExtraModelPaths, true)),
     useCustomPaths: Boolean(getSetting(SETTINGS.useCustomPaths, true)),
     fallbackCivarchive: Boolean(getSetting(SETTINGS.fallbackCivarchive, false)),
-    fallbackHuggingFace: parsePathSetting(getSetting(SETTINGS.fallbackHuggingFace, "malcolmrey")),
-    fallbackAiToolkitFolders: parsePathSetting(getSetting(SETTINGS.fallbackAiToolkitFolders, "")),
+    fallbackHuggingFace: listEntries(getSetting(SETTINGS.fallbackHuggingFace, "malcolmrey")),
+    fallbackAiToolkitFolders: listEntries(getSetting(SETTINGS.fallbackAiToolkitFolders, "")),
     fallbackOwnCreator: String(getSetting(SETTINGS.fallbackOwnCreator, "") || "").trim(),
     archiveFolder: String(getSetting(SETTINGS.archiveFolder, "") || "").trim(),
     customPaths: {
-      checkpoint: parsePathSetting(getSetting(SETTINGS.customCheckpoint, "")),
-      lora: parsePathSetting(getSetting(SETTINGS.customLora, "")),
-      vae: parsePathSetting(getSetting(SETTINGS.customVae, "")),
-      unet: parsePathSetting(getSetting(SETTINGS.customUnet, "")),
-      embedding: parsePathSetting(getSetting(SETTINGS.customEmbedding, "")),
+      checkpoint: listEntries(getSetting(SETTINGS.customCheckpoint, "")),
+      lora: listEntries(getSetting(SETTINGS.customLora, "")),
+      vae: listEntries(getSetting(SETTINGS.customVae, "")),
+      unet: listEntries(getSetting(SETTINGS.customUnet, "")),
+      embedding: listEntries(getSetting(SETTINGS.customEmbedding, "")),
     },
   };
   for (const key of LOCAL_AI_SETTINGS) payload[key] = String(getSetting(SETTINGS[key], "") || "").trim();
@@ -3549,19 +3572,6 @@ async function syncSettingsOnce() {
   } catch (error) {
     console.warn("Civitai updater: failed syncing settings", error);
   }
-}
-
-function parsePathSetting(value) {
-  if (!value) return [];
-  return String(value)
-    .replace(/;/g, "\n")
-    .split(/\r?\n/g)
-    .map((line) => line.trim())
-    .filter(Boolean);
-}
-
-function listToSettingString(value) {
-  return Array.isArray(value) ? value.join("; ") : "";
 }
 
 function capitalize(str) {
@@ -3857,6 +3867,8 @@ function injectStyles() {
   style.id = "ws-updater-styles";
   style.textContent = `
     @import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Space+Grotesk:wght@500;700&display=swap");
+
+    ${fieldStyles(WIDE_SETTINGS, MEDIUM_SETTINGS)}
 
     .${TAB_ICON_CLASS} {
       display: inline-block;
