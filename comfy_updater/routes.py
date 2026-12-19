@@ -53,7 +53,7 @@ from .model_actions import (
     download_one,
     release_is_paid,
 )
-from .model_download import DownloadError
+from .model_download import DownloadError, DownloadStopped
 from .model_moves import (
     ARCHIVE_UNREACHABLE_ERROR,
     FILE_GONE_ERROR,
@@ -87,6 +87,7 @@ from .naming_ai import SYSTEM_PROMPT
 from .naming_phase import NamingDeps, PhaseControl, naming_tasks, run_naming
 from .naming_check import base_named_by, base_vocabulary, name_check_flags, needs_review, users_own_words, xl_is_base
 from .naming_scheme import NameParts, assemble, cut_short, format_part, parse_stem
+from .new_model import Library, LookupRefused, look, new_model_request, own_payload, propose
 from . import path_identity
 from .path_identity import path_key
 from .release_files import owned_file, release_files
@@ -1604,8 +1605,11 @@ MODEL_DOWNLOAD_PAUSE_ERROR = "Downloads cannot be paused. Stop cancels them."
 REPLACE_MOVED_ERROR = "The old version is no longer where it was. Check for updates again."
 DOWNLOAD_HANDOVER_ERROR = "The download could not start after the other job. Try again."
 REPLACE_HELD_ERROR = "That version is already being replaced."
-DOWNLOAD_SOURCE_ERROR = 'source must be "updates" or "gallery"'
-_DOWNLOAD_SOURCES = ("updates", "gallery")
+DOWNLOAD_SOURCE_ERROR = 'source must be "updates", "gallery" or "new"'
+OTHER_FILE_ERROR = "Another file of this version is downloading. Try again when it's done."
+# Models a pasted link named, kept so their names need no second look-up.
+LOOKED_UP_MODELS = 8
+_DOWNLOAD_SOURCES = ("updates", "gallery", "new")
 # The download jobs, each refusing a pause in its own words.
 _PAUSE_ERRORS = {
     NAMING_MODEL_DOWNLOAD_JOB: DOWNLOAD_PAUSE_ERROR,
@@ -1630,6 +1634,15 @@ def _normalize_download_payload(payload: dict) -> dict:
         cleaned[key] = _clean_id(payload.get(key))
     cleaned["replace"] = payload.get("replace") is True
     return cleaned
+
+
+def _lookup_client(config: dict) -> CivitaiClient:
+    """A client for a question the panel waits for: a few tries, not the patience of a check."""
+    return CivitaiClient(
+        api_key=config.get("apiKey", ""),
+        timeout_seconds=int(config.get("requestTimeoutSeconds", 30)),
+        max_retries=min(int(config.get("maxRetries", 4)), 1),
+    )
 
 
 def download_problem(active_job, *, journal_pending: bool) -> Optional[tuple]:
@@ -2106,6 +2119,11 @@ def _register_model_action_routes(
         }
         return archive_reference_path(Path(folder), Path(item["modelPath"]), model_type, type_roots)
 
+    looked_up: dict[str, dict] = {}
+
+    def type_roots_of(model_type: str) -> list:
+        return effective_roots([model_type]).get(model_type, [])
+
     def effective_roots(model_types=None) -> dict:
         """The model folders by type, as the check walks them."""
         if updater_service is not None:
@@ -2182,7 +2200,7 @@ def _register_model_action_routes(
                 job,
                 queue=queue,
                 archive_folder=_archive_folder(config_store),
-                roots_for=lambda model_type: effective_roots([model_type]).get(model_type, []),
+                roots_for=type_roots_of,
                 model_roots=effective_roots(),
                 can_trash=send2trash_available(),
             )
@@ -2195,11 +2213,89 @@ def _register_model_action_routes(
             return web.json_response({"error": held.error}, status=409)
         return web.json_response({"request": held.as_dict(), "jobId": job_id})
 
+    @routes.post("/warp-studio/updater/new-model/look")
+    @_guarded
+    @_this_pc_only
+    async def look_up_model(request):
+        # Read-only: what a pasted Civitai link names, where it would go and what the user has of it.
+        url = (await _read_json(request)).get("url")
+
+        def work():
+            archive_folder = _archive_folder(config_store)
+            return look(
+                _lookup_client(config_store.get()),
+                url,
+                library_for=lambda types: Library(effective_roots(types)),
+                base_codes=base_codes,
+                archived=load_archive_items(config_store.data_dir, archive_folder) if archive_folder else (),
+            )
+
+        try:
+            model, payload = await asyncio.to_thread(work)
+        except LookupRefused as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except CivitaiRequestError as exc:
+            return web.json_response({"error": str(exc)}, status=502)
+        looked_up.pop(payload["modelId"], None)
+        looked_up[payload["modelId"]] = model
+        while len(looked_up) > LOOKED_UP_MODELS:
+            del looked_up[next(iter(looked_up))]
+        return web.json_response(payload)
+
+    @routes.post("/warp-studio/updater/new-model/name")
+    @_guarded
+    @_this_pc_only
+    async def name_new_model(request):
+        # The name suggested for one version of a looked-up model. The naming model works for a
+        # while; when the panel no longer waits (another version, the box closed), it stops.
+        payload = await _read_json(request)
+        model_id, version_id, file_id, model_type = (
+            _clean_id(payload.get(key)) for key in ("modelId", "versionId", "fileId", "modelType")
+        )
+        if not all(value.isascii() and value.isdigit() for value in (model_id, version_id)):
+            return web.json_response({"error": "modelId and versionId are required"}, status=400)
+        gone = threading.Event()
+
+        def unwanted() -> bool:
+            return gone.is_set() or getattr(request, "transport", True) is None
+
+        def work():
+            config = config_store.get()
+            model = looked_up.get(model_id) or _lookup_client(config).get_model(model_id, raise_on_error=True)
+            generator, clip = naming_generator(config, journal, unwanted)
+            return propose(
+                model if isinstance(model, dict) else {},
+                version_id,
+                file_id,
+                model_type=model_type,
+                own=own_payload(payload.get("own")),
+                generator=generator,
+                decisions=decisions,
+                base_codes=base_codes,
+                cache=answer_cache,
+                release_names=release_names,
+                clip_name=clip,
+                should_stop=unwanted,
+            )
+
+        try:
+            name = await asyncio.to_thread(work)
+        except CivitaiRequestError as exc:
+            return web.json_response({"error": str(exc)}, status=502)
+        except DownloadStopped:
+            return web.json_response({"error": "Stopped"}, status=409)  # nobody reads it
+        finally:
+            gone.set()
+        if name is None:
+            return web.json_response({"error": PICKED_FILE_ERROR}, status=404)
+        return web.json_response(name)
+
     @routes.post("/warp-studio/updater/downloads")
     @_guarded
     @_this_pc_only
     async def start_download(request):
-        payload = _normalize_download_payload(await _read_json(request))
+        raw = await _read_json(request)
+        payload = _normalize_download_payload(raw)
         problem = download_problem(
             job_manager.get_active(), journal_pending=journal.pending() is not None
         )
@@ -2219,11 +2315,16 @@ def _register_model_action_routes(
         elif payload["source"] == "gallery":
             # Looks in the LoRA folders: off the event loop.
             made = await asyncio.to_thread(lambda: gallery_request(payload, lora_roots()))
+        elif payload["source"] == "new":
+            # Its folder and whether the name is free: off the event loop.
+            made = await asyncio.to_thread(lambda: new_model_request(raw, roots_for=type_roots_of))
         else:
             return web.json_response({"error": DOWNLOAD_SOURCE_ERROR}, status=400)
         if isinstance(made, tuple):
             return refused(made)
         held, job_id = await submit_download(queue, job_manager, made, runner)
+        if held.file_id != made.file_id:
+            return refused((409, OTHER_FILE_ERROR))
         if job_id is None and held.state == "error":
             return web.json_response({"error": held.error}, status=409)
         return web.json_response({"request": held.as_dict(), "jobId": job_id})
