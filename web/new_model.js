@@ -87,7 +87,10 @@ const folderOf = (found, choice) =>
 export function placeForTag(place, tag) {
   if (!place?.new || !tag) return place;
   const cut = (path) => path.slice(0, path.length - lastFolder(path).length);
-  return { ...place, path: cut(place.path) + tag, label: cut(place.label) + tag };
+  // Kept from the start: a slash typed into the tag must not move the folder.
+  const parent = place.parent || { path: cut(place.path), label: cut(place.label) };
+  if (hasForbidden(tag)) return { ...place, parent };
+  return { ...place, parent, path: parent.path + tag, label: parent.label + tag };
 }
 
 /* What the box starts with for a version, and for another file of it: nothing typed yet. */
@@ -109,6 +112,16 @@ export function choiceFor(found, versionId, fileId = "") {
     // The fields typed into: a name that arrives later leaves them alone.
     typed: [],
   };
+}
+
+/* Another file of the same version: what was typed stays. */
+export function withFile(found, choice, fileId) {
+  let next = choiceFor(found, choice.versionId, fileId);
+  for (const field of choice.typed) {
+    const sameKind = next.place?.modelType === choice.place?.modelType;
+    if (field !== "folder" || sameKind) next = withTyped(next, field, choice[field]);
+  }
+  return next;
 }
 
 /* The suggested name put into every field nobody typed into. */
@@ -167,29 +180,34 @@ export function situation(found, choice, formatDate = (iso) => iso) {
 const unnamed = (choice) =>
   !choice.name && !choice.typed.some((field) => field !== "folder" && field !== "tag");
 
+function partProblem(choice, field) {
+  const text = formatPart(choice[field]);
+  if (!text && field !== "version") return `Type a ${field}.`;
+  if (hasForbidden(text))
+    return `The ${field} has a character Windows does not allow in file names.`;
+  if (` ${text} `.includes(SEPARATOR))
+    return `The ${field} has a " - " too many: it separates the parts of a name.`;
+  return "";
+}
+
 /* What is wrong with the name as it stands, or "". The server checks it again. */
 export function nameProblem(choice) {
-  if (!choice.name && unnamed(choice)) return "";
+  if (unnamed(choice)) return choice.typed.includes("tag") ? partProblem(choice, "tag") : "";
   if (choice.name?.fileName !== undefined) {
     const name = String(choice.fileName || "").trim();
     if (!name) return "Type a file name.";
     return hasForbidden(name) ? "The file name has a character Windows does not allow." : "";
   }
-  for (const field of ["creator", "title", "version", "tag"]) {
-    const text = formatPart(choice[field]);
-    if (!text && field !== "version") return `Type a ${field}.`;
-    if (hasForbidden(text))
-      return `The ${field} has a character Windows does not allow in file names.`;
-    if (` ${text} `.includes(SEPARATOR))
-      return `The ${field} has a " - " too many: it separates the parts of a name.`;
-  }
-  return "";
+  const problems = ["creator", "title", "version", "tag"].map((field) =>
+    partProblem(choice, field)
+  );
+  return problems.find(Boolean) || "";
 }
 
 /* The file's whole name as it will be on disk; "" while there is none. */
 export function wholeName(found, choice) {
   const file = fileOf(found, choice);
-  if (!file || (!choice.name && unnamed(choice))) return "";
+  if (!file || unnamed(choice)) return "";
   if (choice.name?.fileName !== undefined)
     return String(choice.fileName || "").trim() + extension(file.name);
   const [creator, title, version, tag] = ["creator", "title", "version", "tag"].map((name) =>
@@ -221,13 +239,17 @@ export function downloadPayload(found, choice) {
     precision: file.precision || "",
     label: [found.name, version.name].filter(Boolean).join(" · "),
   };
-  if (file.owned?.infoOnly) return { ...payload, infoPath: file.owned.path };
+  if (file.owned?.infoOnly)
+    return { ...payload, modelType: file.owned.modelType, infoPath: file.owned.path };
   if (unnamed(choice)) return { ...payload, own: found.own };
   const newName =
     choice.name?.fileName !== undefined
       ? { fileName: choice.fileName }
       : { creator: choice.creator, title: choice.title, version: choice.version };
-  return { ...payload, newName };
+  // The base the tag stands for: the version's own name may have said another than Civitai lists.
+  const baseModel =
+    (!choice.typed.includes("tag") && choice.name?.baseModel) || version.baseModel || "";
+  return { ...payload, baseModel, newName };
 }
 
 /* What to look at in the suggested name, in words. Once a part is changed, the naming
@@ -265,10 +287,10 @@ export function newModelDialogHtml(escapeHtml) {
   const esc = escapeHtml;
   const copy = NEW_MODEL_COPY;
   return (
-    `<form method="dialog" class="cu-dialog-body cu-nm">` +
+    `<form method="dialog" class="cu-dialog-body cu-nm" novalidate>` +
     `<div class="cu-nm-top"><strong>${esc(copy.title)}</strong>` +
     `<button type="button" class="cu-icon-btn" data-nm-act="close" title="${esc(copy.close)}" aria-label="${esc(copy.close)}"><i class="pi pi-times" aria-hidden="true"></i></button></div>` +
-    `<div class="cu-nm-link"><input type="url" data-nm="link" placeholder="${esc(copy.link)}" aria-label="${esc(copy.link)}" autocomplete="off" spellcheck="false">` +
+    `<div class="cu-nm-link"><input type="text" inputmode="url" data-nm="link" placeholder="${esc(copy.link)}" aria-label="${esc(copy.link)}" autocomplete="off" spellcheck="false">` +
     `<button type="button" class="cu-btn cu-btn-sm" data-nm-act="look">${esc(copy.lookUp)}</button></div>` +
     `<p class="cu-nm-note" data-nm-note role="status">${esc(copy.intro)}</p>` +
     `<div data-nm-body></div>` +
@@ -403,8 +425,9 @@ export function hintsHtml(found, choice, { hasKey = true } = {}, escapeHtml) {
   const problem = nameProblem(choice);
   const name = choice.name;
   const lines = [];
-  // While the name is on its way, what is missing isn't a mistake yet.
-  if (problem && name) lines.push(["problem", problem]);
+  // While the name is on its way, a part still empty isn't a mistake yet. A tag never waits for it.
+  const coming = !name && !unnamed(choice) && problem.startsWith("Type a ");
+  if (problem && !coming) lines.push(["problem", problem]);
   if (!name) lines.push(["wait", problem ? NEW_MODEL_COPY.namingRest : NEW_MODEL_COPY.naming]);
   else {
     lines.push(...nameHints(found, choice).map((text) => ["check", text]));
@@ -574,8 +597,8 @@ export function openNewModelBox(root, deps) {
     else paintFolders();
     paintName();
   };
-  const pick = (versionId, fileId) => {
-    choice = choiceFor(found, versionId, fileId);
+  const start = (next) => {
+    choice = next;
     paintBody();
     askName();
   };
@@ -602,7 +625,7 @@ export function openNewModelBox(root, deps) {
       if (turn.signal.aborted) return;
       found = answer;
       say("");
-      pick(found.versionId);
+      start(choiceFor(found, found.versionId));
     } catch (error) {
       if (!turn.signal.aborted) say(error?.message || String(error), "problem");
     }
@@ -611,10 +634,18 @@ export function openNewModelBox(root, deps) {
   const send = async () => {
     if (!ready()) return;
     const payload = downloadPayload(found, choice);
+    const sent = found;
     sending = true;
     paintName();
     try {
       await deps.queue(payload);
+      if (found !== sent || choice.versionId !== payload.versionId) {
+        // Another link or version was picked meanwhile: it stays.
+        sending = false;
+        paintName();
+        paint();
+        return;
+      }
       // The server goes on with it: the box is free for the next link.
       naming?.abort();
       found = null;
@@ -632,7 +663,15 @@ export function openNewModelBox(root, deps) {
     }
   };
 
-  link.addEventListener("paste", () => setTimeout(look, 0));
+  link.addEventListener("paste", (event) => {
+    // A pasted link takes the place of the one that is there.
+    const text = event.clipboardData?.getData("text").trim();
+    if (text && /civitai|:\/\//i.test(text)) {
+      event.preventDefault();
+      link.value = text;
+    }
+    setTimeout(look, 0);
+  });
   link.addEventListener("keydown", (event) => {
     if (event.key !== "Enter") return;
     event.preventDefault();
@@ -655,8 +694,8 @@ export function openNewModelBox(root, deps) {
   });
   body.addEventListener("change", (event) => {
     const field = event.target.dataset.nm;
-    if (field === "version-pick") pick(event.target.value);
-    else if (field === "file-pick") pick(choice.versionId, event.target.value);
+    if (field === "version-pick") start(choiceFor(found, event.target.value));
+    else if (field === "file-pick") start(withFile(found, choice, event.target.value));
     else if (field === "folder") {
       choice = withTyped(choice, "folder", event.target.value);
       paintName();

@@ -13,6 +13,7 @@ import {
   requestsHtml,
   situation,
   wholeName,
+  withFile,
   withName,
   withTyped,
 } from "../../web/new_model.js";
@@ -108,6 +109,7 @@ test("a suggested name fills the fields and gives the whole file name", () => {
     tag: "krea-2",
     precision: "",
     label: "Soft Window Light · v2.0",
+    baseModel: "Krea 2",
     newName: { creator: "demomaker", title: "soft window light", version: "v2" },
   });
 });
@@ -126,6 +128,16 @@ test("another version starts over with its own file, folder and tag", () => {
   assert.deepEqual([choice.fileId, choice.folder, choice.tag, choice.title], ["1", PONY.path, "pony", ""]);
 });
 
+test("another file of the version keeps what was typed", () => {
+  const files = [file(), file({ id: "2", precision: "fp8" }), file({ id: "3", place: { ...PONY, modelType: "unet" } })];
+  const found = model({ versions: [version({ files })] });
+  const typed = withTyped(withTyped(named(found), "title", "window glow"), "folder", PONY.path);
+  const other = withFile(found, typed, "2");
+  assert.deepEqual([other.fileId, other.title, other.folder, other.creator], ["2", "window glow", PONY.path, ""]);
+  // A folder for another kind of file is not kept.
+  assert.equal(withFile(found, withTyped(typed, "folder", KREA.path), "3").folder, PONY.path);
+});
+
 test("Download before the name is there lets the server name it", () => {
   const found = model({ own: { creator: "me", title: "glow" } });
   const choice = choiceFor(found, "502");
@@ -135,6 +147,10 @@ test("Download before the name is there lets the server name it", () => {
   assert.deepEqual(payload.own, { creator: "me", title: "glow" });
   // Half a name typed meanwhile is not sent as if it were whole.
   assert.equal(nameProblem(withTyped(choice, "title", "glow")), "Type a creator.");
+  // A tag that can't be one is told at once: the folder is named after it.
+  assert.equal(nameProblem(withTyped(choice, "tag", "")), "Type a tag.");
+  assert.match(nameProblem(withTyped(choice, "tag", "a/b")), /does not allow/);
+  assert.equal(nameProblem(withTyped(choice, "tag", "demo9")), "");
 });
 
 test("a name that can't be a file's is told before it is sent", () => {
@@ -168,6 +184,17 @@ test("a new base's folder follows its tag as it is typed, a picked folder does n
   assert.equal(downloadPayload(found, retagged).modelType, "lora");
   assert.match(newModelBodyHtml(found, retagged, {}, escapeHtml), /loras\\demo9 \(new folder\)/);
   assert.equal(withTyped(withTyped(choice, "folder", PONY.path), "tag", "demo9").folder, PONY.path);
+  // Typed key by key, with a slash or nothing in between, it stays below the same folder.
+  let typing = choice;
+  for (const text of ["demo", "demo/", "demo/9", "", "demo9"]) typing = withTyped(typing, "tag", text);
+  assert.equal(typing.folder, "C:\\m\\loras\\demo9");
+});
+
+test("the base a tag stands for goes along: the listing's, or the one the version's name says", () => {
+  const found = model({ versions: [version({ baseModel: "Demo Base 9", tag: "demo-base-9", newTag: true })] });
+  const other = named(found, { ...NAME, baseModel: "Krea 2" });
+  assert.equal(downloadPayload(found, other).baseModel, "Krea 2");
+  assert.equal(downloadPayload(found, withTyped(other, "tag", "demo9")).baseModel, "Demo Base 9");
 });
 
 test("a version that names another base than Civitai lists goes to that base's folder", () => {
@@ -197,12 +224,13 @@ test("what can't be had is said and leaves nothing to fill in", () => {
 });
 
 test("an info file whose model is gone gets it back under its own name", () => {
-  const own = { name: "glow.civitai.info", label: "loras", path: "C:\\m\\loras\\glow.civitai.info", infoOnly: true };
+  const own = { name: "glow.civitai.info", label: "loras", path: "C:\\m\\loras\\glow.civitai.info", infoOnly: true, modelType: "dora" };
   const found = model({ versions: [version({ files: [file({ owned: own })] })] });
   const choice = choiceFor(found, "502");
   assert.equal(situation(found, choice).kind, "restore");
   const payload = downloadPayload(found, choice);
   assert.equal(payload.infoPath, own.path);
+  assert.equal(payload.modelType, "dora"); // the kind of folder the info file is in
   assert.equal("newName" in payload, false);
 });
 
@@ -228,6 +256,8 @@ test("the naming model's doubts are said until the name is changed", () => {
   const half = hintsHtml(found, withTyped(choiceFor(found, "502"), "title", "x"), {}, escapeHtml);
   assert.match(half, /rest of the name/);
   assert.doesNotMatch(half, /Type a creator/);
+  const tagless = hintsHtml(found, withTyped(choiceFor(found, "502"), "tag", ""), {}, escapeHtml);
+  assert.match(tagless, /Type a tag/);
   assert.match(hintsHtml(found, named(found), { hasKey: false }, escapeHtml), /API key/);
 });
 
@@ -243,7 +273,10 @@ test("the body shows the model and escapes what Civitai says", () => {
   assert.match(html, /v1 · Krea 2 · paid/);
   assert.match(html, /in your archive/);
   assert.match(html, /width=320/);
-  assert.match(newModelDialogHtml(escapeHtml), /data-nm="link"/);
+  const box = newModelDialogHtml(escapeHtml);
+  assert.match(box, /data-nm="link"/);
+  // The browser must not refuse a link without https://, which the server takes.
+  assert.match(box, /<form [^>]*novalidate/);
 });
 
 test("a mature picture is blurred or left out, as the panel is set", () => {

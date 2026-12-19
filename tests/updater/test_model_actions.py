@@ -1133,15 +1133,42 @@ class NewModelDownloadTests(_Library):
         self.client.versions["202"] = version
         self.client.models["101"]["modelVersions"][0] = version
         folder = self.root / "demo9"
-        self.run_one(self.new_request(folder=str(folder), new_name={**self.name, "tag": "demo9"}))
+        name = {**self.name, "tag": "demo9", "baseModel": "Demo Base 9"}
+        self.run_one(self.new_request(folder=str(folder), new_folder=True, new_name=name))
         self.assertTrue((folder / "my maker - warm glow - v2 (demo9).safetensors").is_file())
         self.assertEqual("demo9", self.base_codes.code("Demo Base 9"))
+
+    def test_a_tag_of_another_base_is_not_learned_for_the_listings(self) -> None:
+        # Listed as Demo Base 9, but its version's name says Illustrious.
+        version = version_202(baseModel="Demo Base 9")
+        self.client.versions["202"] = version
+        self.client.models["101"]["modelVersions"][0] = version
+        self.run_one(self.new_request(new_name={**self.name, "baseModel": "Illustrious"}))
+        self.assertIsNone(self.base_codes.code("Demo Base 9"))
+
+    def test_a_folder_renamed_while_it_waited_is_not_made_again(self) -> None:
+        folder = self.root / "ill-old"
+        with self.assertRaises(DownloadError) as caught:
+            self.run_one(self.new_request(folder=str(folder)))
+        self.assertIn("ill-old is gone", str(caught.exception))
+        self.assertFalse(folder.exists())
+
+    def test_the_version_is_remembered_without_the_files_precision(self) -> None:
+        self.client.models["101"]["type"] = "Checkpoint"
+        self.run_one(self.new_request(model_type="checkpoint", new_name={**self.name, "version": "v2 fp16"}))
+        self.assertEqual("v2", self.decisions.version("202"))
+
+    def test_a_name_the_drive_cant_take_is_told_before_the_download(self) -> None:
+        with self.assertRaises(DownloadError) as caught:
+            self.run_one(self.new_request(new_name={**self.name, "title": "g" * 230}))
+        self.assertIn("type a shorter one", str(caught.exception))
+        self.assertEqual([], self.session.calls)
 
     def test_a_failed_download_leaves_no_folder_and_remembers_nothing(self) -> None:
         self.session.routes[STORAGE] = _ok(b"not the file")
         folder = self.root / "demo9"
         with self.assertRaises(DownloadError):
-            self.run_one(self.new_request(folder=str(folder)))
+            self.run_one(self.new_request(folder=str(folder), new_folder=True))
         self.assertFalse(folder.exists())
         self.assertEqual({}, self.decisions.model("101"))
         self.assertEqual([], self.part_files())

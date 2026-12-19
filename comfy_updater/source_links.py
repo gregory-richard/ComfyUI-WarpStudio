@@ -67,6 +67,9 @@ def parse_source_url(url: str) -> dict | None:
         version = (query.get("modelVersionId") or [""])[0]
         if len(segments) >= 2 and segments[0] == "models" and segments[1].isdigit():
             return {"source": "civitai", "modelId": segments[1], "versionId": version if version.isdigit() else ""}
+        if segments[:3] == ["api", "download", "models"] and len(segments) > 3 and segments[3].isdigit():
+            # What Civitai's own Download button links to: the number is the version's.
+            return {"source": "civitai", "modelId": "", "versionId": segments[3]}
         if "model-versions" in segments:
             index = segments.index("model-versions")
             if index + 1 < len(segments) and segments[index + 1].isdigit():

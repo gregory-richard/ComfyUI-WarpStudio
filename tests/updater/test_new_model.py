@@ -18,6 +18,8 @@ from comfy_updater.new_model import (
     GONE_ERROR,
     HF_LINK_ERROR,
     LINK_ERROR,
+    LONGEST_STEM,
+    TOO_LONG_ERROR,
     Library,
     LookupRefused,
     look,
@@ -185,12 +187,14 @@ class LookTests(_Folders):
         self.assertEqual("", found["versions"][0]["paid"])
 
     def test_a_version_link_finds_its_model(self) -> None:
-        found = self.look(
-            listing([release(502, "v2.0")]),
-            "https://civitai.com/api/download/model-versions/502",
-            versions={"502": {"id": 502, "modelId": 500}},
-        )
-        self.assertEqual(("500", "502"), (found["modelId"], found["versionId"]))
+        for url in (
+            "https://civitai.com/api/download/models/502?type=Model&format=SafeTensor",
+            "civitai.com/api/download/models/502",
+            "https://civitai.com/api/v1/model-versions/502",
+        ):
+            with self.subTest(url=url):
+                found = self.look(listing([release(502, "v2.0")]), url, versions={"502": {"id": 502, "modelId": 500}})
+                self.assertEqual(("500", "502"), (found["modelId"], found["versionId"]))
 
     def test_links_that_name_no_civitai_model_are_refused(self) -> None:
         for url, message in (
@@ -248,7 +252,8 @@ class LookTests(_Folders):
         files = [model_file(5020, "swl.safetensors", sha.upper(), primary=True)]
         file = self.look(listing([release(502, "v2.0", files=files)]))["versions"][0]["files"][0]
         self.assertEqual(
-            {"name": path.name, "path": str(path), "label": str(Path("loras") / "krea-2"), "infoOnly": False}, file["owned"]
+            {"name": path.name, "path": str(path), "label": str(Path("loras") / "krea-2"), "infoOnly": False, "modelType": "lora"},
+            file["owned"],
         )
 
     def test_another_version_is_told_and_the_new_one_goes_beside_it_under_its_name(self) -> None:
@@ -265,6 +270,29 @@ class LookTests(_Folders):
         self.mine(self.loras, "demomaker - swl - v2 (krea-2)", 502, sha=f"{5020:064x}", weights=False)
         found = self.look(listing([release(502, "v2.0")]))
         self.assertTrue(found["versions"][0]["files"][0]["owned"]["infoOnly"])
+
+    def test_weights_go_back_beside_the_info_file_wherever_it_is(self) -> None:
+        self.home(self.tmp / "diffusion_models" / "flux.1", "flux.1", 5)
+        self.mine(self.tmp / "checkpoints", "demomaker - swl - v2 (flux.1)", 502, sha=f"{5020:064x}", weights=False)
+        found = self.look(listing([release(502, "v2.0", base="Flux.1 D")], kind="Checkpoint"))
+        owned = found["versions"][0]["files"][0]["owned"]
+        self.assertEqual((True, "checkpoint"), (owned["infoOnly"], owned["modelType"]))
+
+    def test_another_listings_info_file_takes_no_weights_back(self) -> None:
+        sha = "ab" * 32
+        self.mine(self.loras, "repost - swl - v1 (krea-2)", 9001, sha=sha, model_id=77, weights=False)
+        files = [model_file(5020, "swl.safetensors", sha.upper(), primary=True)]
+        self.assertIsNone(self.look(listing([release(502, "v2.0", files=files)]))["versions"][0]["files"][0]["owned"])
+
+    def test_a_checkpoint_stays_with_the_version_the_user_has(self) -> None:
+        self.home(self.tmp / "diffusion_models" / "flux.1", "flux.1", 5)
+        self.mine(self.tmp / "checkpoints" / "aio", "my maker - window glow - v1 (flux.1)", 501, sha="cd" * 32)
+        files = [model_file(1, "swl.safetensors", primary=True), model_file(2, "swl_q8.gguf")]
+        found = self.look(listing([release(502, "v2.0", base="Flux.1 D", files=files)], kind="Checkpoint"))
+        places = {file["id"]: file["place"]["path"] for file in found["versions"][0]["files"]}
+        self.assertEqual(str(self.tmp / "checkpoints" / "aio"), places["1"])
+        # A checkpoint loader can't use this one.
+        self.assertEqual(str(self.tmp / "diffusion_models" / "flux.1"), places["2"])
 
     def test_a_file_in_the_archive_is_named_but_not_taken_for_the_file_here(self) -> None:
         row = {"modelId": "500", "localVersionId": "502", "modelPath": "Z:\\loras\\old name.safetensors", "archived": True}
@@ -376,6 +404,15 @@ class ProposeTests(_Folders):
         self.assertEqual(("demomaker", "soft window light krea", "v2", "plain"),
                          (name["creator"], name["title"], name["version"], name["source"]))
 
+    def test_civitais_words_leave_out_the_precision_the_file_gives(self) -> None:
+        def version_for(**metadata):
+            files = [model_file(1, "swl.safetensors", primary=True, metadata=metadata)]
+            model = listing([release(502, "v2.0 fp16 pruned", base="SDXL 1.0", files=files)], kind="Checkpoint")
+            return self.propose(model, model_type="checkpoint")["version"]
+
+        self.assertEqual("v2 pruned", version_for(fp="fp16"))
+        self.assertEqual("v2 fp16 pruned", version_for())
+
     def test_a_naming_model_that_fails_costs_only_its_name(self) -> None:
         name = self.propose(generator=FakeGenerator(NamingModelError("out of memory")))
         self.assertEqual("plain", name["source"])
@@ -426,7 +463,19 @@ class RequestTests(_Folders):
         self.assertEqual(("version:502", "new", "500", "502", "5020", "lora", str(self.loras / "krea-2"), "Soft Window Light · v2.0"),
                          (request.key, request.source, request.model_id, request.version_id, request.file_id,
                           request.model_type, request.folder, request.name))
-        self.assertEqual({"creator": "demomaker", "title": "soft window light", "version": "v2", "tag": "krea-2"}, request.new_name)
+        self.assertEqual({"creator": "demomaker", "title": "soft window light", "version": "v2", "tag": "krea-2", "baseModel": ""}, request.new_name)
+        self.assertEqual("Krea 2", self.make(baseModel="Krea 2").new_name["baseModel"])
+
+    def test_it_says_whether_the_folder_is_still_to_be_made(self) -> None:
+        self.assertTrue(self.make().new_folder)
+        (self.loras / "krea-2").mkdir(parents=True)
+        self.assertFalse(self.make().new_folder)
+
+    def test_a_name_too_long_for_its_info_file_is_refused(self) -> None:
+        name = {"creator": "a", "title": "b" * LONGEST_STEM, "version": ""}
+        extra = len("a - ") + len(" (krea-2)")
+        self.assertEqual((400, TOO_LONG_ERROR.format(over=extra)), self.make(newName=name))
+        self.assertIsInstance(self.make(newName={**name, "title": "b" * (LONGEST_STEM - extra)}), DownloadRequest)
 
     def test_without_a_name_the_server_names_it_later(self) -> None:
         self.assertEqual({"tag": "krea-2", "own": None}, self.make(newName=None).new_name)
@@ -468,7 +517,7 @@ class RequestTests(_Folders):
 
     def test_a_file_name_is_enough_for_a_vae(self) -> None:
         request = self.make(modelType="vae", folder=str(self.tmp / "vae"), newName={"fileName": " demo vae "})
-        self.assertEqual({"fileName": "demo vae", "tag": "krea-2"}, request.new_name)
+        self.assertEqual({"fileName": "demo vae", "tag": "krea-2", "baseModel": ""}, request.new_name)
 
 
 if __name__ == "__main__":

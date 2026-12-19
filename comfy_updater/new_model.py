@@ -36,6 +36,7 @@ from .download_target import (
 from .file_roles import TYPE_FIT
 from .jobs import _paid_access_now
 from .model_download import DownloadStopped, file_sha256, pick_file
+from .naming_ai import without_precision
 from .naming_check import base_vocabulary, tidy_version, xl_is_base
 from .naming_scheme import (
     FORBIDDEN_CHARS,
@@ -67,11 +68,14 @@ NEW_FOLDER_ERROR = "That folder isn't there and can't be made."
 TAG_ERROR = "Type a tag for the base model. It ends the file's name."
 FILE_NAME_ERROR = "That can't be a file name."
 TAKEN_ERROR = "A file named {stem} is already there."
+TOO_LONG_ERROR = "That name is {over} characters too long."
 NAMING_FAILED = "The naming model could not name it ({reason}), so this is Civitai's own wording."
 
 # What ComfyUI loads whole, with its text encoder and VAE, from ``checkpoints``.
 _WHOLE_CHECKPOINTS = frozenset({"SDXL", "SD15", "SD20", "SD21UnclipH", "SVD_img2vid"})
 _REASON_LIMIT = 200
+# A file name holds 255 characters, and the info file is written as "<stem>.civitai.info.<32 digits>.tmp" first.
+LONGEST_STEM = 255 - len(INFO_SIDECAR_SUFFIX) - len(".tmp") - 33
 _SHA256 = re.compile(rb"[0-9a-f]{64}")
 
 
@@ -183,8 +187,8 @@ class Library:
         """The types, the likeliest first. Only a Checkpoint listing has two (checkpoints, diffusion models)."""
         if len(types) < 2:
             return types
-        if "unet" in types and (_text(file.get("name")).lower().endswith(".gguf") or file.get("type") == "Diffusion Model"):
-            return ["unet"]  # no text encoder or VAE in it: a checkpoint loader can't use it
+        if "unet" in types and _unet_only(file):
+            return ["unet"]
         base_type = type_of(base_model) or type_by_tag(tag)
         usual = "checkpoint" if base_type is not None and base_type.architecture in _WHOLE_CHECKPOINTS else "unet"
         return sorted(types, key=lambda kind: (-self._tags[kind][tag] if tag else 0, kind != usual))
@@ -249,6 +253,11 @@ class Library:
                 )
             )
         return found
+
+
+def _unet_only(file: dict) -> bool:
+    """No text encoder or VAE in the file: a checkpoint loader can't use it."""
+    return _text(file.get("name")).lower().endswith(".gguf") or file.get("type") == "Diffusion Model"
 
 
 def folder_types(listing_type: object) -> list[str]:
@@ -366,19 +375,30 @@ def _version_entry(client, model, version, types, library, have, mine, base_code
     variants = [{"versionId": own.version_id, "sha256": own.sha256} for own in mine]
     files = release_files(model, version_id, variants)["files"]
     # A new version goes beside the user's, best one of the same base.
-    weights = [own for own in mine if not own.info_only]
-    reference = next((own for own in weights if parse_stem(own.stem).base == tag), weights[0] if weights else None)
+    weights = sorted((own for own in mine if not own.info_only), key=lambda own: parse_stem(own.stem).base != tag)
     for entry in files:
         file = file_by_id(version, entry["id"]) or {}
         place = library.place(types, tag, file=file, base_model=base_model)
-        if place is not None and reference is not None and reference.model_type == place.model_type:
-            place = library.beside(reference, tag)
-        same = [own for own in have if own.is_file(version_id, file_sha256(file), only_file=len(files) == 1)]
+        mate = next((own for own in weights if own.model_type != "checkpoint" or not _unet_only(file)), None)
+        # A checkpoint of the same base stays in the kind of folder the user loads it from.
+        if mate and place and (mate.model_type == place.model_type or parse_stem(mate.stem).base == tag):
+            place = library.beside(mate, tag)
+        same = [
+            own
+            for own in have
+            if own.is_file(version_id, file_sha256(file), only_file=len(files) == 1)
+            # Weights can only go back beside this version's own info file, not another listing's.
+            and (not own.info_only or own.version_id == version_id)
+        ]
         # Weights first: an info file without them matters only when there are none.
         own = min(same, key=lambda own: own.info_only, default=None)
         entry["precision"] = precision_of(file, types[0])
         entry["place"] = _placed(library, place)
-        entry["owned"] = {"path": str(own.path), "infoOnly": own.info_only, **_shown(library, own)} if own else None
+        entry["owned"] = (
+            {"path": str(own.path), "infoOnly": own.info_only, "modelType": own.model_type, **_shown(library, own)}
+            if own
+            else None
+        )
     return {
         "versionId": version_id,
         "name": _text(version.get("name")),
@@ -494,7 +514,7 @@ def propose(
         parts = {"creator": checked.creator, "title": checked.title, "version": checked.version, **known}
         return {**result, **parts, "tag": tag if new_tag else checked.base or tag, "source": "check"}
 
-    plain = _plain_parts(model, version, file, base_codes)
+    plain = _plain_parts(model, version, file, model_type, base_codes)
     note = ""
     if generator is not None:
         pair = (known["creator"], known["title"]) if {"creator", "title"} <= known.keys() else None
@@ -556,12 +576,15 @@ def _ai_row(model, version, file, model_type, own, generator, should_stop, store
     return next((row for row in rows if row.get("status") == "change" and row.get("parts")), None), ""
 
 
-def _plain_parts(model: dict, version: dict, file: dict, base_codes) -> NameParts:
+def _plain_parts(model: dict, version: dict, file: dict, model_type: str, base_codes) -> NameParts:
     """Civitai's creator, title and version in the scheme's shape, with no words judged."""
     base_model = _text(version.get("baseModel"))
     met = base_codes.met()
     vocabulary = base_vocabulary([base_model, *met, *(tag for tag in met.values() if tag)])
-    words = _plain(_text(version.get("name")))
+    words = _text(version.get("name"))
+    if precision_of(file, model_type):
+        words = without_precision(words)  # the file's own comes after the version
+    words = _plain(words)
     return NameParts(
         creator=_plain(_uploader(model)),
         title=_plain(_text(model.get("name"))) or _plain(os.path.splitext(_text(file.get("name")))[0]),
@@ -585,9 +608,10 @@ def new_model_request(payload: dict, *, roots_for: Callable[[str], list[Path]]) 
     """The download of a version from a link, or why not, as (HTTP status, message).
 
     ``newName`` is the name the box showed (creator, title, version; or fileName for a
-    type the renamer doesn't name). Without it the server names the file as it
-    downloads, with the creator and title in ``own``. ``infoPath``: the user's info file
-    of this version whose weights are gone; the weights go back beside it, under its name.
+    type the renamer doesn't name), and ``baseModel`` the base its tag stands for. Without
+    a name the server names the file as it downloads, with the creator and title in
+    ``own``. ``infoPath``: the user's info file of this version whose weights are gone; the
+    weights go back beside it, under its name.
     """
     model_id, version_id, file_id = (str(payload.get(key) or "") for key in ("modelId", "versionId", "fileId"))
     kind = _text(payload.get("modelType"))
@@ -622,6 +646,7 @@ def new_model_request(payload: dict, *, roots_for: Callable[[str], list[Path]]) 
     ):
         return 400, NEW_FOLDER_ERROR
     request.folder = str(folder)
+    request.new_folder = not folder.is_dir()
 
     tag = format_part(_text(payload.get("tag")))
     typed = payload.get("newName")
@@ -632,9 +657,11 @@ def new_model_request(payload: dict, *, roots_for: Callable[[str], list[Path]]) 
     if isinstance(named, str):
         return 400, named
     stem = stem_of(named, _precision_payload(payload.get("precision")))
+    if len(stem) > LONGEST_STEM:
+        return 400, TOO_LONG_ERROR.format(over=len(stem) - LONGEST_STEM)
     if stem_taken(folder, stem):
         return 409, TAKEN_ERROR.format(stem=stem)
-    request.new_name = named
+    request.new_name = {**named, "baseModel": _text(payload.get("baseModel"))}
     return request
 
 

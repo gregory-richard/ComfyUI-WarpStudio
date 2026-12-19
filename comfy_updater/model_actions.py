@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import errno
 import os
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,6 +38,7 @@ from .model_download import (
     pick_file,
 )
 from .model_files import missing_info, stem_files
+from .naming_ai import without_precision
 from .naming_check import needs_review
 from .naming_scheme import NameParts, assemble, bare_name, format_part, parse_stem
 from .new_model import GONE_ERROR, TAKEN_ERROR, precision_of, propose, stem_of, tag_of
@@ -54,6 +56,8 @@ PICKED_FILE_GONE_ERROR = "That file is no longer in this release. Press Download
 INFO_GONE_ERROR = "Its info file is gone, or its weights are already there."
 WRONG_TYPE_ERROR = "Civitai no longer lists this as a model for that folder. Look the link up again."
 NO_NAME_ERROR = "No name could be made for this file. Look the link up again and type one."
+FOLDER_GONE_ERROR = "The folder {folder} is gone. Look the link up again."
+CANT_WRITE_ERROR = "A file of that name can't be written there ({reason}). Look the link up again and type a shorter one."
 OLD_FILE_GONE_WARNING = "The old version's file was already gone."
 NEW_BASE_WARNING = "New base model {base}: its files get the code {code}."
 KEPT_WITHOUT_INFO_WARNING = (
@@ -264,6 +268,9 @@ def _new(request: DownloadRequest, report, should_stop, ctx: DownloadContext) ->
             raise DownloadError(NO_NAME_ERROR)
         if not inside_roots(folder, roots) or not (folder.is_dir() or inside_roots(folder.parent, roots)):
             raise DownloadError(OUTSIDE_ROOTS_MESSAGE)
+        if not request.new_folder and not folder.is_dir():
+            # Renamed or removed while the request waited, by a rename for one: never made again.
+            raise DownloadError(FOLDER_GONE_ERROR.format(folder=folder.name))
         if stem_taken(folder, stem):
             raise DownloadError(TAKEN_ERROR.format(stem=stem))
         info_path = folder / (stem + INFO_SIDECAR_SUFFIX)
@@ -273,6 +280,8 @@ def _new(request: DownloadRequest, report, should_stop, ctx: DownloadContext) ->
 
     made = _make_folder(folder)
     try:
+        if not request.reference_path:
+            _try_name(info_path)
         _download(client, target, file, sha, report, should_stop, ctx)
     except BaseException:
         if made:
@@ -301,6 +310,19 @@ def _new(request: DownloadRequest, report, should_stop, ctx: DownloadContext) ->
 def _is_whole(name: dict) -> bool:
     """Whether the request brought the name the user saw, not only its tag."""
     return "title" in name or "fileName" in name
+
+
+def _try_name(info_path: Path) -> None:
+    """Refuse a name the drive can't take, before gigabytes are fetched for it.
+
+    The info file's temporary name is the longest one written.
+    """
+    trial = info_path.with_name(f"{info_path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        trial.open("xb").close()
+        trial.unlink()
+    except OSError as exc:
+        raise DownloadError(CANT_WRITE_ERROR.format(reason=_reason(exc))) from exc
 
 
 def _listing(client, request: DownloadRequest, should_stop) -> dict:
@@ -353,21 +375,29 @@ def _new_name(request: DownloadRequest, model: dict, file: dict, report, should_
         name = suggestion(None)
     if name is None:
         raise DownloadError(PICKED_FILE_GONE_ERROR)
-    name["tag"] = request.new_name.get("tag") or name["tag"]
+    if request.new_name.get("tag"):
+        # The tag the box showed is the listing's base's, whatever base the version's name says.
+        version = next((v for v in model.get("modelVersions") or [] if str(v.get("id")) == request.version_id), {})
+        name = {**name, "tag": request.new_name["tag"], "baseModel": version.get("baseModel")}
     if "fileName" not in name and not (name["creator"] and name["title"] and name["tag"]):
         raise DownloadError(NO_NAME_ERROR)
     return name
 
 
 def _remember_name(request: DownloadRequest, name: dict, version: dict, ctx: DownloadContext) -> None:
-    """Keep a name the user saw as Apply keeps it, and the tag of a base that had none."""
+    """Keep a name the user saw as Apply keeps it, and the tag of a base that had none.
+
+    The version is kept without the file's precision, which the renamer reads off the
+    file. A tag that came from another base than the listing's teaches nothing.
+    """
     base_model = version.get("baseModel") if isinstance(version.get("baseModel"), str) else ""
     try:
         if "title" in request.new_name:
-            ctx.decisions.lock_applied(
-                request.model_id, name["title"], name["creator"], {request.version_id: name["version"]}, {}
-            )
-        if base_model and "title" in name and tag_of(ctx.base_codes, base_model)[1]:
+            words = name["version"]
+            if request.model_type in PRECISION_TYPES:
+                words = without_precision(words)
+            ctx.decisions.lock_applied(request.model_id, name["title"], name["creator"], {request.version_id: words}, {})
+        if base_model and "title" in name and name.get("baseModel") == base_model and tag_of(ctx.base_codes, base_model)[1]:
             ctx.base_codes.learn(base_model, name["tag"])
     except OSError as exc:
         request.warnings.append(f"Could not remember the name: {_reason(exc)}")
