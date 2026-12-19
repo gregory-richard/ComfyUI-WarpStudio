@@ -13,6 +13,7 @@ import {
   requestsHtml,
   situation,
   wholeName,
+  withDraft,
   withFile,
   withName,
   withTyped,
@@ -120,6 +121,64 @@ test("a name that arrives late leaves what was typed alone", () => {
   assert.equal(choice.title, "Window Glow");
   assert.equal(choice.creator, "demomaker");
   assert.equal(wholeName(found, choice), "demomaker - window glow - v2 (krea-2).safetensors");
+});
+
+const DRAFT = { ...NAME, title: "soft window light lora", source: "plain" };
+
+test("a first name fills the fields while the naming model works, and is not sent as a choice", () => {
+  const found = model();
+  const choice = withDraft(found, choiceFor(found, "502"), DRAFT);
+  assert.equal(choice.title, "soft window light lora");
+  assert.equal(
+    wholeName(found, choice),
+    "demomaker - soft window light lora - v2 (krea-2).safetensors"
+  );
+  assert.equal(nameProblem(choice), "");
+  // Nothing was changed: the naming model still gets to name the file on the way.
+  assert.equal("newName" in downloadPayload(found, choice), false);
+  const after = withName(found, choice, NAME);
+  assert.equal(after.title, "soft window light");
+  assert.equal(downloadPayload(found, after).newName.title, "soft window light");
+});
+
+test("a first name with a part changed is downloaded as shown", () => {
+  const found = model();
+  const choice = withTyped(withDraft(found, choiceFor(found, "502"), DRAFT), "title", "Window Glow");
+  assert.equal(nameProblem(choice), "");
+  assert.deepEqual(downloadPayload(found, choice).newName, {
+    creator: "demomaker",
+    title: "Window Glow",
+    version: "v2",
+  });
+  assert.equal(withName(found, choice, NAME).title, "Window Glow");
+  // With the fields filled in, an emptied one is a mistake and not a name still to come.
+  const emptied = hintsHtml(found, withTyped(choice, "title", ""), {}, escapeHtml);
+  assert.match(emptied, /Type a title/);
+});
+
+test("an empty field can't be typed into while its name is on the way", () => {
+  const found = model();
+  const fields = (choice) =>
+    [...newModelBodyHtml(found, choice, {}, escapeHtml).matchAll(/<input[^>]*data-nm="(\w+)"[^>]*>/g)]
+      .filter(([tag]) => /readonly/.test(tag))
+      .map(([, name]) => name);
+  const empty = choiceFor(found, "502");
+  assert.deepEqual(fields(empty), ["creator", "title", "version"]);
+  assert.deepEqual(fields(withTyped(empty, "title", "glow")), ["creator", "version"]);
+  assert.deepEqual(fields(withDraft(found, empty, DRAFT)), []);
+  assert.deepEqual(fields(named(found)), []);
+});
+
+test("the box says when the naming model waits for a running workflow", () => {
+  const found = model();
+  const draft = withDraft(found, choiceFor(found, "502"), DRAFT);
+  const said = (choice, waits) => hintsHtml(found, choice, { waits }, escapeHtml);
+  assert.match(said(draft, true), /workflow is done.*You can download now/);
+  assert.doesNotMatch(said(draft, false), /workflow/);
+  assert.match(said(draft, false), /You can download now/);
+  // A changed name is downloaded as shown, so it doesn't promise the naming model's.
+  assert.doesNotMatch(said(withTyped(draft, "title", "x"), true), /on the way/);
+  assert.doesNotMatch(said(named(found), true), /workflow/);
 });
 
 test("another version starts over with its own file, folder and tag", () => {

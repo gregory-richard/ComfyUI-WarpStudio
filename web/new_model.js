@@ -1,8 +1,9 @@
 // Download a new model: paste a Civitai link, see the suggested name and folder, download.
 //
-// The server reads the link (/new-model/look) and asks the naming model for a name
-// (/new-model/name); this box shows both, lets the user change them, and queues the
-// download with the cards' own (/downloads, source "new"). The markup builders and
+// The server reads the link (/new-model/look) and names the model (/new-model/name):
+// at once from what it knows, then with the naming model, which waits behind a running
+// workflow. This box shows both, lets the user change them, and queues the download
+// with the cards' own (/downloads, source "new"). The markup builders and
 // rules are pure and take the panel's escapeHtml last; openNewModelBox is the only
 // part that touches the page.
 
@@ -18,9 +19,14 @@ export const NEW_MODEL_COPY = {
   lookUp: "Look up",
   looking: "Asking Civitai…",
   naming:
-    "The naming model is working out a name. You can download now: it names the file on the way.",
-  namingRest: "The naming model is working out the rest of the name.",
-  namingPlace: "naming…",
+    "The naming model is improving this name. You can download now: it finishes the name on the way.",
+  namingWaits:
+    "The naming model improves this name once your running workflow is done. You can download now: it finishes the name on the way.",
+  namingRest:
+    "The naming model is still improving the parts you didn't change. Download uses the name shown.",
+  namingFirst: "The name is filled in for you. You can download now: the file is named on the way.",
+  namingComing: "The rest of the name is on its way.",
+  namingPlace: "filled in for you…",
   download: "Download",
   close: "Close",
   noVersion: "Civitai lists no version of this model.",
@@ -108,7 +114,9 @@ export function choiceFor(found, versionId, fileId = "") {
     version: "",
     fileName: "",
     tag: version?.tag || "",
+    // The name to keep, and until it is there the first one, without the naming model.
     name: null,
+    draft: null,
     // The fields typed into: a name that arrives later leaves them alone.
     typed: [],
   };
@@ -126,7 +134,7 @@ export function withFile(found, choice, fileId) {
 
 /* The suggested name put into every field nobody typed into. */
 export function withName(found, choice, name) {
-  const next = { ...choice, name };
+  const next = { ...choice, name, draft: null };
   for (const field of ["creator", "title", "version", "fileName", "tag"]) {
     if (!choice.typed.includes(field) && typeof name[field] === "string") next[field] = name[field];
   }
@@ -139,6 +147,13 @@ export function withName(found, choice, name) {
   }
   return next;
 }
+
+/* The first name, shown while the naming model works on a better one. */
+export const withDraft = (found, choice, draft) => ({
+  ...withName(found, choice, draft),
+  name: null,
+  draft,
+});
 
 /* One field typed into. */
 export function withTyped(choice, field, value) {
@@ -176,7 +191,7 @@ export function situation(found, choice, formatDate = (iso) => iso) {
   return { kind: "ready", text: "" };
 }
 
-/* Nothing typed and no name yet: the server names the file as it downloads it. */
+/* Nothing typed and at most a first name: the server names the file as it downloads it. */
 const unnamed = (choice) =>
   !choice.name && !choice.typed.some((field) => field !== "folder" && field !== "tag");
 
@@ -207,7 +222,7 @@ export function nameProblem(choice) {
 /* The file's whole name as it will be on disk; "" while there is none. */
 export function wholeName(found, choice) {
   const file = fileOf(found, choice);
-  if (!file || unnamed(choice)) return "";
+  if (!file || (unnamed(choice) && !choice.draft)) return "";
   if (choice.name?.fileName !== undefined)
     return String(choice.fileName || "").trim() + extension(file.name);
   const [creator, title, version, tag] = ["creator", "title", "version", "tag"].map((name) =>
@@ -384,13 +399,17 @@ export function newModelBodyHtml(found, choice, { mature = "show", formatDate } 
     : "";
   if (now.kind !== "ready") return head(picks) + haveHtml(found, choice, esc) + state;
 
-  const waiting = choice.name ? "" : ` placeholder="${esc(NEW_MODEL_COPY.namingPlace)}"`;
+  // An empty field would ask to be filled in: until its name is there it can't be typed into.
+  const waiting = (field) =>
+    choice.name || choice.draft || choice.typed.includes(field)
+      ? ""
+      : ` placeholder="${esc(NEW_MODEL_COPY.namingPlace)}" readonly`;
   const named =
     choice.name?.fileName !== undefined
       ? input("fileName", "File name", choice.fileName, esc)
-      : input("creator", "Creator", choice.creator, esc, waiting) +
-        input("title", "Title", choice.title, esc, waiting) +
-        input("version", "Version", choice.version, esc, waiting);
+      : input("creator", "Creator", choice.creator, esc, waiting("creator")) +
+        input("title", "Title", choice.title, esc, waiting("title")) +
+        input("version", "Version", choice.version, esc, waiting("version"));
   const tag =
     version.newTag && choice.name?.fileName === undefined
       ? input(
@@ -420,16 +439,22 @@ export function newModelBodyHtml(found, choice, { mature = "show", formatDate } 
   );
 }
 
-/* The lines under the name: where it comes from, what to check in it, what is wrong with it. */
-export function hintsHtml(found, choice, { hasKey = true } = {}, escapeHtml) {
+/* The lines under the name: where it comes from, what to check in it, what is wrong with it.
+   `waits`: the naming model waits behind a running workflow. */
+export function hintsHtml(found, choice, { hasKey = true, waits = false } = {}, escapeHtml) {
   const problem = nameProblem(choice);
   const name = choice.name;
   const lines = [];
-  // While the name is on its way, a part still empty isn't a mistake yet. A tag never waits for it.
-  const coming = !name && !unnamed(choice) && problem.startsWith("Type a ");
+  // Before the first name is there, a part still empty isn't a mistake yet. A tag never waits for it.
+  const coming = !name && !choice.draft && !unnamed(choice) && problem.startsWith("Type a ");
   if (problem && !coming) lines.push(["problem", problem]);
-  if (!name) lines.push(["wait", problem ? NEW_MODEL_COPY.namingRest : NEW_MODEL_COPY.naming]);
-  else {
+  if (!name) {
+    const copy = NEW_MODEL_COPY;
+    const changed = !unnamed(choice) || problem;
+    if (!choice.draft) lines.push(["wait", changed ? copy.namingComing : copy.namingFirst]);
+    else if (changed) lines.push(["wait", copy.namingRest]);
+    else lines.push(["wait", waits ? copy.namingWaits : copy.naming]);
+  } else {
     lines.push(...nameHints(found, choice).map((text) => ["check", text]));
     if (!choice.typed.length)
       lines.push(["", name.note || NEW_MODEL_COPY.sources[name.source] || ""]);
@@ -479,7 +504,8 @@ export function requestsHtml(records, escapeHtml) {
 /**
  * Open the box over the page. `deps`: postJson(path, payload, signal), queue(payload)
  * (rejects with the server's refusal), stop(id), records() (the download records),
- * mature(), hasKey(), formatDate(iso), escapeHtml, onClose().
+ * mature(), hasKey(), formatDate(iso), escapeHtml, onClose(), watchQueue(listener)
+ * (tells how many jobs ComfyUI's queue holds as it changes; returns how to stop).
  * Returns { paint(), isOpen() }: paint redraws the downloads as they go.
  */
 export function openNewModelBox(root, deps) {
@@ -502,6 +528,8 @@ export function openNewModelBox(root, deps) {
   // Each question has its own signal; a new question takes the last one's place.
   let looking = null;
   let naming = null;
+  // The naming model's own job counts as one: with another in the queue, it waits.
+  let waits = false;
 
   const say = (text, kind = "") => {
     note.textContent = text;
@@ -522,7 +550,7 @@ export function openNewModelBox(root, deps) {
     at("[data-nm-hints]").innerHTML = hintsHtml(
       found,
       choice,
-      { hasKey: deps.hasKey() },
+      { hasKey: deps.hasKey(), waits },
       escapeHtml
     );
   };
@@ -557,24 +585,46 @@ export function openNewModelBox(root, deps) {
     if (requests.innerHTML !== html) requests.innerHTML = html;
   };
 
+  /* A name that arrived, put into the fields. Those typed into keep their text and the cursor. */
+  const fillFields = () => {
+    for (const field of ["creator", "title", "version", "tag"]) {
+      const box = at(`[data-nm="${field}"]`);
+      if (!box) continue;
+      box.placeholder = "";
+      box.readOnly = false;
+      if (!choice.typed.includes(field)) box.value = choice[field];
+    }
+    if (choice.name?.fileName !== undefined) paintBody();
+    else paintFolders();
+    paintName();
+  };
+
   const askName = async () => {
     naming?.abort();
     naming = null;
     if (!found || found.refused || situation(found, choice).kind !== "ready") return;
     const turn = (naming = new AbortController());
-    const file = fileOf(found, choice);
+    const question = {
+      modelId: found.modelId,
+      versionId: choice.versionId,
+      fileId: choice.fileId,
+      modelType: folderOf(found, choice)?.modelType || fileOf(found, choice).place?.modelType || "",
+      own: found.own,
+    };
+    const ask = (quick) =>
+      deps.postJson("/warp-studio/updater/new-model/name", { ...question, quick }, turn.signal);
+    // The first name, at once. If it can't be had, the question after it says why.
+    const first = await ask(true).catch(() => null);
+    if (turn.signal.aborted) return;
+    if (first) {
+      // Only Civitai's plain words leave the naming model something to do.
+      const done = first.source !== "plain";
+      choice = (done ? withName : withDraft)(found, choice, first);
+      fillFields();
+      if (done) return;
+    }
     try {
-      const name = await deps.postJson(
-        "/warp-studio/updater/new-model/name",
-        {
-          modelId: found.modelId,
-          versionId: choice.versionId,
-          fileId: choice.fileId,
-          modelType: folderOf(found, choice)?.modelType || file.place?.modelType || "",
-          own: found.own,
-        },
-        turn.signal
-      );
+      const name = await ask(false);
       if (turn.signal.aborted) return;
       choice = withName(found, choice, name);
     } catch (error) {
@@ -586,16 +636,7 @@ export function openNewModelBox(root, deps) {
         flags: [],
       });
     }
-    // Fields being typed into keep their text and the cursor.
-    for (const field of ["creator", "title", "version", "tag"]) {
-      const box = at(`[data-nm="${field}"]`);
-      if (!box) continue;
-      box.placeholder = "";
-      if (!choice.typed.includes(field)) box.value = choice[field];
-    }
-    if (choice.name.fileName !== undefined) paintBody();
-    else paintFolders();
-    paintName();
+    fillFields();
   };
   const start = (next) => {
     choice = next;
@@ -724,7 +765,17 @@ export function openNewModelBox(root, deps) {
     if (act === "close") dialog.close();
     else if (act === "look") look();
   });
+  const unwatch = deps.watchQueue((jobs) => {
+    if (!dialog.isConnected) {
+      unwatch(); // the panel was closed with the box
+      return;
+    }
+    if (waits === jobs > 1) return;
+    waits = jobs > 1;
+    if (choice && !choice.name) paintName();
+  });
   dialog.addEventListener("close", () => {
+    unwatch();
     looking?.abort();
     naming?.abort();
     dialog.remove();

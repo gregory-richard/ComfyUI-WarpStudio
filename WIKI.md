@@ -735,10 +735,12 @@ Pasting looks it up at once; a typed link needs **Look up** or Enter.
   scan flagged, the box says why it can't be had.
 - **Name.** The naming model works it out by the rules of
   [Rename](#renaming-your-library): creator, title and version, with the base's tag
-  added. A model you already have, or named before, keeps its title and creator. You
-  can change every part, also while the naming model is still working: what you typed
-  stays. The line below shows the whole file name. A name the checks doubt says why.
-  With no naming model set up, the fields hold Civitai's own words.
+  added. A model you already have, or named before, keeps its title and creator. The
+  fields are filled in at once, with Civitai's own words, and the naming model then
+  improves them. It runs in ComfyUI's queue, so it waits for a running workflow, and
+  the box says so. You can change every part, also meanwhile: what you typed stays.
+  The line below shows the whole file name. A name the checks doubt says why. With no
+  naming model set up, Civitai's own words stay.
 - **Folder.** The folder that holds your files of that base, or the one your other
   versions of the model are in. A base you have no files of gets a new folder named
   after its tag in a library kept one folder per tag, else it goes to the model folder
@@ -755,9 +757,10 @@ Pasting looks it up at once; a typed link needs **Look up** or Enter.
 
 **Download** puts it in the same queue as every other download, and the box is free
 for the next link. It lists what it queued, with progress, **Stop** or **Cancel**, and
-the reason when one fails. You can close it: the downloads carry on. Pressed before
-the name is there, the server names the file on the way; if that name is in doubt,
-the file gets Civitai's plain words instead and the next dry run lists it.
+the reason when one fails. You can close it: the downloads carry on. Pressed while
+the naming model is still working, with no part changed, the server finishes the name
+on the way; if that name is in doubt, the file gets Civitai's plain words instead and
+the next dry run lists it. With a part changed, the file gets the name shown.
 
 The name and tag you download with are kept like a name applied in Rename: later
 versions of the model follow them. The new file shows in the Gallery when the
@@ -2263,7 +2266,7 @@ POST /warp-studio/updater/delete-file
 - `POST moves` (this PC only) takes `{jobId, path, to}`: the `modelPath` of a version row in that check job's results, and `to` is `archive` (Archive, from this drive) or `drive` (Unarchive). The move is queued with the downloads, under the row's `moveKey`, and answers `{request, jobId}` as `POST downloads` does. It is refused, with the reason, for a path the job doesn't list or a file that is gone (404), without `send2trash`, or without an archive folder that is set, reachable and clear of the model folders (409), for a row on the wrong side, an info file alone, a file Civitai did not identify or one in no model folder (400), when a file of that name is already on the other side or the file is being moved (409), and while a rename that was cut off needs recovering (409). A missing `jobId`, `path` or `to` answers 400.
 - `POST downloads/{request_id}/stop` cancels a waiting request or stops the running one. `404` for an unknown id.
 - `POST new-model/look` (this PC only) takes `{url}`, a Civitai model, version or download link, and changes nothing. It answers the model (`modelId`, `name`, `creator`, `type`, `nsfw`, `url`), its `versions` (each with its base, tag, early access and files; each file with its precision, the folder suggested for it in `place`, and your own copy in `owned`), the `folders` of that type, the versions you have in `owned`, the creator and title your files carry in `own`, and the `versionId` to start with. `refused` says why a model of that type can't be filed. A link that names no Civitai model, a Hugging Face link or a removed model answers 400, and Civitai failing 502.
-- `POST new-model/name` (this PC only) takes `{modelId, versionId, fileId, modelType, own}` and answers the suggested `creator`, `title`, `version` and `tag` (or `fileName` for a VAE), with its `source` (`yours`, `check`, `ai`, `plain` or `civitai`) and the `flags` the renamer would raise. The naming model stops when the request is dropped.
+- `POST new-model/name` (this PC only) takes `{modelId, versionId, fileId, modelType, own, quick}` and answers the suggested `creator`, `title`, `version` and `tag` (or `fileName` for a VAE), with its `source` (`yours`, `check`, `ai`, `plain` or `civitai`) and the `flags` the renamer would raise. The naming model stops when the request is dropped. With `quick: true` it is not asked: the answer comes at once, and `plain` then means that it could still improve the name.
 - `POST downloads` with `source: "new"` takes `{modelId, versionId, fileId, modelType, folder, tag, baseModel, precision, label, newName}`, with `newName` as `{creator, title, version}` or `{fileName}`, and `baseModel` as the base the tag stands for (the tag of a new base is learned only when that is the base Civitai lists); without it the server names the file, with `own` as its creator and title. `infoPath` instead of a folder and name puts the weights back beside your info file of that version. A folder outside the model folders of that type, more than one new folder, a name that is too long, or a part that can't be in a file name answers 400, and a name already taken 409.
 - `POST delete-model` (this PC only) takes `{name, kind}`: `name` is a model's `id` from the index, and `kind` is one of `loras` (the default), `embeddings`, `checkpoints` or `diffusion_models`; any other `kind` answers 400. It sends the weights and sidecars to the Recycle Bin and answers `{removed, warnings}`. It refuses a file outside the folders it is given. It is refused (409) without `send2trash`, while another kind of job runs, or while that file is waiting to be replaced, and answers 404 when the LoRA is gone.
 - `POST delete-file` (this PC only) takes `{jobId, path}`: the `modelPath` of a version row in that check job's results (an Updates or Issues card). It deletes only a file the job lists, the same way as `delete-model`, and answers `{removed, warnings}`. A path the job doesn't list, or a row with only an info file, answers 404. An archived row's file goes to the archive drive's recycle bin, and only from inside the archive folder set now: a row outside it, or any archived row while no archive folder is set, answers 409 (`That file isn't in the archive folder set now, so it is left alone.`), as does an archive folder that can't be reached, a file being moved, and the `delete-model` refusals. A missing `jobId` or `path` answers 400.

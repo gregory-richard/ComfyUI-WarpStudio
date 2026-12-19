@@ -1006,6 +1006,15 @@ function openNewModel() {
     mature: () => state.matureMode,
     hasKey: () => Boolean(String(getSetting(SETTINGS.apiKey, "") || "").trim()),
     formatDate: shortDate,
+    watchQueue: (listener) => {
+      // ComfyUI tells this with every job that is queued, starts or ends.
+      const heard = ({ detail }) => {
+        const jobs = detail?.exec_info?.queue_remaining;
+        if (Number.isFinite(jobs)) listener(jobs);
+      };
+      api.addEventListener("status", heard);
+      return () => api.removeEventListener("status", heard);
+    },
     onClose: () => {
       // The close event comes a moment late: another box may be open by then.
       if (state.newModelBox === box) state.newModelBox = null;

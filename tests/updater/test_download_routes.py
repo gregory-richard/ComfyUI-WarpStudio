@@ -1160,6 +1160,15 @@ class DownloadRouteTests(_Dirs):
             self.new_model("new-model/name", {"modelId": "500", "versionId": "502", "modelType": "lora"})
         self.assertTrue(stops[0]())  # answered: whatever still asks may stop
 
+    def test_a_quick_name_does_not_ask_the_naming_model(self) -> None:
+        # The naming model waits behind a running workflow: the box shows Civitai's words until then.
+        with mock.patch("comfy_updater.routes.naming_generator", side_effect=AssertionError("asked")):
+            status, name = self.new_model(
+                "new-model/name", {"modelId": "500", "versionId": "502", "modelType": "lora", "quick": True}
+            )
+        self.assertEqual((200, "demomaker", "soft window light", "v2", "plain"),
+                         (status, *(name[key] for key in ("creator", "title", "version", "source"))))
+
     def test_a_new_model_is_queued_with_its_name_and_folder(self) -> None:
         loras = self.new_roots()
         fields = {

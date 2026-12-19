@@ -2248,6 +2248,7 @@ def _register_model_action_routes(
     async def name_new_model(request):
         # The name suggested for one version of a looked-up model. The naming model works for a
         # while; when the panel no longer waits (another version, the box closed), it stops.
+        # It also waits behind a running workflow: "quick" answers at once, without it.
         payload = await _read_json(request)
         model_id, version_id, file_id, model_type = (
             _clean_id(payload.get(key)) for key in ("modelId", "versionId", "fileId", "modelType")
@@ -2262,7 +2263,8 @@ def _register_model_action_routes(
         def work():
             config = config_store.get()
             model = looked_up.get(model_id) or _lookup_client(config).get_model(model_id, raise_on_error=True)
-            generator, clip = naming_generator(config, journal, unwanted)
+            quick = payload.get("quick") is True
+            generator, clip = (None, "") if quick else naming_generator(config, journal, unwanted)
             return propose(
                 model if isinstance(model, dict) else {},
                 version_id,
