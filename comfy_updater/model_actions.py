@@ -25,8 +25,8 @@ from .check_records import check_item_for, downloaded_item, update_check_records
 from .civitai_client import CivitaiRequestError
 from .constants import INFO_SIDECAR_SUFFIX, PREVIEW_SIDECAR_SUFFIX, SUPPORTED_MODEL_EXTENSIONS
 from .download_queue import MB, DownloadRequest
-from .download_target import OUTSIDE_ROOTS_MESSAGE, ai_stem, choose_target, inside_roots
-from .file_roles import MAIN_FILE_TYPES
+from .download_target import OUTSIDE_ROOTS_MESSAGE, ai_stem, choose_target, civitai_name, inside_roots, stem_taken
+from .file_roles import MAIN_FILE_TYPES, TYPE_FIT
 from .jobs import _paid_access_now
 from .model_download import (
     NO_SHA_MESSAGE,
@@ -37,12 +37,14 @@ from .model_download import (
     pick_file,
 )
 from .model_files import missing_info, stem_files
-from .naming_scheme import NameParts, assemble, format_part, parse_stem
+from .naming_check import needs_review
+from .naming_scheme import NameParts, assemble, bare_name, format_part, parse_stem
+from .new_model import GONE_ERROR, TAKEN_ERROR, precision_of, propose, stem_of, tag_of
 from .release_files import FLAGGED_REASON, NAME_PRECISIONS, file_by_id, file_problem
 from .renamer import PRECISION_TYPES
 from .rename_apply import send_to_trash
-from .sidecar import preview_path_for, stored_sha256, write_json
-from .updater_service import _download_preview_if_needed, _paid_access
+from .sidecar import preview_path_for, read_json, stored_sha256, write_json
+from .updater_service import _creator_name, _download_preview_if_needed, _normalize_remote_versions, _paid_access
 
 EARLY_ACCESS_ERROR = "This release is in early access."
 RELEASE_GONE_ERROR = "Civitai no longer has this release."
@@ -50,6 +52,8 @@ NO_FILE_ERROR = "Civitai lists no model file for this release."
 FILE_GONE_ERROR = "Civitai no longer has this file."
 PICKED_FILE_GONE_ERROR = "That file is no longer in this release. Press Download again."
 INFO_GONE_ERROR = "Its info file is gone, or its weights are already there."
+WRONG_TYPE_ERROR = "Civitai no longer lists this as a model for that folder. Look the link up again."
+NO_NAME_ERROR = "No name could be made for this file. Look the link up again and type one."
 OLD_FILE_GONE_WARNING = "The old version's file was already gone."
 NEW_BASE_WARNING = "New base model {base}: its files get the code {code}."
 KEPT_WITHOUT_INFO_WARNING = (
@@ -112,30 +116,19 @@ def download_one(request: DownloadRequest, *, report, should_stop, ctx: Download
     """
     if request.source == "gallery":
         _gallery(request, report, should_stop, ctx)
+    elif request.source == "new":
+        _new(request, report, should_stop, ctx)
     else:
         _updates(request, report, should_stop, ctx)
 
 
-# --- the two flows -------------------------------------------------------------
+# --- the three flows -------------------------------------------------------------
 
 
 def _updates(request: DownloadRequest, report, should_stop, ctx: DownloadContext) -> None:
     client = ctx.make_client(should_stop)
     version = _release(client, request.version_id, report, should_stop)
-    if request.file_id:
-        # The file the user picked from the release's list.
-        file = file_by_id(version, request.file_id)
-        if file is None:
-            raise DownloadError(PICKED_FILE_GONE_ERROR)
-    else:
-        file = pick_file(version)
-        if file is None:
-            raise DownloadError(NO_FILE_ERROR)
-    if file_problem(file) == FLAGGED_REASON:
-        raise DownloadError(FLAGGED_REASON)
-    sha = file_sha256(file)
-    if not sha:
-        raise DownloadError(NO_SHA_MESSAGE)
+    file, sha = _picked_file(version, request.file_id)
     roots = ctx.roots_for(request.model_type)
     reference = Path(request.reference_path)
     if not request.reference_path or not inside_roots(reference.parent, roots):
@@ -244,6 +237,153 @@ def _gallery(request: DownloadRequest, report, should_stop, ctx: DownloadContext
         )
 
 
+def _new(request: DownloadRequest, report, should_stop, ctx: DownloadContext) -> None:
+    """A version from a pasted link, under the name the box showed, in the folder picked there."""
+    client = ctx.make_client(should_stop)
+    version = _release(client, request.version_id, report, should_stop)
+    file, sha = _picked_file(version, request.file_id)
+    model = _listing(client, request, should_stop)
+    roots = ctx.roots_for(request.model_type)
+    _, suffix = civitai_name(file)
+
+    if request.reference_path:
+        # The user's info file of this version, whose weights are gone: they go back under its name.
+        info_path = Path(request.reference_path)
+        info = read_json(info_path) if inside_roots(info_path, roots) else None
+        if not isinstance(info, dict) or str(info.get("id") or "") != request.version_id:
+            raise DownloadError(INFO_GONE_ERROR)
+        folder, stem = info_path.parent, info_path.name[: -len(INFO_SIDECAR_SUFFIX)]
+        if any(os.path.lexists(folder / (stem + known)) for known in SUPPORTED_MODEL_EXTENSIONS):
+            raise DownloadError(INFO_GONE_ERROR)
+        name = {}
+    else:
+        folder = Path(request.folder)
+        name = request.new_name if _is_whole(request.new_name) else _new_name(request, model, file, report, should_stop, ctx)
+        stem = stem_of(name, precision_of(file, request.model_type))
+        if not bare_name(stem + suffix):
+            raise DownloadError(NO_NAME_ERROR)
+        if not inside_roots(folder, roots) or not (folder.is_dir() or inside_roots(folder.parent, roots)):
+            raise DownloadError(OUTSIDE_ROOTS_MESSAGE)
+        if stem_taken(folder, stem):
+            raise DownloadError(TAKEN_ERROR.format(stem=stem))
+        info_path = folder / (stem + INFO_SIDECAR_SUFFIX)
+    target = folder / (stem + suffix)
+    request.file_name = target.name
+    _stop_if_asked(should_stop)
+
+    made = _make_folder(folder)
+    try:
+        _download(client, target, file, sha, report, should_stop, ctx)
+    except BaseException:
+        if made:
+            _remove_if_empty(folder)
+        raise
+
+    # The weights are in place and checked; nothing below raises.
+    if not request.reference_path:
+        _write_info(info_path, version, file, request)
+        _remember_name(request, name, version, ctx)
+    _fetch_preview(client, preview_path_for(info_path), version)
+    _record(
+        ctx,
+        request,
+        remove=[str(info_path)] if request.reference_path else [],
+        source=_model_record(client, request, model),
+        weights=target,
+        info_path=info_path,
+        model_type=request.model_type,
+    )
+
+
+# --- the steps of a new model ----------------------------------------------------
+
+
+def _is_whole(name: dict) -> bool:
+    """Whether the request brought the name the user saw, not only its tag."""
+    return "title" in name or "fileName" in name
+
+
+def _listing(client, request: DownloadRequest, should_stop) -> dict:
+    """The model as Civitai lists it now, which still has to fit the folder it goes to."""
+    try:
+        model = client.get_model(request.model_id, raise_on_error=True)
+    except CivitaiRequestError as exc:
+        _stop_if_asked(should_stop)
+        raise DownloadError(GONE_ERROR if exc.status == 404 else str(exc)) from exc
+    if not isinstance(model, dict):
+        raise DownloadError(GONE_ERROR)
+    if model.get("type") not in TYPE_FIT.get(request.model_type, ()):
+        raise DownloadError(WRONG_TYPE_ERROR)
+    return model
+
+
+def _new_name(request: DownloadRequest, model: dict, file: dict, report, should_stop, ctx: DownloadContext) -> dict:
+    """The name for a download started before the box had one, as the box would have suggested it.
+
+    Nobody has looked at it, so a name the naming model is unsure of gives way to Civitai's own words.
+    """
+
+    def suggestion(generator) -> Optional[dict]:
+        return propose(
+            model,
+            request.version_id,
+            str(file.get("id") or ""),
+            model_type=request.model_type,
+            own=request.new_name.get("own"),
+            generator=generator,
+            decisions=ctx.decisions,
+            base_codes=ctx.base_codes,
+            cache=ctx.answer_cache,
+            release_names=ctx.release_names,
+            clip_name=ctx.clip_name,
+            should_stop=should_stop,
+        )
+
+    report(0, 0, f"Naming {file.get('name') or ''} with the AI")
+    name = None
+    if ctx.make_generator is not None:
+        try:
+            name = suggestion(ctx.make_generator(should_stop))
+        except DownloadStopped:
+            raise
+        except Exception as exc:  # noqa: BLE001 - no AI name is not a failed download
+            print(f"Civitai updater: could not name {file.get('name')} with the AI ({exc})")
+        _stop_if_asked(should_stop)
+    if name is None or needs_review(name["flags"]):
+        name = suggestion(None)
+    if name is None:
+        raise DownloadError(PICKED_FILE_GONE_ERROR)
+    name["tag"] = request.new_name.get("tag") or name["tag"]
+    if "fileName" not in name and not (name["creator"] and name["title"] and name["tag"]):
+        raise DownloadError(NO_NAME_ERROR)
+    return name
+
+
+def _remember_name(request: DownloadRequest, name: dict, version: dict, ctx: DownloadContext) -> None:
+    """Keep a name the user saw as Apply keeps it, and the tag of a base that had none."""
+    base_model = version.get("baseModel") if isinstance(version.get("baseModel"), str) else ""
+    try:
+        if "title" in request.new_name:
+            ctx.decisions.lock_applied(
+                request.model_id, name["title"], name["creator"], {request.version_id: name["version"]}, {}
+            )
+        if base_model and "title" in name and tag_of(ctx.base_codes, base_model)[1]:
+            ctx.base_codes.learn(base_model, name["tag"])
+    except OSError as exc:
+        request.warnings.append(f"Could not remember the name: {_reason(exc)}")
+
+
+def _model_record(client, request: DownloadRequest, model: dict) -> dict:
+    """What the new file's record says of its model until the next check: the releases and the creator."""
+    return {
+        "modelId": request.model_id,
+        "remoteVersions": _normalize_remote_versions(client, request.model_id, model.get("modelVersions")),
+        "creatorName": _creator_name(model),
+        "modelUrl": client.model_page_url(request.model_id),
+        "nsfw": bool(model.get("nsfw")),
+    }
+
+
 # --- the steps -----------------------------------------------------------------
 
 
@@ -263,6 +403,24 @@ def _release(client, version_id: str, report, should_stop) -> dict:
     if release_is_paid(version):
         raise DownloadError(EARLY_ACCESS_ERROR)
     return version
+
+
+def _picked_file(version: dict, file_id: str) -> tuple[dict, str]:
+    """(the file of the release the user picked, or its main one, and its SHA-256); refused when it can't be had."""
+    if file_id:
+        file = file_by_id(version, file_id)
+        if file is None:
+            raise DownloadError(PICKED_FILE_GONE_ERROR)
+    else:
+        file = pick_file(version)
+        if file is None:
+            raise DownloadError(NO_FILE_ERROR)
+    if file_problem(file) == FLAGGED_REASON:
+        raise DownloadError(FLAGGED_REASON)
+    sha = file_sha256(file)
+    if not sha:
+        raise DownloadError(NO_SHA_MESSAGE)
+    return file, sha
 
 
 def _with_precision(named, version: dict, file: dict, model_type: str):
