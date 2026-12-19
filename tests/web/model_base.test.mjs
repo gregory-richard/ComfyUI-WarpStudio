@@ -10,6 +10,7 @@ import {
   fitsBase,
   fittingFamilies,
   folderBase,
+  followBase,
   groupOf,
   normaliseBase,
   sameBase,
@@ -292,4 +293,80 @@ test("the connected base carries the server's type, named by its label", async (
     globalThis.fetch = realFetch;
     forgetBases();
   }
+});
+
+// A node with a loader wired in, whose file the tests swap.
+const wired = (name) => {
+  const loader = { id: 2, widgets: [{ name: "unet_name", value: name }] };
+  return { loader, node: { id: 1, inputs: [{}], getInputNode: () => loader } };
+};
+
+test("the node hears of its model's base when the answer comes, not at the next edit", async () => {
+  const { node } = wired("a.safetensors");
+  const heard = [];
+  const base = followBase(
+    node,
+    () => heard.push(base.base?.name),
+    async () => ({ name: "Krea 2" })
+  );
+
+  assert.equal(base.base, null);
+  await base.follow();
+  assert.equal(base.base.name, "Krea 2");
+  assert.deepEqual(heard, ["Krea 2"]);
+
+  // The same model again: nothing to say.
+  await base.follow();
+  assert.deepEqual(heard, ["Krea 2"]);
+});
+
+test("another file in the loader is asked about, and told of", async () => {
+  const { node, loader } = wired("a.safetensors");
+  const heard = [];
+  const base = followBase(
+    node,
+    () => heard.push(base.base.name),
+    async () => ({ name: loader.widgets[0].value })
+  );
+  await base.follow();
+  loader.widgets[0].value = "b.safetensors";
+  await base.follow();
+  assert.deepEqual(heard, ["a.safetensors", "b.safetensors"]);
+});
+
+test("one question at a time, and a late answer for another model is dropped", async () => {
+  const { node, loader } = wired("a.safetensors");
+  const answers = [];
+  const base = followBase(
+    node,
+    () => {},
+    () => new Promise((resolve) => answers.push(resolve))
+  );
+  const first = base.follow();
+  base.follow();
+  assert.equal(answers.length, 1);
+
+  loader.widgets[0].value = "b.safetensors";
+  const second = base.follow();
+  assert.equal(answers.length, 2);
+  answers[1]({ name: "B" });
+  await second;
+  answers[0]({ name: "A" });
+  await first;
+  assert.equal(base.base.name, "B");
+});
+
+test("forgotten, the same model is asked about again", async () => {
+  const { node } = wired("a.safetensors");
+  let asked = 0;
+  const base = followBase(
+    node,
+    () => {},
+    async () => ({ name: `answer ${++asked}` })
+  );
+  await base.follow();
+  base.forget();
+  assert.equal(base.base, null);
+  await base.follow();
+  assert.equal(base.base.name, "answer 2");
 });

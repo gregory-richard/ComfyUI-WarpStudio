@@ -1,13 +1,7 @@
 import { app } from "../../scripts/app.js";
 import { diffText, nudgeEmphasis } from "./editor_core.js";
 import { everything, forget } from "./library.js";
-import {
-  connectedBase,
-  connectedModelName,
-  describeBase,
-  fitsBase,
-  forgetBases,
-} from "./model_base.js";
+import { describeBase, fitsBase, followBase, forgetBases } from "./model_base.js";
 import {
   CODE_EDITOR_SETTING,
   codeEditorEnabled,
@@ -1681,13 +1675,23 @@ app.registerExtension({
       });
     };
 
+    /** Colour every box by what is known now, and say it in the strip.
+     *
+     * A new function each time: the code editor judges its tags again only when
+     * it is handed something new, and the base behind tagStatus may have changed.
+     */
+    const colourTags = () => {
+      const status = (name) => tagStatus(name);
+      for (const box of boxes.values()) box.lit?.setVocabulary(status, triggers);
+      updateStrip();
+    };
+
     const refreshVocabulary = async () => {
       const entries = await library();
       known = indexBy(entries);
       triggers = collectTriggers();
-      for (const box of boxes.values()) box.lit?.setVocabulary(tagStatus, triggers);
-      await baseOf();
-      updateStrip();
+      colourTags();
+      await modelBase.follow();
     };
 
     const insertWords = (word) => {
@@ -1798,7 +1802,7 @@ app.registerExtension({
 
       if (word) {
         const use = word.uses[0];
-        const fits = fitsBase(use.entry, baseSeen.base);
+        const fits = fitsBase(use.entry, modelBase.base);
         const others = [
           ...new Set(
             word.uses
@@ -1832,7 +1836,7 @@ app.registerExtension({
         const total = countTags();
         // Naming the base model here is the only place the reader can find out
         // that "/" is not offering them the whole library.
-        const fitting = baseSeen.base ? ` · ${baseSeen.base.name}` : "";
+        const fitting = modelBase.base ? ` · ${modelBase.base.name}` : "";
         strip.idle(
           total
             ? `${total} LoRA${total === 1 ? "" : "s"} · / to add${fitting} · caret in a tag to see it`
@@ -1841,7 +1845,7 @@ app.registerExtension({
         return;
       }
       const entry = lookup(tag.name);
-      const fits = fitsBase(entry, baseSeen.base);
+      const fits = fitsBase(entry, modelBase.base);
       strip.show(
         tag,
         entry,
@@ -1865,7 +1869,7 @@ app.registerExtension({
     const tagStatus = (name) => {
       const entry = lookup(name);
       if (!entry) return { cls: "wpe-tag-unknown", title: "No file matches this name" };
-      const base = baseSeen.base;
+      const base = modelBase.base;
       if (fitsBase(entry, base) === false) {
         return {
           cls: "wpe-tag-other",
@@ -1878,17 +1882,8 @@ app.registerExtension({
 
     // Asked again whenever the wired-in model changes, and not otherwise: the
     // answer is a file read on the server and the checkpoint rarely moves.
-    let baseSeen = { name: undefined, base: null };
-    const forgetBase = () => {
-      baseSeen = { name: undefined, base: null };
-    };
-    const baseOf = async () => {
-      const name = connectedModelName(node);
-      if (name === baseSeen.name) return baseSeen.base;
-      const base = await connectedBase(node);
-      baseSeen = { name, base };
-      return base;
-    };
+    // The tags were painted before the answer, so they are painted again with it.
+    const modelBase = followBase(node, colourTags);
 
     const commit = () => {
       for (const box of boxes.values()) box.lit?.paint();
@@ -1938,7 +1933,7 @@ app.registerExtension({
       };
       el.addEventListener("blur", onBlur, { signal });
       editVerbs(el, commit, signal);
-      inlineCompletion(el, commit, box.lit, lookup, say, baseOf, wordsTarget, signal);
+      inlineCompletion(el, commit, box.lit, lookup, say, modelBase.follow, wordsTarget, signal);
       if (box === prompt) attachStrip();
       attachGrip(box);
       // A new layer knows nothing of what is picked out, so the next pass is
@@ -2409,6 +2404,11 @@ app.registerExtension({
       if (ensure() || ++tries > 150) clearInterval(timer);
     });
 
+    // Another model in the loader upstream changes what fits, and this node is
+    // not told. Looking is a short walk up the graph; the server is asked only
+    // when the file is another one.
+    every(1000, () => modelBase.follow());
+
     const root = document.querySelector(`[data-node-id="${node.id}"]`);
     if (root) {
       const observer = new MutationObserver((records) => {
@@ -2496,7 +2496,7 @@ app.registerExtension({
     // Re-read everything this node has memoised, then repaint. Called by the
     // refresh hook below, where the library on the server has just changed.
     node._warppipeRefresh = () => {
-      forgetBase();
+      modelBase.forget();
       return commit();
     };
   },

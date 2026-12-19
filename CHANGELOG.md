@@ -18,6 +18,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- **A LoRA made for another base model is orange as soon as a workflow opens.** Prompt + LoRAs coloured its tags before it knew which base the model has and did not look again, so the warning came only with the next key you pressed. It now also follows when you pick another model in the loader
 - **A helper file is no longer offered its listing's releases.** A checkpoint's page on Civitai often carries optional files: a VAE, a text encoder, a LoRA for that encoder. Each was shown as an old version of the checkpoint, so Updates offered a LoRA the next checkpoint build, and Download would have put it in the LoRA folder. A file counts as a helper when its folder doesn't fit the listing's type and Civitai doesn't type it as the model. A checkpoint build uploaded as "Other" is still the checkpoint. A helper you own no longer hides a release of the model or turns its card into a VAE. Saved results change with the next check
 - **The info file of a file found by its hash describes that file.** When a release has several files, the hash was written onto the first one, so the info file of a VAE could name the checkpoint or a workflow
 - **Open in Explorer and Choose source in a card's ↗ menu work again.** Picking an entry only closed the menu: closing it took the focus away, which closed it a second time, and that error stopped the pick
