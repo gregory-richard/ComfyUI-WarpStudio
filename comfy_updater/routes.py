@@ -34,6 +34,7 @@ from .comfy_queue import (
     NamingModelError,
     comfy_base_url,
     has_text_generation,
+    find_naming_models,
     list_naming_models,
 )
 from .constants import (
@@ -1284,8 +1285,9 @@ def _register_rename_routes(
     @_guarded
     async def get_rename_status(request):  # noqa: ARG001
         # Reads every text encoder's header: off the event loop.
-        models = await asyncio.to_thread(list_naming_models)
-        status = rename_status(config_store.get(), has_text_generation(), models, journal, base_codes=base_codes)
+        found = await asyncio.to_thread(find_naming_models)
+        status = rename_status(config_store.get(), has_text_generation(), list(found), journal, base_codes=base_codes)
+        status["weakNamingModels"] = [name for name, weak in found.items() if weak]
         # The dry run saved across restarts, for a panel that has no dry run of its own to show.
         status["lastDryRun"] = dry_runs.job_id() if dry_runs is not None else None
         return web.json_response(status)
@@ -2964,7 +2966,7 @@ def rename_status(config: dict, has_textgen: bool, models: list[str], journal, *
     elif not naming_model:
         reason = RENAME_REASON_NO_MODEL
     elif _model_key(naming_model) not in {_model_key(model) for model in models}:
-        reason = f"The naming model {naming_model} is not in your text encoder folders."
+        reason = f"The naming model {naming_model} is not in your text encoder folders, or its file can't write text."
     else:
         reason = ""
     return {

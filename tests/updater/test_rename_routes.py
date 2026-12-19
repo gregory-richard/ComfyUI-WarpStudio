@@ -115,7 +115,7 @@ class RenameRouteHelperTests(unittest.TestCase):
     def test_status_with_a_missing_naming_model(self) -> None:
         status = rename_status({"namingModel": "llm\\gone.safetensors"}, True, ["q.safetensors"], RenameJournal(self.data_dir))
         self.assertFalse(status["available"])
-        self.assertEqual("The naming model llm\\gone.safetensors is not in your text encoder folders.", status["reason"])
+        self.assertEqual("The naming model llm\\gone.safetensors is not in your text encoder folders, or its file can't write text.", status["reason"])
 
     def test_status_available_with_journal_and_base_codes(self) -> None:
         journal = RenameJournal(self.data_dir)

@@ -17,6 +17,7 @@ from comfy_updater.comfy_queue import (
     build_graph,
     comfy_base_url,
     has_text_generation,
+    find_naming_models,
     list_naming_models,
 )
 
@@ -84,8 +85,11 @@ def finished(outputs, status_str="success", messages=None):
     }}
 
 
-def write_header(path: Path, keys):
+def write_header(path: Path, keys, norm="model.norm.weight", width=2560):
+    """A text encoder's header: its tensor names and, unless it was cut off, its final norm."""
     header = {k: {"dtype": "BF16", "shape": [4, 4], "data_offsets": [0, 32]} for k in keys}
+    if norm:
+        header[norm] = {"dtype": "BF16", "shape": [width], "data_offsets": [0, 32]}
     raw = json.dumps(header).encode()
     path.write_bytes(struct.pack("<Q", len(raw)) + raw + b"\0" * 32)
 
@@ -285,6 +289,29 @@ class ComfyQueueTests(unittest.TestCase):
             write_header(root / "other.safetensors", ["vision.layers.0.self_attn.q_norm.weight"])
             self.assertEqual(list_naming_models([root]),
                              ["bare.safetensors", "qwen3.safetensors", "qwen3vl.safetensors"])
+
+    def test_a_text_encoder_that_cannot_write_is_not_listed(self):
+        q_norm = "model.layers.0.self_attn.q_norm.weight"
+        a_log = "model.language_model.layers.0.linear_attn.A_log"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # MiniMax H3's Qwen3-VL 32B: the last layers and the final norm are cut off.
+            write_header(root / "h3_32b.safetensors", [q_norm], norm="", width=5120)
+            # The 8B and bigger Qwens don't share the output layer with the embedding: without it they crash.
+            write_header(root / "qwen3_8b.safetensors", [q_norm], width=4096)
+            write_header(root / "qwen3vl_8b.safetensors", [q_norm, "lm_head.weight_scale"], width=4096)
+            write_header(root / "qwen35_9b.safetensors", [a_log, "lm_head.weight"], width=4096)
+            write_header(root / "qwen3_4b.safetensors", [q_norm])
+            write_header(root / "gemma_27b.safetensors", ["model.layers.0.post_feedforward_layernorm.weight"], width=5376)
+            self.assertEqual(
+                ["gemma_27b.safetensors", "qwen35_9b.safetensors", "qwen3_4b.safetensors", "qwen3vl_8b.safetensors"],
+                list_naming_models([root]),
+            )
+            # Qwen3 and Qwen3-VL get few names right: the panel says so.
+            self.assertEqual(
+                ["qwen3_4b.safetensors", "qwen3vl_8b.safetensors"],
+                [name for name, weak in find_naming_models([root]).items() if weak],
+            )
 
     def test_list_naming_models_names_subfolder_files_like_comfyui(self):
         with tempfile.TemporaryDirectory() as tmp:

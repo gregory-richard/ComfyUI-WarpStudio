@@ -787,7 +787,7 @@ function formatTime(iso) {
 
 /* deps: { store, getJson, postJson, escapeHtml, startJob(endpoint, type, payload, statusText),
    activeJob() -> {jobId, type, status} | null, setStatus(text), adoptNamingModel(name),
-   setNamingModels(list), matureMode() -> "show" | "blur" | "hide", openPreview(item) } */
+   setNamingModels(list, weak), matureMode() -> "show" | "blur" | "hide", openPreview(item) } */
 export function renderRenameView(container, deps) {
   const store = deps.store;
   const esc = (text) => deps.escapeHtml(text == null ? "" : String(text));
@@ -824,7 +824,7 @@ export function renderRenameView(container, deps) {
     try {
       store.status = await deps.getJson(`${ROUTE}/rename/status`);
       store.statusError = "";
-      deps.setNamingModels?.(store.status.namingModels || []);
+      deps.setNamingModels?.(store.status.namingModels || [], store.status.weakNamingModels);
     } catch (error) {
       store.statusError = error?.message || String(error);
     }

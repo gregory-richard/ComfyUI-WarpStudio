@@ -28,11 +28,15 @@ _HEADER_LIMIT = 100 * 1024 * 1024
 _REQUEST_TIMEOUT = 30
 
 # A tensor name that only the language models Generate Text can run carry.
-_NAMING_MODEL_KEYS = (
-    re.compile(r"^model\.language_model\.layers\.0\.linear_attn\.A_log$"),  # Qwen3.5
-    re.compile(r"^(model\.)?(language_model\.)?layers\.0\.self_attn\.q_norm\.weight$"),  # Qwen3, Qwen3-VL
-    re.compile(r"^model\.layers\.0\.post_feedforward_layernorm\.weight$"),  # Gemma 3/4
-)
+_QWEN35_KEY = re.compile(r"^model\.language_model\.layers\.0\.linear_attn\.A_log$")  # Qwen3.5 and 3.8
+_QWEN3_KEY = re.compile(r"^(model\.)?(language_model\.)?layers\.0\.self_attn\.q_norm\.weight$")  # Qwen3, Qwen3-VL
+_GEMMA_KEY = re.compile(r"^model\.layers\.0\.post_feedforward_layernorm\.weight$")  # Gemma 3/4
+# Image models read a text encoder from the middle, so some files are cut off after that:
+# no final norm, or no output layer. Those can't write. Qwens up to 4B (and every Gemma)
+# share the output layer with the embedding; from this width on they have their own.
+_FINAL_NORM_KEY = re.compile(r"^(model\.)?(language_model\.)?norm\.weight$")
+_OUTPUT_LAYER_KEY = re.compile(r"^(model\.)?lm_head\.")
+_OWN_OUTPUT_LAYER_WIDTH = 4096
 
 
 class NamingModelError(RuntimeError):
@@ -294,13 +298,22 @@ def has_text_generation() -> bool:
 
 def list_naming_models(folders: Optional[list[Path]] = None) -> list[str]:
     """Text-encoder file names whose weights are a language model Generate Text can run."""
+    return list(find_naming_models(folders))
+
+
+def find_naming_models(folders: Optional[list[Path]] = None) -> dict[str, bool]:
+    """The text encoders Generate Text can write with, sorted: name -> whether it names poorly.
+
+    Qwen3 and Qwen3-VL got 13 to 39 of 81 test names right, the default Qwen3.5 9B 63,
+    Civitai's own words 22.
+    """
     if folders is None:
         try:
             import folder_paths  # type: ignore
         except ImportError:
-            return []
+            return {}
         folders = [Path(p) for p in folder_paths.get_folder_paths("text_encoders")]
-    names = set()
+    found = {}
     for folder in folders:
         # Walk like ComfyUI's folder_paths: follow symlinks and name files by
         # their native relative path, which is what CLIPLoader validates against.
@@ -309,10 +322,23 @@ def list_naming_models(folders: Optional[list[Path]] = None) -> list[str]:
                 if not file_name.lower().endswith(".safetensors"):
                     continue
                 path = os.path.join(dirpath, file_name)
-                header = _read_header(Path(path))
-                if header and any(p.match(key) for key in header for p in _NAMING_MODEL_KEYS):
-                    names.add(os.path.relpath(path, folder))
-    return sorted(names)
+                header = _read_header(Path(path)) or {}
+                if _can_write(header):
+                    name = os.path.relpath(path, folder)
+                    found.setdefault(name, any(map(_QWEN3_KEY.match, header)))
+    return dict(sorted(found.items()))
+
+
+def _can_write(header: dict) -> bool:
+    """Whether the file is a language model Generate Text knows, with all it needs to write text."""
+    qwen = any(_QWEN35_KEY.match(key) or _QWEN3_KEY.match(key) for key in header)
+    if not qwen and not any(map(_GEMMA_KEY.match, header)):
+        return False
+    norm = next((value for key, value in header.items() if _FINAL_NORM_KEY.match(key)), None)
+    shape = norm.get("shape") if isinstance(norm, dict) else None
+    if not shape:
+        return False
+    return not qwen or shape[0] < _OWN_OUTPUT_LAYER_WIDTH or any(map(_OUTPUT_LAYER_KEY.match, header))
 
 
 def _read_header(path: Path) -> Optional[dict]:

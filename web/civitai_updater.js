@@ -276,6 +276,7 @@ const state = {
   shownMode: null,
   // Text encoders the backend can run, from /rename/status: the naming-model setting's options.
   namingModels: [],
+  weakNamingModels: [],
   syncedNamingModel: null,
   // True only after the user picks a naming model in the settings: until then
   // the panel never posts one, so it cannot overwrite the backend's choice.
@@ -338,7 +339,7 @@ app.registerExtension({
     if (await hydrateSettingsFromBackend()) scheduleSettingsSync(true);
     // The naming-model setting lists the text encoders the backend found.
     getJson("/warp-studio/updater/rename/status")
-      .then((status) => setNamingModels(status.namingModels))
+      .then((status) => setNamingModels(status.namingModels, status.weakNamingModels))
       .catch(() => {});
     app.extensionManager.registerSidebarTab({
       id: TAB_ID,
@@ -2919,7 +2920,8 @@ async function refreshAfterAction() {
   if (state.galleryLoaded) await state.galleryView?.refresh(true);
 }
 
-function setNamingModels(list) {
+function setNamingModels(list, weak) {
+  state.weakNamingModels = Array.isArray(weak) ? weak.map(String) : [];
   const names = Array.isArray(list) ? list.map(String) : [];
   const current = String(getSetting(SETTINGS.namingModel, "") || "");
   if (current && !names.includes(current)) names.push(current);
@@ -2930,7 +2932,9 @@ function namingModelOptions(value) {
   const options = [{ value: "", text: "None" }];
   const names = [...state.namingModels];
   if (value && !names.includes(String(value))) names.push(String(value));
-  for (const name of names) options.push({ value: name, text: name });
+  for (const name of names) {
+    options.push({ value: name, text: state.weakNamingModels.includes(name) ? `${name} (weak for names)` : name });
+  }
   return options;
 }
 
