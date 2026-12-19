@@ -28,6 +28,8 @@ CHANGING_ROUTES = (
     "/warp-studio/updater/delete-model",
     "/warp-studio/updater/moves",
     "/warp-studio/updater/downloads",
+    "/warp-studio/updater/new-model/look",
+    "/warp-studio/updater/new-model/name",
     "/warp-studio/updater/jobs/rename-apply",
     "/warp-studio/updater/rename/recover",
     "/warp-studio/updater/jobs/download-naming-model",

@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, NamedTuple
+from typing import Callable, Iterator, NamedTuple
 
 from .constants import INFO_SIDECAR_SUFFIX, PREVIEW_SIDECAR_SUFFIX, SUPPORTED_MODEL_EXTENSIONS
 from .model_download import DownloadError, file_sha256
@@ -78,34 +78,44 @@ def base_folder(type_roots: list[Path], reference_folder: Path, code: str) -> Pa
     return _home_beside(_homes(type_roots), reference_folder, code)
 
 
-def _homes(type_roots: list[Path]) -> dict:
-    """{(parent folder, base code): home folder}, judged as the dry run judges them.
+class Held(NamedTuple):
+    """One model in a folder: its stem, and the names of its weights and info file ("" for none)."""
 
-    From the names of the files on disk: one row per weights file or info file
-    (the two of one stem counted once).
-    """
-    rows: list[dict] = []
+    stem: str
+    weights: str
+    info: str
+
+
+def walk_models(type_roots: list[Path]) -> Iterator[tuple[str, list[Held]]]:
+    """Every folder of the roots, once, with the models in it (a weights file and the info file of its stem are one)."""
     walked = set()
     for root in type_roots:
         for folder, _dirs, names in os.walk(os.path.normpath(str(root))):
             if _norm(folder) in walked:
                 continue  # nested roots list a folder twice
             walked.add(_norm(folder))
-            stems = {}
+            held: dict[str, Held] = {}
             for name in names:
                 lower = name.lower()
                 if lower.endswith(INFO_SIDECAR_SUFFIX):
-                    stem = name[: -len(INFO_SIDECAR_SUFFIX)]
+                    stem, weights, info = name[: -len(INFO_SIDECAR_SUFFIX)], "", name
                 elif os.path.splitext(lower)[1] in SUPPORTED_MODEL_EXTENSIONS:
-                    stem = os.path.splitext(name)[0]
+                    stem, weights, info = os.path.splitext(name)[0], name, ""
                 else:
                     continue
-                stems.setdefault(path_key(stem), stem)
+                known = held.get(path_key(stem), Held(stem, "", ""))
+                held[path_key(stem)] = Held(known.stem, known.weights or weights, known.info or info)
+            yield folder, list(held.values())
 
-            rows.extend(
-                {"folder": folder, "oldStem": stem, "status": "kept"} for stem in stems.values()
-            )
-    return home_folders(rows)
+
+def home_rows(folder: str, held: list[Held]) -> list[dict]:
+    """A folder's models as the rows ``home_folders`` judges: by the names of the files on disk."""
+    return [{"folder": folder, "oldStem": model.stem, "status": "kept"} for model in held]
+
+
+def _homes(type_roots: list[Path]) -> dict:
+    """{(parent folder, base code): home folder}, judged as the dry run judges them."""
+    return home_folders(row for folder, held in walk_models(type_roots) for row in home_rows(folder, held))
 
 
 def _home_beside(homes: dict, reference_folder: Path, code: str) -> Path | None:
@@ -181,13 +191,14 @@ class _OwnNames:
         return self._decisions.version(version_id)
 
 
-def ai_stems(
+def release_rows(
     model_id: str,
     model: dict,
     releases: list[tuple[dict, dict]],
     *,
     model_type: str,
-    reference: Path,
+    folder: Path,
+    stem: str,
     own: tuple[str, str] | None,
     generator,
     decisions,
@@ -195,22 +206,16 @@ def ai_stems(
     cache,
     clip_name: str,
     should_stop: Callable[[], bool],
-) -> dict[str, NamedRelease]:
-    """The names of a model's releases as a dry run gives them, keyed by version id.
+) -> list[dict]:
+    """A model's releases as the rows a dry run gives them, each release standing in for a file ``stem`` in ``folder``.
 
-    One AI call names them all (more only on a retry). Every release stands in
-    for a file beside the reference, under the name the user gave the version
-    they have, so the renamer reads a creator from it when Civitai has none and
-    judges an official file by it. A release gets no name when the renamer skips
-    the type, the name needs a look, a new base has no code, the name is the
-    reference's own, or another release has the same name. ``own`` is the user's
-    (creator, title) for the model. A Civitai or naming-model error propagates.
+    One AI call names them all (more only on a retry). A release the renamer doesn't
+    name has no row of status "change". ``own`` is the user's (creator, title) for the
+    model. A Civitai or naming-model error propagates.
     """
     if model_type not in RENAME_TYPES or not releases:
-        return {}
+        return []
     model_id = str(model_id)
-    folder = reference.parent
-    stem = _reference_stem(reference)
     entries: list[Entry] = []
     for version, file in releases:
         version_id = str(version["id"])
@@ -236,7 +241,7 @@ def ai_stems(
     decided = _OwnNames(decisions, own) if own else decisions
     group, _rows = _sort_model(model_id, model, entries, decided)
     if group is None:
-        return {}
+        return []
     rows: list[dict] = []
     name_groups(
         [group],
@@ -248,6 +253,47 @@ def ai_stems(
         progress=lambda *args: None,
         emit=rows.append,
         control=_Stop(should_stop),
+    )
+    return rows
+
+
+def ai_stems(
+    model_id: str,
+    model: dict,
+    releases: list[tuple[dict, dict]],
+    *,
+    model_type: str,
+    reference: Path,
+    own: tuple[str, str] | None,
+    generator,
+    decisions,
+    base_codes,
+    cache,
+    clip_name: str,
+    should_stop: Callable[[], bool],
+) -> dict[str, NamedRelease]:
+    """The names of a model's releases as a dry run gives them, keyed by version id.
+
+    Every release stands in for a file beside the reference, under the name the user
+    gave the version they have, so the renamer reads a creator from it when Civitai has
+    none and judges an official file by it (``release_rows``). A release gets no name when
+    the renamer skips the type, the name needs a look, a new base has no code, the name is
+    the reference's own, or another release has the same name.
+    """
+    rows = release_rows(
+        model_id,
+        model,
+        releases,
+        model_type=model_type,
+        folder=reference.parent,
+        stem=_reference_stem(reference),
+        own=own,
+        generator=generator,
+        decisions=decisions,
+        base_codes=base_codes,
+        cache=cache,
+        clip_name=clip_name,
+        should_stop=should_stop,
     )
     names: dict[str, NamedRelease] = {}
     for row in rows:
@@ -311,6 +357,16 @@ def ai_stem(
     return AiName(named.stem, named.parts.base, named.new_base) if named else None
 
 
+def civitai_name(file: dict) -> tuple[str, str]:
+    """Civitai's file name as (stem, suffix); refused when it is no plain name of a weights file."""
+    name = file.get("name") if isinstance(file, dict) else None
+    name = name if isinstance(name, str) else ""
+    stem, suffix = os.path.splitext(name)
+    if not bare_name(name) or suffix.lower() not in SUPPORTED_MODEL_EXTENSIONS:
+        raise DownloadError(f"Civitai's file name can't be used: {name}")
+    return stem, suffix
+
+
 def choose_target(
     file: dict,
     *,
@@ -325,11 +381,7 @@ def choose_target(
     when that one is named after its base; otherwise the file stays beside the
     old version. The folder is not made here.
     """
-    name = file.get("name") if isinstance(file, dict) else None
-    name = name if isinstance(name, str) else ""
-    civitai_stem, suffix = os.path.splitext(name)
-    if not bare_name(name) or suffix.lower() not in SUPPORTED_MODEL_EXTENSIONS:
-        raise DownloadError(f"Civitai's file name can't be used: {name}")
+    civitai_stem, suffix = civitai_name(file)
     if not inside_roots(reference_folder, type_roots):
         raise DownloadError(OUTSIDE_ROOTS_MESSAGE)
     code = named[1] if named and named[1] else fallback_code
@@ -346,4 +398,4 @@ def choose_target(
         return Target(folder, named[0], suffix, True)
     if not stem_taken(folder, civitai_stem):
         return Target(folder, civitai_stem, suffix, False)
-    raise DownloadError(f"A file named {name} is already there.")
+    raise DownloadError(f"A file named {civitai_stem + suffix} is already there.")

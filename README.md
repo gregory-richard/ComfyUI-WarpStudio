@@ -52,6 +52,7 @@ and what is in your archive.
 
 - **Checking changes none of your models.** It only writes `.civitai.info` and `.preview.png` files next to them. A download starts only when you click it.
 - **New files are named like your old ones.** With a naming model set, a release shows the name it will get, such as `night v4 (krea-2)`, before you download it.
+- **New models too.** The download button in the toolbar takes a Civitai link, suggests a name and folder that fit your library, and downloads the file there.
 - **Models on another drive count too.** Set an archive folder, and **Check with archive** never offers you a version you already keep there.
 - **Early access is marked.** A release that still costs Buzz has a ⚡ badge instead of a download button.
 - **Helper files are left alone.** A text encoder or VAE from a checkpoint's page isn't taken for an old version of the checkpoint.

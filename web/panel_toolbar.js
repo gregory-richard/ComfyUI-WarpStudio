@@ -17,10 +17,11 @@ const shortQuery = (query) =>
  * hidden unless `open`, so a re-render while the user types can keep it shown.
  *
  * A tab with no search passes `search: false`; one with no sort leaves
- * `sortLabel` out. `info` adds the ⓘ button and its popover slot.
+ * `sortLabel` out. `info` adds the ⓘ button and its popover slot; `add` is the
+ * label of a ⬇ button that starts a new download, left out without one.
  */
 export function toolbarHtml(
-  { query, filtered, sortLabel, info, search = true, open = false },
+  { query, filtered, sortLabel, info, add = "", search = true, open = false },
   escapeHtml
 ) {
   const esc = escaper(escapeHtml);
@@ -39,6 +40,7 @@ export function toolbarHtml(
         text ? " data-active" : ""
       )
     : "";
+  const fetchNew = add ? button("add", add, icon("pi-download"), ' aria-haspopup="dialog"') : "";
   const filterLabel = filtered > 0 ? `Filter: ${filtered} active` : "Filter";
   const hasSort = sortLabel != null;
   const about = info
@@ -50,7 +52,7 @@ export function toolbarHtml(
     `<div class="cu-tb-row">` +
     button("filter", filterLabel, icon("pi-filter"), menu + (filtered > 0 ? " data-active" : "")) +
     (hasSort ? button("sort", `Sort: ${sortLabel}`, icon("pi-sort-alt"), menu) : "") +
-    (find || about ? `<span class="cu-tb-end">${find}${about}</span>` : "") +
+    (fetchNew || find || about ? `<span class="cu-tb-end">${fetchNew}${find}${about}</span>` : "") +
     `</div>` +
     (search
       ? `<input type="search" class="cu-tb-field" data-tb="field" value="${esc(text)}" placeholder="Search" aria-label="Search"${open ? "" : " hidden"}>`
@@ -170,7 +172,7 @@ const wired = new WeakMap();
  * and wires again never stacks listeners. destroy() removes everything this
  * call added; close() just closes the field and the menus.
  */
-export function wireToolbar(root, { onQuery, onOpen }) {
+export function wireToolbar(root, { onQuery, onOpen, onAdd }) {
   const earlier = wired.get(root);
   if (earlier) earlier();
   const field = () => root.querySelector('[data-tb="field"]');
@@ -229,6 +231,9 @@ export function wireToolbar(root, { onQuery, onOpen }) {
       input.focus();
     } else if (name === "filter" || name === "sort" || name === "info") {
       openMenu(name);
+    } else if (name === "add") {
+      close();
+      onAdd?.();
     }
   };
   const onInput = (event) => {

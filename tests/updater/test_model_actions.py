@@ -193,6 +193,9 @@ class FakeClient:
         self.images: list = []
         self.version_calls: list = []
 
+    model_page_url = CivitaiClient.model_page_url
+    version_page_url = CivitaiClient.version_page_url
+
     def get_version(self, version_id, *, raise_on_error=False):
         self.version_calls.append((str(version_id), raise_on_error))
         value = self.versions.get(str(version_id))
@@ -228,7 +231,9 @@ def touch(path: Path, data: bytes = b"x") -> Path:
     return path
 
 
-class ModelActionsTests(unittest.TestCase):
+class _Library(unittest.TestCase):
+    """A LoRA folder with version 1 of "Glow", and a Civitai that has version 2 too."""
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -380,6 +385,8 @@ class ModelActionsTests(unittest.TestCase):
         for suffix, data in self.v1_bytes.items():
             self.assertEqual((self.pony / (V1_STEM + suffix)).read_bytes(), data, suffix)
 
+
+class ModelActionsTests(_Library):
     # --- Updates ---------------------------------------------------------------
 
     def test_an_updates_download_lands_in_the_bases_folder_with_its_sidecars(self) -> None:
@@ -1078,6 +1085,150 @@ class ModelActionsTests(unittest.TestCase):
         self.assertEqual(caught.exception.status, 404)
         client.session = FakeSession({url: FakeResponse(404)})
         self.assertIsNone(client.get_version(202))
+
+
+
+class NewModelDownloadTests(_Library):
+    """A version from a pasted link: no file of the model is in the library."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.name = {"creator": "my maker", "title": "warm glow", "version": "v2", "tag": "ill"}
+
+    def new_request(self, **fields) -> DownloadRequest:
+        values = dict(
+            key="version:202",
+            source="new",
+            model_id="101",
+            version_id="202",
+            model_type="lora",
+            file_id="2020",
+            folder=str(self.ill),
+            new_name=self.name,
+        )
+        return DownloadRequest(**{**values, **fields})
+
+    def test_it_lands_under_the_name_shown_with_its_sidecars_and_its_record(self) -> None:
+        request = self.run_one(self.new_request())
+
+        stem = "my maker - warm glow - v2 (ill)"
+        self.assertEqual(f"{stem}.safetensors", request.file_name)
+        self.assertEqual(BODY, (self.ill / f"{stem}.safetensors").read_bytes())
+        self.assertEqual(202, json.loads((self.ill / f"{stem}.civitai.info").read_text(encoding="utf-8"))["id"])
+        self.assertEqual(PNG, (self.ill / f"{stem}.preview.png").read_bytes())
+        self.assertEqual([], request.warnings)
+        self.assert_v1_intact()
+        added = self.saved_items()[-1]
+        self.assertEqual((str(self.ill / f"{stem}.safetensors"), "202", "maker"),
+                         (added["modelPath"], added["localVersionId"], added["creatorName"]))
+        self.assertEqual(["202", "201"], [version["versionId"] for version in added["remoteVersions"]])
+
+    def test_the_name_shown_is_remembered_as_apply_remembers_it(self) -> None:
+        self.run_one(self.new_request())
+        self.assertEqual({"title": "warm glow", "creator": "my maker", "locked": True}, self.decisions.model("101"))
+        self.assertEqual("v2", self.decisions.version("202"))
+
+    def test_a_new_bases_folder_is_made_and_its_tag_kept(self) -> None:
+        version = version_202(baseModel="Demo Base 9")
+        self.client.versions["202"] = version
+        self.client.models["101"]["modelVersions"][0] = version
+        folder = self.root / "demo9"
+        name = {**self.name, "tag": "demo9", "baseModel": "Demo Base 9"}
+        self.run_one(self.new_request(folder=str(folder), new_folder=True, new_name=name))
+        self.assertTrue((folder / "my maker - warm glow - v2 (demo9).safetensors").is_file())
+        self.assertEqual("demo9", self.base_codes.code("Demo Base 9"))
+
+    def test_a_tag_of_another_base_is_not_learned_for_the_listings(self) -> None:
+        # Listed as Demo Base 9, but its version's name says Illustrious.
+        version = version_202(baseModel="Demo Base 9")
+        self.client.versions["202"] = version
+        self.client.models["101"]["modelVersions"][0] = version
+        self.run_one(self.new_request(new_name={**self.name, "baseModel": "Illustrious"}))
+        self.assertIsNone(self.base_codes.code("Demo Base 9"))
+
+    def test_a_folder_renamed_while_it_waited_is_not_made_again(self) -> None:
+        folder = self.root / "ill-old"
+        with self.assertRaises(DownloadError) as caught:
+            self.run_one(self.new_request(folder=str(folder)))
+        self.assertIn("ill-old is gone", str(caught.exception))
+        self.assertFalse(folder.exists())
+
+    def test_the_version_is_remembered_without_the_files_precision(self) -> None:
+        self.client.models["101"]["type"] = "Checkpoint"
+        self.run_one(self.new_request(model_type="checkpoint", new_name={**self.name, "version": "v2 fp16"}))
+        self.assertEqual("v2", self.decisions.version("202"))
+
+    def test_a_name_the_drive_cant_take_is_told_before_the_download(self) -> None:
+        with self.assertRaises(DownloadError) as caught:
+            self.run_one(self.new_request(new_name={**self.name, "title": "g" * 230}))
+        self.assertIn("type a shorter one", str(caught.exception))
+        self.assertEqual([], self.session.calls)
+
+    def test_a_failed_download_leaves_no_folder_and_remembers_nothing(self) -> None:
+        self.session.routes[STORAGE] = _ok(b"not the file")
+        folder = self.root / "demo9"
+        with self.assertRaises(DownloadError):
+            self.run_one(self.new_request(folder=str(folder), new_folder=True))
+        self.assertFalse(folder.exists())
+        self.assertEqual({}, self.decisions.model("101"))
+        self.assertEqual([], self.part_files())
+
+    def test_without_a_name_the_ai_names_it_and_nothing_is_locked(self) -> None:
+        self.generator = FakeGenerator("title: glow\noriginal:\nversion 1: v2")
+        request = self.run_one(self.new_request(new_name={"tag": "ill", "own": None}))
+        self.assertEqual("maker - glow - v2 (ill).safetensors", request.file_name)
+        self.assertEqual({}, self.decisions.model("101"))
+
+    def test_a_doubtful_name_nobody_saw_gives_way_to_civitais_words(self) -> None:
+        self.generator = FakeGenerator("title: golden sunrise\noriginal:\nversion 1: v2")
+        request = self.run_one(self.new_request(new_name={"tag": "ill", "own": None}))
+        self.assertEqual("maker - glow - v2 (ill).safetensors", request.file_name)
+
+    def test_without_a_naming_model_it_gets_civitais_words(self) -> None:
+        request = self.run_one(self.new_request(new_name={"tag": "ill", "own": {"creator": "me", "title": "my glow"}}))
+        self.assertEqual("me - my glow - v2 (ill).safetensors", request.file_name)
+
+    def test_a_vae_keeps_the_typed_file_name_and_locks_nothing(self) -> None:
+        self.client.models["101"]["type"] = "VAE"
+        request = self.run_one(
+            self.new_request(model_type="vae", new_name={"fileName": "Glow VAE", "tag": "ill"})
+        )
+        self.assertEqual("Glow VAE.safetensors", request.file_name)
+        self.assertEqual({}, self.decisions.model("101"))
+
+    def test_weights_go_back_beside_their_info_file(self) -> None:
+        info = touch(self.ill / "old name.civitai.info", json.dumps(version_202()).encode())
+        before = info.read_bytes()
+        request = self.run_one(self.new_request(reference_path=str(info), folder="", new_name={}))
+        self.assertEqual("old name.safetensors", request.file_name)
+        self.assertEqual(BODY, (self.ill / "old name.safetensors").read_bytes())
+        self.assertEqual(before, info.read_bytes())
+        self.assertEqual({}, self.decisions.model("101"))
+        with self.assertRaises(DownloadError):  # its weights are there now
+            self.run_one(self.new_request(reference_path=str(info), folder="", new_name={}))
+
+    def test_nothing_is_fetched_when_the_place_or_the_listing_is_wrong(self) -> None:
+        taken = touch(self.ill / "my maker - warm glow - v2 (ill).safetensors", b"mine")
+        foreign = touch(self.ill / "other.civitai.info", json.dumps(version_201()).encode())
+        for fields in (
+            {},  # the name is taken
+            {"folder": str(self.tmp / "elsewhere")},
+            {"folder": str(self.root / "two" / "deep")},
+            {"model_type": "checkpoint"},  # Civitai lists a LoRA
+            {"file_id": "9"},
+            {"reference_path": str(foreign)},  # another version's info file
+            {"new_name": {**self.name, "title": "a/b"}},
+        ):
+            with self.subTest(fields=fields), self.assertRaises(DownloadError):
+                self.run_one(self.new_request(**fields))
+        self.assertEqual([], self.session.calls)
+        self.assertEqual(b"mine", taken.read_bytes())
+
+    def test_a_release_that_went_paid_meanwhile_is_refused(self) -> None:
+        self.client.versions["202"] = version_202(paidAccess={"permanent": True})
+        with self.assertRaises(DownloadError) as caught:
+            self.run_one(self.new_request())
+        self.assertEqual("This release is in early access.", str(caught.exception))
 
 
 if __name__ == "__main__":

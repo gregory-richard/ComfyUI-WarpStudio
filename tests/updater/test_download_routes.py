@@ -1090,6 +1090,96 @@ class DownloadRouteTests(_Dirs):
             match_info={"request_id": request_id},
         )
 
+    # --- a model from a link -----------------------------------------------------
+
+    GLOW = {
+        "id": 500,
+        "name": "Soft Window Light",
+        "type": "LORA",
+        "creator": {"username": "DemoMaker"},
+        "modelVersions": [
+            {
+                "id": 502,
+                "name": "v2.0",
+                "baseModel": "Krea 2",
+                "publishedAt": "2026-02-01T00:00:00.000Z",
+                "files": [
+                    {"id": 1, "name": "swl.safetensors", "type": "Model", "primary": True, "sizeKB": 20,
+                     "hashes": {"SHA256": "B1"}},
+                    {"id": 2, "name": "swl_small.safetensors", "type": "Model", "sizeKB": 10,
+                     "hashes": {"SHA256": "B2"}},
+                ],
+            }
+        ],
+    }
+
+    def new_model(self, route: str, payload: dict, model=None):
+        with mock.patch("comfy_updater.routes.CivitaiClient.get_model", return_value=model or self.GLOW) as asked:
+            handler = self.routes.handlers[("POST", f"/warp-studio/updater/{route}")]
+            response = asyncio.run(handler(_Request("POST", payload)))
+        self.asked = asked.call_count
+        return response.status, json.loads(response.text)
+
+    def new_roots(self):
+        loras = self.root / "new-loras"
+        loras.mkdir(exist_ok=True)
+        patch = mock.patch("comfy_updater.routes.resolve_model_roots", return_value={"lora": [str(loras)]})
+        patch.start()
+        self.addCleanup(patch.stop)
+        return loras
+
+    def test_a_pasted_link_is_looked_up_and_named_with_one_question_to_civitai(self) -> None:
+        loras = self.new_roots()
+        status, found = self.new_model("new-model/look", {"url": "https://civitai.com/models/500"})
+        self.assertEqual((200, "500", "502", "1"),
+                         (status, found["modelId"], found["versionId"], found["versions"][0]["fileId"]))
+        self.assertEqual(str(loras), found["versions"][0]["files"][0]["place"]["path"])
+        self.assertEqual(1, self.asked)
+        status, name = self.new_model(
+            "new-model/name", {"modelId": "500", "versionId": "502", "fileId": "1", "modelType": "lora"}
+        )
+        self.assertEqual((200, "demomaker", "soft window light", "v2", "krea-2", "plain"),
+                         (status, *(name[key] for key in ("creator", "title", "version", "tag", "source"))))
+        self.assertEqual(0, self.asked)
+
+    def test_a_link_to_something_else_says_so(self) -> None:
+        status, body = self.new_model("new-model/look", {"url": "https://example.com/x"})
+        self.assertEqual(400, status)
+        self.assertIn("Civitai", body["error"])
+        self.assertEqual(404, self.new_model("new-model/name", {"modelId": "500", "versionId": "9"})[0])
+        self.assertEqual(400, self.new_model("new-model/name", {"modelId": "x", "versionId": "9"})[0])
+
+    def test_a_name_nobody_waits_for_stops_the_naming_model(self) -> None:
+        stops = []
+
+        def generator(config, journal, should_stop):  # noqa: ARG001
+            stops.append(should_stop)
+            return None, ""
+
+        with mock.patch("comfy_updater.routes.naming_generator", generator):
+            self.new_model("new-model/name", {"modelId": "500", "versionId": "502", "modelType": "lora"})
+        self.assertTrue(stops[0]())  # answered: whatever still asks may stop
+
+    def test_a_new_model_is_queued_with_its_name_and_folder(self) -> None:
+        loras = self.new_roots()
+        fields = {
+            "source": "new",
+            "modelId": "500",
+            "versionId": "502",
+            "fileId": "1",
+            "modelType": "lora",
+            "folder": str(loras),
+            "tag": "krea-2",
+            "newName": {"creator": "demomaker", "title": "soft window light", "version": "v2"},
+        }
+        status, body = self.call("POST", "/warp-studio/updater/downloads", fields)
+        self.assertEqual((200, "new", "version:502"), (status, body["request"]["source"], body["request"]["key"]))
+        # Another file of the version can't join the download of the first.
+        status, body = self.call("POST", "/warp-studio/updater/downloads", {**fields, "fileId": "2"})
+        self.assertEqual(409, status)
+        status, body = self.call("POST", "/warp-studio/updater/downloads", {**fields, "versionId": "503", "folder": ""})
+        self.assertEqual(400, status)
+
     def test_every_route_is_guarded(self) -> None:
         self.assertEqual(
             {
@@ -1100,6 +1190,8 @@ class DownloadRouteTests(_Dirs):
                 ("POST", "/warp-studio/updater/delete-file"),
                 ("POST", "/warp-studio/updater/moves"),
                 ("GET", "/warp-studio/updater/release-files"),
+                ("POST", "/warp-studio/updater/new-model/look"),
+                ("POST", "/warp-studio/updater/new-model/name"),
             },
             set(self.routes.handlers),
         )
@@ -1404,7 +1496,7 @@ class DownloadRouteTests(_Dirs):
 
     def test_the_download_route_answers_the_helpers_refusals(self) -> None:
         self.assertEqual(
-            (400, {"error": 'source must be "updates" or "gallery"'}),
+            (400, {"error": 'source must be "updates", "gallery" or "new"'}),
             self.post_download(source="elsewhere"),
         )
         self.assertEqual((404, {"error": "job not found"}), self.post_download(jobId="gone"))
