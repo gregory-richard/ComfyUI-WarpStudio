@@ -52,6 +52,27 @@ const FOUND_SOURCES = {
 
 /* ---------------------------------------------------------------- pure helpers */
 
+/* The naming models that aren't a text encoder of ComfyUI's (local_ai.py). */
+export const LOCAL_AI_CHOICES = [
+  { value: "@server", text: "Local AI server (LM Studio, Ollama, …)" },
+  { value: "@llama.cpp", text: "llama.cpp, started by Warp Studio" },
+];
+
+/* The Naming model setting's list: none, the local AIs, then the text encoders found.
+   The current choice is always in it, or the setting would show as empty. */
+export function namingModelChoices(names, weak, value) {
+  const files = names.filter((name) => !name.startsWith("@"));
+  const current = String(value || "");
+  const isLocal = LOCAL_AI_CHOICES.some((choice) => choice.value === current);
+  if (current && !isLocal && !files.includes(current)) files.push(current);
+  files.sort((a, b) => weak.includes(a) - weak.includes(b)); // the weak ones last, else as they came
+  return [
+    { value: "", text: "None" },
+    ...LOCAL_AI_CHOICES,
+    ...files.map((name) => ({ value: name, text: weak.includes(name) ? `${name} (weak for names)` : name })),
+  ];
+}
+
 export function createRenameStore() {
   return {
     status: null,
@@ -787,7 +808,7 @@ function formatTime(iso) {
 
 /* deps: { store, getJson, postJson, escapeHtml, startJob(endpoint, type, payload, statusText),
    activeJob() -> {jobId, type, status} | null, setStatus(text), adoptNamingModel(name),
-   setNamingModels(list), matureMode() -> "show" | "blur" | "hide", openPreview(item) } */
+   setNamingModels(list, weak), matureMode() -> "show" | "blur" | "hide", openPreview(item) } */
 export function renderRenameView(container, deps) {
   const store = deps.store;
   const esc = (text) => deps.escapeHtml(text == null ? "" : String(text));
@@ -824,7 +845,7 @@ export function renderRenameView(container, deps) {
     try {
       store.status = await deps.getJson(`${ROUTE}/rename/status`);
       store.statusError = "";
-      deps.setNamingModels?.(store.status.namingModels || []);
+      deps.setNamingModels?.(store.status.namingModels || [], store.status.weakNamingModels);
     } catch (error) {
       store.statusError = error?.message || String(error);
     }

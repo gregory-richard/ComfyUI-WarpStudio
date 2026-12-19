@@ -22,8 +22,13 @@ DEFAULT_CONFIG = {
     "treatSidecarsAsInstalled": True,
     "matureMode": "show",
     # The renamer's AI: a file in ComfyUI's text_encoders folders, named as
-    # CLIPLoader's clip_name (relative path, subfolders included).
+    # CLIPLoader's clip_name (relative path, subfolders included), or "@server" or
+    # "@llama.cpp" for an AI ComfyUI can't run itself (local_ai.py).
     "namingModel": "",
+    "namingServerUrl": "http://127.0.0.1:1234/v1",
+    "namingServerModel": "",
+    "llamaServerPath": "",
+    "llamaModelPath": "",
     # Preview fallback sources, for files Civitai cannot serve.
     "fallbackCivarchive": False,
     "fallbackHuggingFace": ["malcolmrey"],
@@ -34,6 +39,8 @@ DEFAULT_CONFIG = {
     "archiveFolder": "",
     "customPaths": {model_type: [] for model_type in SUPPORTED_MODEL_TYPES},
 }
+
+_TEXT_SETTINGS = ("namingModel", "namingServerUrl", "namingServerModel", "llamaServerPath", "llamaModelPath")
 
 _HF_REPO_PATTERN = re.compile(r"^[A-Za-z0-9][\w.-]*(/[\w.-]+)?$")
 
@@ -95,7 +102,7 @@ class ConfigStore:
             "useCustomPaths",
             "treatSidecarsAsInstalled",
             "matureMode",
-            "namingModel",
+            *_TEXT_SETTINGS,
             "fallbackCivarchive",
             "fallbackOwnCreator",
             "archiveFolder",
@@ -135,9 +142,10 @@ class ConfigStore:
         merged["treatSidecarsAsInstalled"] = bool(merged["treatSidecarsAsInstalled"])
         if merged["matureMode"] not in ("show", "blur", "hide"):
             merged["matureMode"] = "show"
-        if not isinstance(merged["namingModel"], str):
-            merged["namingModel"] = ""
-        merged["namingModel"] = merged["namingModel"].strip()
+        for key in _TEXT_SETTINGS:
+            if not isinstance(merged[key], str):
+                merged[key] = DEFAULT_CONFIG[key]
+            merged[key] = merged[key].strip()
 
         merged["fallbackCivarchive"] = bool(merged["fallbackCivarchive"])
         hf_repos = incoming.get("fallbackHuggingFace")

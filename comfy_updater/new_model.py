@@ -427,7 +427,7 @@ def _placed(library: Library, place: Place | None) -> dict | None:
 
 
 def _start_file(files: list[dict]) -> str:
-    """The file picked at first: the variant the user keeps, else the main one, else any that can be had."""
+    """The file picked at first: int8, else the variant the user keeps, the main one, or any that can be had."""
     ready = [file for file in files if file["checked"]]
     best = [file for file in ready if file["guess"]] or [file for file in ready if file["primary"]] or ready or files
     return best[0]["id"] if best else ""

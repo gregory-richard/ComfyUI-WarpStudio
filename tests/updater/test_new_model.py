@@ -233,7 +233,16 @@ class LookTests(_Folders):
         ]
         found = self.look(listing([release(502, "v2.0", files=files)], kind="Checkpoint"))
         self.assertEqual("2", found["versions"][0]["fileId"])
-        self.assertEqual(["bf16", "int8"], [file["precision"] for file in found["versions"][0]["files"]])
+        self.assertEqual(["int8", "bf16"], [file["precision"] for file in found["versions"][0]["files"]])
+
+    def test_a_version_starts_on_its_int8_file_before_the_main_one(self) -> None:
+        files = [
+            model_file(1, "a_bf16.safetensors", primary=True, metadata={"fp": "bf16"}),
+            model_file(2, "a_fp8.safetensors", metadata={"fp": "fp8"}),
+            model_file(3, "a_int8.safetensors", metadata={"fp": "int8"}),
+        ]
+        found = self.look(listing([release(502, "v2.0", files=files)], kind="Checkpoint"))
+        self.assertEqual("3", found["versions"][0]["fileId"])
 
     def test_a_base_the_table_does_not_know_gets_a_tag_by_its_rule(self) -> None:
         self.home(self.loras / "krea-2", "krea-2")

@@ -669,9 +669,10 @@ after a restart.
 **Download** starts a download of that release on the server.
 
 - A release with several files opens a list first. Each file shows its precision,
-  size and the part of its name that differs from the others. The one most like
-  your own file of that model comes first, marked `like <version>` with your
-  version; it is found by your file's hash when the check has it, else by its
+  size and the part of its name that differs from the others. An int8 file comes
+  first when the release has one that can be downloaded. Else the one most like
+  your own file of that model does, marked `like <version>` with your version; your
+  file is found by your file's hash when the check has it, else by its
   size on disk, else by the precision its name ends with (a deleted row still
   counts). A file Civitai hasn't hashed, or that its scan flagged, is listed but
   greyed, with the reason as its tooltip, and the server refuses a flagged file
@@ -730,15 +731,18 @@ Pasting looks it up at once; a typed link needs **Look up** or Enter.
 
 - **Version and file.** The version of the link is picked, else the newest one that
   is free to download. A version in early access says that it costs Buzz and until
-  when, and can't be downloaded here. The file is the release's main one, or the one
-  most like your own file of that model. For a file Civitai hasn't hashed, or that its
+  when, and can't be downloaded here. The file is the int8 one if there is one, else
+  the one most like your own file of that model, else the release's main one. A list
+  with one entry is greyed out. For a file Civitai hasn't hashed, or that its
   scan flagged, the box says why it can't be had.
 - **Name.** The naming model works it out by the rules of
   [Rename](#renaming-your-library): creator, title and version, with the base's tag
-  added. A model you already have, or named before, keeps its title and creator. You
-  can change every part, also while the naming model is still working: what you typed
-  stays. The line below shows the whole file name. A name the checks doubt says why.
-  With no naming model set up, the fields hold Civitai's own words.
+  added. A model you already have, or named before, keeps its title and creator. The
+  fields are filled in at once, with Civitai's own words, and the naming model then
+  improves them. It runs in ComfyUI's queue, so it waits for a running workflow, and
+  the box says so. You can change every part, also meanwhile: what you typed stays.
+  The line below shows the whole file name. A name the checks doubt says why. With no
+  naming model set up, Civitai's own words stay.
 - **Folder.** The folder that holds your files of that base, or the one your other
   versions of the model are in. A base you have no files of gets a new folder named
   after its tag in a library kept one folder per tag, else it goes to the model folder
@@ -755,9 +759,10 @@ Pasting looks it up at once; a typed link needs **Look up** or Enter.
 
 **Download** puts it in the same queue as every other download, and the box is free
 for the next link. It lists what it queued, with progress, **Stop** or **Cancel**, and
-the reason when one fails. You can close it: the downloads carry on. Pressed before
-the name is there, the server names the file on the way; if that name is in doubt,
-the file gets Civitai's plain words instead and the next dry run lists it.
+the reason when one fails. You can close it: the downloads carry on. Pressed while
+the naming model is still working, with no part changed, the server finishes the name
+on the way; if that name is in doubt, the file gets Civitai's plain words instead and
+the next dry run lists it. With a part changed, the file gets the name shown.
 
 The name and tag you download with are kept like a name applied in Rename: later
 versions of the model follow them. The new file shows in the Gallery when the
@@ -997,8 +1002,11 @@ the `.preview.png`, and anything another tool left there.
 The cleaning is done by a local text model, run by ComfyUI's built-in
 **Generate Text** node. Nothing goes to the cloud and no other app is needed.
 Pick the model under **Settings → Warp Studio → Civitai Rename → Naming model**:
-any Qwen3, Qwen3.5, Qwen3-VL or Gemma text encoder file in your
-`text_encoders` folders that ComfyUI can load. Until a usable naming model is
+any Qwen3, Qwen3.5, Qwen3.8, Qwen3-VL or Gemma text encoder file in your
+`text_encoders` folders that can write text. Some can't, because an image model
+only needs their first layers: MiniMax H3's Qwen3-VL 32B and a Qwen3 8B without
+its output layer are not listed. Qwen3 and Qwen3-VL files come last, marked `weak
+for names`. Until a usable naming model is
 set, the Rename view offers **Download naming model (9.75 GB)**, which fetches
 Comfy-Org's `qwen3.5_9b_int8_convrot.safetensors` into your first
 `text_encoders` folder. If that file is already in one of those folders, it is
@@ -1008,9 +1016,46 @@ The same model names the new releases at the end of a check (see
 [Names for new releases](#names-for-new-releases)) and a release downloaded
 without a name.
 
+How many of 81 real names each model got exactly right, on an RTX 4090:
+
+| Model | Right | Per name |
+| --- | --- | --- |
+| No model: Civitai's own words | 22 | |
+| Qwen3 4B | 13 | 1.1 s |
+| Qwen3-VL 4B | 27 | 0.5 s |
+| Qwen3-VL 8B | 39 | 0.6 s |
+| **Qwen3.5 9B** (the download) | 63 | 1.1 s |
+| Qwen3.8 27B | 72 | 2.7 s |
+| Qwen4 35B-A3B (llama.cpp, IQ3_XXS) | 72 | 0.25 s |
+
 The renamer's work goes through ComfyUI's queue like any other prompt, so it
 takes turns with your own jobs and shows up in the queue history. A ComfyUI
-too old to have Generate Text cannot run the renamer; the view says so.
+too old to have Generate Text cannot run these files; the view says so.
+
+#### A local AI instead
+
+The naming model can also be an AI that runs on this PC outside ComfyUI, such as
+Qwen4, which ComfyUI can't load yet. Nothing more has to be installed or downloaded
+if you already have one. Two entries at the top of the **Naming model** list:
+
+- **Local AI server**: LM Studio, Ollama, or any OpenAI-compatible server you run
+  yourself. Set its **address** (LM Studio `http://127.0.0.1:1234/v1`, Ollama
+  `http://127.0.0.1:11434/v1`, llama.cpp `http://127.0.0.1:8080/v1`) and the
+  **model**'s name; without one, the first text model the server lists is used. The
+  server keeps its own graphics memory: Warp Studio does not unload anything.
+- **llama.cpp, started by Warp Studio**: set the path of `llama-server` (from a
+  [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases)) and of a
+  `.gguf` model. Warp Studio unloads ComfyUI's models, starts it, asks, and ends it
+  again. It stays loaded for up to 30 seconds for the next name, and ends at once
+  when you queue a workflow. llama.cpp fits the model to the graphics memory that is
+  free; what doesn't fit runs slower, on the processor.
+
+Both work inside ComfyUI's queue, so naming waits for your workflows and the other way
+round. Thinking is turned off; a server that ignores that gets room for it, and
+the thoughts are cut off. The server must be on this PC, since the questions hold
+your models' names. Its address and the two paths can be changed only in a browser on
+the PC running ComfyUI, and only a program named `llama-server` is ever started. If
+llama.cpp fails, its log is `user/warp-studio/updater/llama-server.log`.
 
 #### Dry run, review, apply
 
@@ -1295,8 +1340,10 @@ Under **Settings → Warp Studio** (the groups that start with "Civitai"):
   Like the custom model folders and the ai-toolkit folders, it can be changed
   only in a browser on the PC running ComfyUI. Settings saved from another device
   are saved without their folder changes, and `pathWarnings` says so.
-- **Naming model** — the text encoder the renamer runs. See
-  [The naming model](#the-naming-model).
+- **Naming model** — the AI the renamer asks. See
+  [The naming model](#the-naming-model). The **Local AI server** and **llama.cpp**
+  fields belong to its first two entries, see
+  [A local AI instead](#a-local-ai-instead).
 
 ### Why civitai.red
 
@@ -2162,8 +2209,9 @@ model's; `404` for an unknown job or one that is not a check job; `502` with Civ
 when Civitai can't be asked. Civitai is asked with a 10 second limit and no
 retries. It answers `{files, like}`: each file is `{id, name, short, fp,
 sizeKB, primary, checked, reason, guess}`, in Civitai's order except that the
-guess, the file most like your own file of the model, comes first; `like` is the
-version name of that file (`""` without a guess). `checked` is false, with a
+guess comes first: an int8 file, else the file most like your own file of the
+model; `like` is the version name of your file (`""` when the guess isn't like
+it, or without one). `checked` is false, with a
 `reason`, for a file Civitai hasn't hashed or that its scan flagged. Your
 variant comes from your file's hash when the check has it, else its size on
 disk, else the precision its name ends with; a deleted row still counts.
@@ -2263,7 +2311,7 @@ POST /warp-studio/updater/delete-file
 - `POST moves` (this PC only) takes `{jobId, path, to}`: the `modelPath` of a version row in that check job's results, and `to` is `archive` (Archive, from this drive) or `drive` (Unarchive). The move is queued with the downloads, under the row's `moveKey`, and answers `{request, jobId}` as `POST downloads` does. It is refused, with the reason, for a path the job doesn't list or a file that is gone (404), without `send2trash`, or without an archive folder that is set, reachable and clear of the model folders (409), for a row on the wrong side, an info file alone, a file Civitai did not identify or one in no model folder (400), when a file of that name is already on the other side or the file is being moved (409), and while a rename that was cut off needs recovering (409). A missing `jobId`, `path` or `to` answers 400.
 - `POST downloads/{request_id}/stop` cancels a waiting request or stops the running one. `404` for an unknown id.
 - `POST new-model/look` (this PC only) takes `{url}`, a Civitai model, version or download link, and changes nothing. It answers the model (`modelId`, `name`, `creator`, `type`, `nsfw`, `url`), its `versions` (each with its base, tag, early access and files; each file with its precision, the folder suggested for it in `place`, and your own copy in `owned`), the `folders` of that type, the versions you have in `owned`, the creator and title your files carry in `own`, and the `versionId` to start with. `refused` says why a model of that type can't be filed. A link that names no Civitai model, a Hugging Face link or a removed model answers 400, and Civitai failing 502.
-- `POST new-model/name` (this PC only) takes `{modelId, versionId, fileId, modelType, own}` and answers the suggested `creator`, `title`, `version` and `tag` (or `fileName` for a VAE), with its `source` (`yours`, `check`, `ai`, `plain` or `civitai`) and the `flags` the renamer would raise. The naming model stops when the request is dropped.
+- `POST new-model/name` (this PC only) takes `{modelId, versionId, fileId, modelType, own, quick}` and answers the suggested `creator`, `title`, `version` and `tag` (or `fileName` for a VAE), with its `source` (`yours`, `check`, `ai`, `plain` or `civitai`) and the `flags` the renamer would raise. The naming model stops when the request is dropped. With `quick: true` it is not asked: the answer comes at once, and `plain` then means that it could still improve the name.
 - `POST downloads` with `source: "new"` takes `{modelId, versionId, fileId, modelType, folder, tag, baseModel, precision, label, newName}`, with `newName` as `{creator, title, version}` or `{fileName}`, and `baseModel` as the base the tag stands for (the tag of a new base is learned only when that is the base Civitai lists); without it the server names the file, with `own` as its creator and title. `infoPath` instead of a folder and name puts the weights back beside your info file of that version. A folder outside the model folders of that type, more than one new folder, a name that is too long, or a part that can't be in a file name answers 400, and a name already taken 409.
 - `POST delete-model` (this PC only) takes `{name, kind}`: `name` is a model's `id` from the index, and `kind` is one of `loras` (the default), `embeddings`, `checkpoints` or `diffusion_models`; any other `kind` answers 400. It sends the weights and sidecars to the Recycle Bin and answers `{removed, warnings}`. It refuses a file outside the folders it is given. It is refused (409) without `send2trash`, while another kind of job runs, or while that file is waiting to be replaced, and answers 404 when the LoRA is gone.
 - `POST delete-file` (this PC only) takes `{jobId, path}`: the `modelPath` of a version row in that check job's results (an Updates or Issues card). It deletes only a file the job lists, the same way as `delete-model`, and answers `{removed, warnings}`. A path the job doesn't list, or a row with only an info file, answers 404. An archived row's file goes to the archive drive's recycle bin, and only from inside the archive folder set now: a row outside it, or any archived row while no archive folder is set, answers 409 (`That file isn't in the archive folder set now, so it is left alone.`), as does an archive folder that can't be reached, a file being moved, and the `delete-model` refusals. A missing `jobId` or `path` answers 400.
@@ -2493,6 +2541,7 @@ The panel has two layers: a backend service (`comfy_updater/`) and a frontend si
 - `sidecar.py`: sidecar file read/write helpers and corrupt-file quarantine
 - `config_store.py`: persistent settings in `user/warp-studio/updater/config.json`
 - `archived_updates.py`: persistent list of hidden releases in `user/warp-studio/updater/archived_updates.json`
+- `local_ai.py`: naming with a server on this PC or with llama.cpp, which it starts and ends; the hidden node `WarpStudioNamingAI` (in `node_info.py`) runs it inside ComfyUI's queue
 - `naming_phase.py`: the check's last phase, which names new releases with the naming model, one call per model
 - `release_names.py`: the names given to releases, per version id, in `user/warp-studio/updater/release_names.json`
 - `request_guard.py`: the header, `Origin` and `Host` checks every route passes, and `this_pc_rejection`, which keeps the routes that change files to a browser on the PC running ComfyUI

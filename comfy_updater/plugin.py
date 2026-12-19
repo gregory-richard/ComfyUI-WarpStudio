@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from . import local_ai
 from .archived_updates import ArchivedUpdateStore
 from .config_store import ConfigStore
 from .jobs import JobManager
@@ -49,4 +50,5 @@ def initialize_plugin() -> None:
         release_names=release_names,
     )
 
+    local_ai.connect(config_store)
     _INITIALIZED = True

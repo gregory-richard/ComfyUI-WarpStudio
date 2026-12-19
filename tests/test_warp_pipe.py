@@ -373,7 +373,10 @@ def test_package_exports_only_one_registration_path(package_loader, enable_v3):
         assert set(package.__all__) == {"comfy_entrypoint", "WEB_DIRECTORY"}
         assert not hasattr(package, "NODE_CLASS_MAPPINGS")
     else:
-        assert set(package.NODE_CLASS_MAPPINGS) == NODE_IDS | {"CivitaiUpdaterStatus"}
+        assert set(package.NODE_CLASS_MAPPINGS) == NODE_IDS | {
+            "CivitaiUpdaterStatus",
+            "WarpStudioNamingAI",
+        }
         assert set(package.__all__) == {
             "NODE_CLASS_MAPPINGS",
             "NODE_DISPLAY_NAME_MAPPINGS",

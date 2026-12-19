@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { canEditName, cardIdOf, flagInfo, folderMoveText, folderMoves, foundLink, isFound, listsFlags, modelCards, reasonText, sectionOf, tagChoiceText, tagPayload } from "../../web/rename_view.js";
+import { canEditName, cardIdOf, flagInfo, folderMoveText, folderMoves, foundLink, isFound, listsFlags, modelCards, namingModelChoices, reasonText, sectionOf, tagChoiceText, tagPayload } from "../../web/rename_view.js";
 
 const row = (key, folder, oldStem, newStem) => ({
   key,
@@ -183,4 +183,19 @@ test("a found file listed without its found flag still opens its source from the
   assert.equal(foundLink({ ...kept, status: "change", flags: ["found:huggingface"] }), "");
   assert.equal(foundLink({ ...kept, foundUrl: "javascript:alert(1)" }), "");
   assert.equal(foundLink({ status: "unchanged", flags: [] }), "");
+});
+
+test("the naming model list offers the local AIs, marks weak files and keeps the current choice", () => {
+  const texts = (value, names = ["a.safetensors", "b.safetensors"]) =>
+    namingModelChoices(names, ["a.safetensors"], value).map((choice) => choice.text);
+  assert.deepEqual(texts(""), [
+    "None",
+    "Local AI server (LM Studio, Ollama, …)",
+    "llama.cpp, started by Warp Studio",
+    "b.safetensors",
+    "a.safetensors (weak for names)",
+  ]);
+  // A choice of the local AI is never listed a second time as a file; a file that is gone is kept.
+  assert.equal(texts("@server", ["@server", "b.safetensors"]).length, 4);
+  assert.ok(texts("gone.safetensors").includes("gone.safetensors"));
 });

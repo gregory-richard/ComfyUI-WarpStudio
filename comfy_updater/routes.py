@@ -17,6 +17,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from aiohttp import web
 
+from . import local_ai
 from .archive import (
     archive_reference_path,
     drop_deleted_archive_items,
@@ -34,6 +35,7 @@ from .comfy_queue import (
     NamingModelError,
     comfy_base_url,
     has_text_generation,
+    find_naming_models,
     list_naming_models,
 )
 from .constants import (
@@ -445,9 +447,10 @@ def _normalize_config_payload(payload: dict) -> dict:
         incoming["treatSidecarsAsInstalled"] = bool(payload.get("treatSidecarsAsInstalled"))
     if "matureMode" in payload:
         incoming["matureMode"] = payload.get("matureMode")
-    if "namingModel" in payload:
-        naming_model = payload.get("namingModel")
-        incoming["namingModel"] = naming_model.strip() if isinstance(naming_model, str) else ""
+    for key in ("namingModel", "namingServerUrl", "namingServerModel", "llamaServerPath", "llamaModelPath"):
+        if key in payload:
+            value = payload.get(key)
+            incoming[key] = value.strip() if isinstance(value, str) else ""
 
     # Preview fallback settings; ConfigStore validates and trims them.
     if "fallbackCivarchive" in payload:
@@ -492,6 +495,10 @@ FOLDER_SETTINGS = {
     "customPaths": "Custom model folders",
     "archiveFolder": "The archive folder",
     "fallbackAiToolkitFolders": "The ai-toolkit folders",
+    # A program to start, and where questions are sent: like the folders, only this PC decides.
+    "namingServerUrl": "The local AI server's address",
+    "llamaServerPath": "The llama.cpp program",
+    "llamaModelPath": "The llama.cpp model",
 }
 
 
@@ -778,16 +785,39 @@ def _model_stats(items: list) -> dict:
     return stats
 
 
-def naming_generator(config: dict, journal, should_stop) -> tuple[Optional[ComfyTextGenerator], str]:
-    """The AI that names releases, with its model's file name; ``(None, "")`` when none is usable.
+def naming_setup(config: dict, journal) -> tuple[dict, Optional[Callable], str]:
+    """The renamer's status, a maker of its AI (``make(should_stop)``) and the name its answers are saved under.
 
-    Reads every text encoder's header and blocks on ComfyUI's own server: only for a job thread.
+    No maker and "" when none is usable. Reads every text encoder's header or asks the
+    user's AI server: not on the event loop. What the maker makes blocks on ComfyUI's
+    own server: only for a job thread.
     """
-    models = list_naming_models()
-    if not rename_status(config, has_text_generation(), models, journal)["available"]:
-        return None, ""
+    local = config.get("namingModel") in local_ai.KINDS
+    models = [] if local else list_naming_models()
+    status = rename_status(config, has_text_generation(), models, journal)
+    if not status["available"]:
+        return status, None, ""
+    if local:
+        model, problem = local_ai.find_model(config)
+
+        def make(should_stop):
+            return local_ai.LocalAIGenerator(
+                comfy_base_url(), model, SYSTEM_PROMPT, problem=problem, should_stop=should_stop
+            )
+
+        return status, make, f"{config['namingModel']}:{model}"
     clip = _matching_model(config.get("namingModel", ""), models)
-    return ComfyTextGenerator(comfy_base_url(), clip, SYSTEM_PROMPT, should_stop=should_stop), clip
+    return (
+        status,
+        lambda should_stop: ComfyTextGenerator(comfy_base_url(), clip, SYSTEM_PROMPT, should_stop=should_stop),
+        clip,
+    )
+
+
+def naming_generator(config: dict, journal, should_stop) -> tuple[Optional[ComfyTextGenerator], str]:
+    """The AI that names releases, with the name of its model; ``(None, "")`` when none is usable."""
+    _status, make, clip = naming_setup(config, journal)
+    return (make(should_stop), clip) if make else (None, "")
 
 
 def _run_naming_phase(
@@ -1284,8 +1314,9 @@ def _register_rename_routes(
     @_guarded
     async def get_rename_status(request):  # noqa: ARG001
         # Reads every text encoder's header: off the event loop.
-        models = await asyncio.to_thread(list_naming_models)
-        status = rename_status(config_store.get(), has_text_generation(), models, journal, base_codes=base_codes)
+        found = await asyncio.to_thread(find_naming_models)
+        status = rename_status(config_store.get(), has_text_generation(), list(found), journal, base_codes=base_codes)
+        status["weakNamingModels"] = [name for name, weak in found.items() if weak]
         # The dry run saved across restarts, for a panel that has no dry run of its own to show.
         status["lastDryRun"] = dry_runs.job_id() if dry_runs is not None else None
         return web.json_response(status)
@@ -1298,11 +1329,9 @@ def _register_rename_routes(
         if journal.pending() is not None:
             return journal_pending()
         config = config_store.get()
-        models = await asyncio.to_thread(list_naming_models)
-        status = rename_status(config, has_text_generation(), models, journal)
-        if not status["available"]:
+        status, make_generator, naming_model = await asyncio.to_thread(naming_setup, config, journal)
+        if make_generator is None:
             return web.json_response({"error": status["reason"]}, status=409)
-        naming_model = _matching_model(config.get("namingModel", ""), models)
 
         def runner(progress, emit, control):
             roots = resolve_model_roots(config, list(RENAME_TYPES), include_custom_paths=True)
@@ -1312,10 +1341,7 @@ def _register_rename_routes(
                 max_retries=int(config.get("maxRetries", 4)),
                 should_stop=control.is_cancelled,
             )
-            # Blocks on ComfyUI's own server: only ever called on this job thread.
-            generator = ComfyTextGenerator(
-                comfy_base_url(), naming_model, SYSTEM_PROMPT, should_stop=control.is_cancelled
-            )
+            generator = make_generator(control.is_cancelled)
             try:
                 return run_dry_run(
                     roots,
@@ -2024,9 +2050,7 @@ def download_context(
 ) -> DownloadContext:
     """What one download needs, built on the job thread: it reads the naming models' headers."""
     config = config_store.get()
-    models = list_naming_models()
-    status = rename_status(config, has_text_generation(), models, journal)
-    clip = _matching_model(config.get("namingModel", ""), models)
+    _status, make_generator, clip = naming_setup(config, journal)
 
     def make_client(should_stop):
         # A new client for every download: nothing of an earlier lookup is kept,
@@ -2038,10 +2062,6 @@ def download_context(
             should_stop=should_stop,
         )
 
-    def make_generator(should_stop):
-        # Blocks on ComfyUI's own server: only ever called on the job thread.
-        return ComfyTextGenerator(comfy_base_url(), clip, SYSTEM_PROMPT, should_stop=should_stop)
-
     return DownloadContext(
         config=config,
         data_dir=config_store.data_dir,
@@ -2050,7 +2070,7 @@ def download_context(
         base_codes=base_codes,
         answer_cache=answer_cache,
         make_client=make_client,
-        make_generator=make_generator if status["available"] else None,
+        make_generator=make_generator,
         clip_name=clip,
         roots_for=lambda model_type: resolve_model_roots(
             config, [model_type], include_custom_paths=True
@@ -2248,6 +2268,7 @@ def _register_model_action_routes(
     async def name_new_model(request):
         # The name suggested for one version of a looked-up model. The naming model works for a
         # while; when the panel no longer waits (another version, the box closed), it stops.
+        # It also waits behind a running workflow: "quick" answers at once, without it.
         payload = await _read_json(request)
         model_id, version_id, file_id, model_type = (
             _clean_id(payload.get(key)) for key in ("modelId", "versionId", "fileId", "modelType")
@@ -2262,7 +2283,8 @@ def _register_model_action_routes(
         def work():
             config = config_store.get()
             model = looked_up.get(model_id) or _lookup_client(config).get_model(model_id, raise_on_error=True)
-            generator, clip = naming_generator(config, journal, unwanted)
+            quick = payload.get("quick") is True
+            generator, clip = (None, "") if quick else naming_generator(config, journal, unwanted)
             return propose(
                 model if isinstance(model, dict) else {},
                 version_id,
@@ -2957,12 +2979,14 @@ def _journal_status(journal) -> dict:
 def rename_status(config: dict, has_textgen: bool, models: list[str], journal, *, base_codes=None) -> dict:
     """What the Rename view needs before a dry run: can it run, and why not."""
     naming_model = str(config.get("namingModel") or "").strip()
-    if not has_textgen:
+    if naming_model in local_ai.KINDS:
+        reason = local_ai.settings_problem(config)
+    elif not has_textgen:
         reason = RENAME_REASON_NO_TEXTGEN
     elif not naming_model:
         reason = RENAME_REASON_NO_MODEL
     elif _model_key(naming_model) not in {_model_key(model) for model in models}:
-        reason = f"The naming model {naming_model} is not in your text encoder folders."
+        reason = f"The naming model {naming_model} is not in your text encoder folders, or its file can't write text."
     else:
         reason = ""
     return {

@@ -1,6 +1,6 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { renderRenameView, createRenameStore, RENAME_JOB_TYPES } from "./rename_view.js";
+import { renderRenameView, createRenameStore, namingModelChoices, RENAME_JOB_TYPES } from "./rename_view.js";
 import { renderGalleryView } from "./gallery_view.js";
 import { statusRowView } from "./status_row.js";
 import { checkButtonView, freshCheckDialogHtml } from "./check_button.js";
@@ -67,11 +67,19 @@ const SETTINGS = {
   customEmbedding: "WarpStudio.Updater.CustomPaths.Embedding",
   matureMode: "WarpStudio.Updater.MatureContent",
   namingModel: "WarpStudio.Updater.NamingModel",
+  namingServerUrl: "WarpStudio.Updater.NamingServer.Address",
+  namingServerModel: "WarpStudio.Updater.NamingServer.Model",
+  llamaServerPath: "WarpStudio.Updater.LlamaCpp.Program",
+  llamaModelPath: "WarpStudio.Updater.LlamaCpp.Model",
   fallbackCivarchive: "WarpStudio.Updater.Fallback.Civarchive",
   fallbackHuggingFace: "WarpStudio.Updater.Fallback.HuggingFace",
   fallbackAiToolkitFolders: "WarpStudio.Updater.Fallback.AiToolkitFolders",
   fallbackOwnCreator: "WarpStudio.Updater.Fallback.OwnCreator",
 };
+
+const DEFAULT_NAMING_SERVER = "http://127.0.0.1:1234/v1";
+// The settings of a naming AI ComfyUI can't run itself, by their name in the updater's config.
+const LOCAL_AI_SETTINGS = ["namingServerUrl", "namingServerModel", "llamaServerPath", "llamaModelPath"];
 
 const GROUP_OPTIONS = [
   { value: "none", label: "Nothing", short: "None" },
@@ -276,6 +284,8 @@ const state = {
   shownMode: null,
   // Text encoders the backend can run, from /rename/status: the naming-model setting's options.
   namingModels: [],
+  weakNamingModels: [],
+  syncedLocalAI: "",
   syncedNamingModel: null,
   // True only after the user picks a naming model in the settings: until then
   // the panel never posts one, so it cannot overwrite the backend's choice.
@@ -323,11 +333,16 @@ app.registerExtension({
         { value: "blur", text: "Blur previews" },
         { value: "hide", text: "Hide mature models" },
       ], tooltip: "Blur hides the preview image only \u2014 titles stay readable so you can still identify a model. Hide removes mature models from results and reports how many were left out.", category: ["Warp Studio", "Civitai General", "Mature Content"], onChange: () => { scheduleSettingsSync(); onMatureModeChanged(); } },
-    { id: SETTINGS.namingModel, name: "Naming model", type: "combo", defaultValue: "", options: (value) => namingModelOptions(value), tooltip: "The text encoder that Generate Text runs to propose the new file names. The list shows the files in your text_encoders folders.", category: ["Warp Studio", "Civitai Rename", "Naming Model"], onChange: (value) => {
+    // ComfyUI shows the last one defined first; sortOrder puts the choice above its fields.
+    { id: SETTINGS.namingModel, sortOrder: 0, name: "Naming model", type: "combo", defaultValue: "", options: (value) => namingModelOptions(value), tooltip: "The AI that proposes the new file names. The files are the text encoders in your text_encoders folders, run by ComfyUI's Generate Text. Or use an AI that runs on this PC outside ComfyUI: set it up in the fields below.", category: ["Warp Studio", "Civitai Rename", "Naming Model"], onChange: (value) => {
       // Only a choice made here is sent: the backend picks the model itself after a download.
       state.namingModelDirty = String(value ?? "") !== state.syncedNamingModel;
       scheduleSettingsSync();
     } },
+    { id: SETTINGS.namingServerUrl, sortOrder: -1, name: "Local AI server: address", type: "text", defaultValue: DEFAULT_NAMING_SERVER, tooltip: "For the naming model 'Local AI server'. Any OpenAI-compatible server on this PC: LM Studio is http://127.0.0.1:1234/v1, Ollama http://127.0.0.1:11434/v1, llama.cpp http://127.0.0.1:8080/v1.", category: ["Warp Studio", "Civitai Rename", "Server Address"], onChange: () => scheduleSettingsSync() },
+    { id: SETTINGS.namingServerModel, sortOrder: -2, name: "Local AI server: model", type: "text", defaultValue: "", tooltip: "The model's name as the server lists it, such as qwen3.5:9b. Empty: the first one it offers.", category: ["Warp Studio", "Civitai Rename", "Server Model"], onChange: () => scheduleSettingsSync() },
+    { id: SETTINGS.llamaServerPath, sortOrder: -3, name: "llama.cpp: program", type: "text", defaultValue: "", tooltip: "For the naming model 'llama.cpp, started by Warp Studio'. The full path of llama-server (llama-server.exe on Windows).", category: ["Warp Studio", "Civitai Rename", "llama.cpp Program"], onChange: () => scheduleSettingsSync() },
+    { id: SETTINGS.llamaModelPath, sortOrder: -4, name: "llama.cpp: model file", type: "text", defaultValue: "", tooltip: "The full path of a .gguf model. For one split into parts, the first part (-00001-of-...).", category: ["Warp Studio", "Civitai Rename", "llama.cpp Model"], onChange: () => scheduleSettingsSync() },
     { id: SETTINGS.fallbackCivarchive, name: "Look up previews on civarchive", type: "boolean", defaultValue: false, tooltip: "Files Civitai can't serve are looked up on civarchive.com by their SHA256 hash. Only the hash is sent.", category: ["Warp Studio", "Civitai Preview Fallback", "Civarchive"], onChange: () => scheduleSettingsSync() },
     { id: SETTINGS.fallbackHuggingFace, name: "Hugging Face authors and repos", type: "text", defaultValue: "malcolmrey", tooltip: "Matched by file hash. Authors (malcolmrey) or repos (owner/name), separated by ';' or new lines. Leave empty to skip Hugging Face.", category: ["Warp Studio", "Civitai Preview Fallback", "Hugging Face"], onChange: () => scheduleSettingsSync() },
     { id: SETTINGS.fallbackAiToolkitFolders, name: "ai-toolkit output folders", type: "text", defaultValue: "", tooltip: "Folders that hold your ai-toolkit training runs. Their sample images become previews for your own trainings. Use ';' or new lines.", category: ["Warp Studio", "Civitai Preview Fallback", "ai-toolkit Folders"], onChange: () => scheduleSettingsSync() },
@@ -338,7 +353,7 @@ app.registerExtension({
     if (await hydrateSettingsFromBackend()) scheduleSettingsSync(true);
     // The naming-model setting lists the text encoders the backend found.
     getJson("/warp-studio/updater/rename/status")
-      .then((status) => setNamingModels(status.namingModels))
+      .then((status) => setNamingModels(status.namingModels, status.weakNamingModels))
       .catch(() => {});
     app.extensionManager.registerSidebarTab({
       id: TAB_ID,
@@ -1006,6 +1021,15 @@ function openNewModel() {
     mature: () => state.matureMode,
     hasKey: () => Boolean(String(getSetting(SETTINGS.apiKey, "") || "").trim()),
     formatDate: shortDate,
+    watchQueue: (listener) => {
+      // ComfyUI tells this with every job that is queued, starts or ends.
+      const heard = ({ detail }) => {
+        const jobs = detail?.exec_info?.queue_remaining;
+        if (Number.isFinite(jobs)) listener(jobs);
+      };
+      api.addEventListener("status", heard);
+      return () => api.removeEventListener("status", heard);
+    },
     onClose: () => {
       // The close event comes a moment late: another box may be open by then.
       if (state.newModelBox === box) state.newModelBox = null;
@@ -2910,7 +2934,8 @@ async function refreshAfterAction() {
   if (state.galleryLoaded) await state.galleryView?.refresh(true);
 }
 
-function setNamingModels(list) {
+function setNamingModels(list, weak) {
+  state.weakNamingModels = Array.isArray(weak) ? weak.map(String) : [];
   const names = Array.isArray(list) ? list.map(String) : [];
   const current = String(getSetting(SETTINGS.namingModel, "") || "");
   if (current && !names.includes(current)) names.push(current);
@@ -2918,11 +2943,7 @@ function setNamingModels(list) {
 }
 
 function namingModelOptions(value) {
-  const options = [{ value: "", text: "None" }];
-  const names = [...state.namingModels];
-  if (value && !names.includes(String(value))) names.push(String(value));
-  for (const name of names) options.push({ value: name, text: name });
-  return options;
+  return namingModelChoices(state.namingModels, state.weakNamingModels, value);
 }
 
 /* The backend chose the naming model (a download, or an existing copy found):
@@ -3415,6 +3436,8 @@ async function hydrateSettingsFromBackend() {
     if (state.syncedNamingModel && !state.namingModels.includes(state.syncedNamingModel)) state.namingModels.push(state.syncedNamingModel);
     setSetting(SETTINGS.namingModel, state.syncedNamingModel);
     state.namingModelDirty = false;
+    for (const key of LOCAL_AI_SETTINGS) setSetting(SETTINGS[key], String(cfg[key] || ""));
+    state.syncedLocalAI = LOCAL_AI_SETTINGS.map((key) => String(cfg[key] || "")).join("\n");
     state.roots = data.effectiveRoots || {};
     state.suspendSettingsSync = false;
     return true;
@@ -3480,6 +3503,7 @@ async function syncSettingsOnce() {
       embedding: parsePathSetting(getSetting(SETTINGS.customEmbedding, "")),
     },
   };
+  for (const key of LOCAL_AI_SETTINGS) payload[key] = String(getSetting(SETTINGS[key], "") || "").trim();
   if (apiKeyVal !== "***HIDDEN***") {
     payload.apiKey = apiKeyVal;
   }
@@ -3493,6 +3517,10 @@ async function syncSettingsOnce() {
       // A pick made while this save was in flight still needs its own save.
       if (String(getSetting(SETTINGS.namingModel, "") || "") === payload.namingModel) state.namingModelDirty = false;
       state.syncedNamingModel = payload.namingModel;
+    }
+    const localAI = LOCAL_AI_SETTINGS.map((key) => payload[key]).join("\n");
+    if ("namingModel" in payload || localAI !== state.syncedLocalAI) {
+      state.syncedLocalAI = localAI;
       // The Rename view says whether the new naming model is usable.
       if (state.renameView && state.resultMode === "rename") state.renameView.refresh();
     }
