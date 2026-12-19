@@ -52,6 +52,27 @@ const FOUND_SOURCES = {
 
 /* ---------------------------------------------------------------- pure helpers */
 
+/* The naming models that aren't a text encoder of ComfyUI's (local_ai.py). */
+export const LOCAL_AI_CHOICES = [
+  { value: "@server", text: "Local AI server (LM Studio, Ollama, …)" },
+  { value: "@llama.cpp", text: "llama.cpp, started by Warp Studio" },
+];
+
+/* The Naming model setting's list: none, the local AIs, then the text encoders found.
+   The current choice is always in it, or the setting would show as empty. */
+export function namingModelChoices(names, weak, value) {
+  const files = names.filter((name) => !name.startsWith("@"));
+  const current = String(value || "");
+  const isLocal = LOCAL_AI_CHOICES.some((choice) => choice.value === current);
+  if (current && !isLocal && !files.includes(current)) files.push(current);
+  files.sort((a, b) => weak.includes(a) - weak.includes(b)); // the weak ones last, else as they came
+  return [
+    { value: "", text: "None" },
+    ...LOCAL_AI_CHOICES,
+    ...files.map((name) => ({ value: name, text: weak.includes(name) ? `${name} (weak for names)` : name })),
+  ];
+}
+
 export function createRenameStore() {
   return {
     status: null,

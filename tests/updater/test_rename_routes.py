@@ -21,6 +21,7 @@ from comfy_updater.routes import (
     STALE_DRY_RUN_ERROR,
     _base_code_problem,
     _decision_problem,
+    _drop_folder_changes,
     _existing_naming_model,
     _name_check_flags,
     _normalize_apply_payload,
@@ -43,6 +44,7 @@ from comfy_updater.routes import (
     save_tag_decision,
     recovered_path_mapping,
     rename_job_problem,
+    naming_setup,
     rename_status,
     reveal_command,
     reveal_response,
@@ -116,6 +118,38 @@ class RenameRouteHelperTests(unittest.TestCase):
         status = rename_status({"namingModel": "llm\\gone.safetensors"}, True, ["q.safetensors"], RenameJournal(self.data_dir))
         self.assertFalse(status["available"])
         self.assertEqual("The naming model llm\\gone.safetensors is not in your text encoder folders, or its file can't write text.", status["reason"])
+
+    def test_a_local_ai_needs_no_generate_text_and_no_text_encoder(self) -> None:
+        journal = RenameJournal(self.data_dir)
+        server = {"namingModel": "@server", "namingServerUrl": "http://127.0.0.1:11434/v1"}
+        self.assertEqual((True, ""), tuple(rename_status(server, False, [], journal)[k] for k in ("available", "reason")))
+        server["namingServerUrl"] = "http://example.com/v1"
+        self.assertIn("must be on this PC", rename_status(server, True, [], journal)["reason"])
+        llama = rename_status({"namingModel": "@llama.cpp"}, True, ["q.safetensors"], journal)
+        self.assertFalse(llama["available"])
+        self.assertIn("llama-server", llama["reason"])
+
+    def test_the_setup_of_a_local_ai_keeps_answers_apart_by_model(self) -> None:
+        config = {"namingModel": "@server", "namingServerModel": "qwen4"}
+        status, make, name = naming_setup(config, RenameJournal(self.data_dir))
+        self.assertEqual((True, "@server:qwen4"), (status["available"], name))
+        self.assertEqual(("qwen4", ""), (make(None).clip_name, make(None).problem))
+        # A server that isn't there says so when it is asked, not before.
+        config = {"namingModel": "@server", "namingServerUrl": "http://127.0.0.1:9/v1"}
+        _status, make, _name = naming_setup(config, RenameJournal(self.data_dir))
+        self.assertIn("can't be reached", make(None).problem)
+        self.assertEqual((None, ""), naming_setup({"namingModel": ""}, RenameJournal(self.data_dir))[1:])
+
+    def test_another_device_cannot_change_the_program_or_where_questions_go(self) -> None:
+        stored = ConfigStore(self.data_dir / "config").get()
+        here = {"namingServerUrl": "http://127.0.0.1:22/v1", "llamaServerPath": "C:/x/llama-server.exe", "llamaModelPath": "C:/x/q.gguf"}
+        incoming = _normalize_config_payload({**here, "namingServerModel": "qwen4", "namingModel": "@server"})
+        self.assertEqual(3, len(_drop_folder_changes(incoming, stored)))
+        self.assertEqual({"namingServerModel": "qwen4", "namingModel": "@server"}, incoming)
+        # Its settings page sends them all, unchanged: no complaint.
+        self.assertEqual([], _drop_folder_changes(_normalize_config_payload(stored), stored))
+        saved = ConfigStore(self.data_dir / "config").update(_normalize_config_payload(here))
+        self.assertEqual(here, {key: saved[key] for key in here})
 
     def test_status_available_with_journal_and_base_codes(self) -> None:
         journal = RenameJournal(self.data_dir)

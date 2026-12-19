@@ -15,6 +15,7 @@ EXPECTED = {
     "Save Image Civitai",
     "Warp Lora Prompt",
     "CivitaiUpdaterStatus",
+    "WarpStudioNamingAI",
 }
 
 

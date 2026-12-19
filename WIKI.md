@@ -1002,8 +1002,11 @@ the `.preview.png`, and anything another tool left there.
 The cleaning is done by a local text model, run by ComfyUI's built-in
 **Generate Text** node. Nothing goes to the cloud and no other app is needed.
 Pick the model under **Settings → Warp Studio → Civitai Rename → Naming model**:
-any Qwen3, Qwen3.5, Qwen3-VL or Gemma text encoder file in your
-`text_encoders` folders that ComfyUI can load. Until a usable naming model is
+any Qwen3, Qwen3.5, Qwen3.8, Qwen3-VL or Gemma text encoder file in your
+`text_encoders` folders that can write text. Some can't, because an image model
+only needs their first layers: MiniMax H3's Qwen3-VL 32B and a Qwen3 8B without
+its output layer are not listed. Qwen3 and Qwen3-VL files come last, marked `weak
+for names`. Until a usable naming model is
 set, the Rename view offers **Download naming model (9.75 GB)**, which fetches
 Comfy-Org's `qwen3.5_9b_int8_convrot.safetensors` into your first
 `text_encoders` folder. If that file is already in one of those folders, it is
@@ -1013,9 +1016,46 @@ The same model names the new releases at the end of a check (see
 [Names for new releases](#names-for-new-releases)) and a release downloaded
 without a name.
 
+How many of 81 real names each model got exactly right, on an RTX 4090:
+
+| Model | Right | Per name |
+| --- | --- | --- |
+| No model: Civitai's own words | 22 | |
+| Qwen3 4B | 13 | 1.1 s |
+| Qwen3-VL 4B | 27 | 0.5 s |
+| Qwen3-VL 8B | 39 | 0.6 s |
+| **Qwen3.5 9B** (the download) | 63 | 1.1 s |
+| Qwen3.8 27B | 72 | 2.7 s |
+| Qwen4 35B-A3B (llama.cpp, IQ3_XXS) | 72 | 0.25 s |
+
 The renamer's work goes through ComfyUI's queue like any other prompt, so it
 takes turns with your own jobs and shows up in the queue history. A ComfyUI
-too old to have Generate Text cannot run the renamer; the view says so.
+too old to have Generate Text cannot run these files; the view says so.
+
+#### A local AI instead
+
+The naming model can also be an AI that runs on this PC outside ComfyUI, such as
+Qwen4, which ComfyUI can't load yet. Nothing more has to be installed or downloaded
+if you already have one. Two entries at the top of the **Naming model** list:
+
+- **Local AI server**: LM Studio, Ollama, or any OpenAI-compatible server you run
+  yourself. Set its **address** (LM Studio `http://127.0.0.1:1234/v1`, Ollama
+  `http://127.0.0.1:11434/v1`, llama.cpp `http://127.0.0.1:8080/v1`) and the
+  **model**'s name; without one, the first text model the server lists is used. The
+  server keeps its own graphics memory: Warp Studio does not unload anything.
+- **llama.cpp, started by Warp Studio**: set the path of `llama-server` (from a
+  [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases)) and of a
+  `.gguf` model. Warp Studio unloads ComfyUI's models, starts it, asks, and ends it
+  again. It stays loaded for up to 30 seconds for the next name, and ends at once
+  when you queue a workflow. llama.cpp fits the model to the graphics memory that is
+  free; what doesn't fit runs slower, on the processor.
+
+Both work inside ComfyUI's queue, so naming waits for your workflows and the other way
+round. Thinking is turned off; a server that ignores that gets room for it, and
+the thoughts are cut off. The server must be on this PC, since the questions hold
+your models' names. Its address and the two paths can be changed only in a browser on
+the PC running ComfyUI, and only a program named `llama-server` is ever started. If
+llama.cpp fails, its log is `user/warp-studio/updater/llama-server.log`.
 
 #### Dry run, review, apply
 
@@ -1300,8 +1340,10 @@ Under **Settings → Warp Studio** (the groups that start with "Civitai"):
   Like the custom model folders and the ai-toolkit folders, it can be changed
   only in a browser on the PC running ComfyUI. Settings saved from another device
   are saved without their folder changes, and `pathWarnings` says so.
-- **Naming model** — the text encoder the renamer runs. See
-  [The naming model](#the-naming-model).
+- **Naming model** — the AI the renamer asks. See
+  [The naming model](#the-naming-model). The **Local AI server** and **llama.cpp**
+  fields belong to its first two entries, see
+  [A local AI instead](#a-local-ai-instead).
 
 ### Why civitai.red
 
@@ -2499,6 +2541,7 @@ The panel has two layers: a backend service (`comfy_updater/`) and a frontend si
 - `sidecar.py`: sidecar file read/write helpers and corrupt-file quarantine
 - `config_store.py`: persistent settings in `user/warp-studio/updater/config.json`
 - `archived_updates.py`: persistent list of hidden releases in `user/warp-studio/updater/archived_updates.json`
+- `local_ai.py`: naming with a server on this PC or with llama.cpp, which it starts and ends; the hidden node `WarpStudioNamingAI` (in `node_info.py`) runs it inside ComfyUI's queue
 - `naming_phase.py`: the check's last phase, which names new releases with the naming model, one call per model
 - `release_names.py`: the names given to releases, per version id, in `user/warp-studio/updater/release_names.json`
 - `request_guard.py`: the header, `Origin` and `Host` checks every route passes, and `this_pc_rejection`, which keeps the routes that change files to a browser on the PC running ComfyUI

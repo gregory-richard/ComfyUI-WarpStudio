@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 import urllib.request
 
 CLIENT_ID = "civitai-updater-renamer"
+LOCAL_AI_NODE = "WarpStudioNamingAI"  # the hidden node of local_ai.py; its errors are sentences already
 _WILDCARD_HOSTS = {"0.0.0.0", "::"}
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 _HEADER_LIMIT = 100 * 1024 * 1024
@@ -138,12 +139,16 @@ class ComfyTextGenerator:
         """Queue one job for all messages and return the answers in message order."""
         if not messages:
             return []
-        graph = build_graph(self.clip_name, self.system_prompt, messages, max_lengths=max_lengths)
-        prompt_id = self._queue(graph)
+        prompt_id = self._queue(self._graph(messages, max_lengths))
         entry = self._wait(prompt_id)
-        outputs = entry.get("outputs") or {}
+        return self._texts(entry.get("outputs") or {}, len(messages))
+
+    def _graph(self, messages: list[str], max_lengths: Optional[list[int]]) -> dict:
+        return build_graph(self.clip_name, self.system_prompt, messages, max_lengths=max_lengths)
+
+    def _texts(self, outputs: dict, count: int) -> list[str]:
         texts = []
-        for i in range(len(messages)):
+        for i in range(count):
             text = (outputs.get(str(5000 + i)) or {}).get("text") or [""]
             texts.append(str(text[0]))
         return texts
@@ -208,6 +213,7 @@ class ComfyTextGenerator:
             if deadline is None and state != "pending":
                 deadline = time.monotonic() + self.timeout_seconds
             if deadline is not None and time.monotonic() >= deadline:
+                self._withdraw(prompt_id)  # or it would hold up the user's own jobs
                 raise NamingModelError(f"ComfyUI did not finish the naming job within {self.timeout_seconds:g} s.")
             time.sleep(self.poll_seconds)
 
@@ -281,6 +287,8 @@ def _execution_message(status: dict) -> str:
             if message[0] == "execution_error":
                 info = message[1]
                 node = info.get("node_type") or "a node"
+                if node == LOCAL_AI_NODE and info.get("exception_message"):
+                    return str(info["exception_message"]).strip()
                 return f"ComfyUI failed in {node}: {info.get('exception_message') or 'unknown error'}"
             if message[0] == "execution_interrupted":
                 return "The naming job was cancelled in ComfyUI."

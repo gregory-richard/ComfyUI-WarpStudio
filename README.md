@@ -96,8 +96,9 @@ some_studio - photo mix - v3 fp16 (sdxl)
 2. **Review.** Names that need a look come first and start unticked. Edit any part, or **Ask again**.
 3. **Apply** renames the ticked files with their info and previews.
 
-The names come from a text model that runs in your own ComfyUI; nothing goes to
-the cloud. Pick one under **Civitai Rename** in the settings, or let the tab
+The names come from a text model that runs on your own PC; nothing goes to the
+cloud. Pick one under **Civitai Rename** in the settings: a text encoder you have,
+your own LM Studio, Ollama or llama.cpp (Qwen4 works there), or let the tab
 download one (9.75 GB). It gets about three in four names exactly right, so read
 the list. Saved workflows that use the old names will show those models as
 missing; re-pick them. [How renaming works](WIKI.md#renaming-your-library)
