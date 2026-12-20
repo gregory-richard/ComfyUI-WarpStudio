@@ -60,15 +60,32 @@ def _folder_file(tmp_path):
     return tmp_path / "user" / "warp-studio" / "llm_prompt_folder.json"
 
 
-def test_this_pc_uses_its_folder_and_remembers_the_first_one(tmp_path):
+def test_this_pc_uses_the_folder_chosen_on_it(tmp_path):
     settings = {pw.SETTING_DIR: str(tmp_path)}
     folder_file = _folder_file(tmp_path)
+    pw.save_prompt_folder(folder_file, str(tmp_path))
 
     assert pw.prompt_settings(settings, this_pc=True, folder_file=folder_file) == settings
-    assert json.loads(folder_file.read_text(encoding="utf-8")) == {"folder": str(tmp_path)}
 
 
-def test_a_folder_another_device_put_in_the_settings_never_becomes_the_remembered_one(tmp_path):
+def test_opening_the_prompt_writer_on_this_pc_chooses_no_folder(tmp_path):
+    # Any device on the network can write ComfyUI's settings: before a folder was chosen
+    # here, the one found in them may be a stranger's.
+    (tmp_path / "secret.txt").write_text("private", encoding="utf-8")
+    folder_file = _folder_file(tmp_path)
+    planted = {pw.SETTING_DIR: str(tmp_path)}
+
+    here = pw.prompt_settings(planted, this_pc=True, folder_file=folder_file)
+    assert pw.handle_system_prompts(here) == {"error": pw.FOLDER_NOT_CHOSEN_ERROR}
+    assert not folder_file.exists()
+
+    elsewhere = pw.prompt_settings(planted, this_pc=False, folder_file=folder_file)
+    assert pw.handle_system_prompt("secret.txt", elsewhere) == {"error": pw.FOLDER_NOT_CHOSEN_ERROR}
+
+
+def test_a_folder_another_device_put_in_the_settings_is_not_read_on_this_pc_either(tmp_path):
+    # The prompt's name is a setting too, and the text of the prompt used is kept in the
+    # chats, which every device can read.
     used = tmp_path / "prompts"
     documents = tmp_path / "Documents"
     used.mkdir()
@@ -80,11 +97,26 @@ def test_a_folder_another_device_put_in_the_settings_never_becomes_the_remembere
     # Another device changed ComfyUI's setting; then the user opens the Prompt Writer here.
     poisoned = {pw.SETTING_DIR: str(documents)}
     here = pw.prompt_settings(poisoned, this_pc=True, folder_file=folder_file)
-    assert pw.handle_system_prompts(here) == {"names": ["secret.txt"]}  # shown on this PC only
+    assert pw.handle_system_prompts(here) == {"error": pw.FOLDER_NOT_CHOSEN_ERROR}
+    assert pw.handle_system_prompt("secret.txt", here) == {"error": pw.FOLDER_NOT_CHOSEN_ERROR}
 
     assert json.loads(folder_file.read_text(encoding="utf-8")) == {"folder": str(used)}
     elsewhere = pw.prompt_settings(poisoned, this_pc=False, folder_file=folder_file)
-    assert pw.handle_system_prompts(elsewhere) == {"error": pw.FOLDER_ELSEWHERE_ERROR}
+    assert pw.handle_system_prompts(elsewhere) == {"error": pw.FOLDER_NOT_CHOSEN_ERROR}
+
+
+@pytest.mark.parametrize(
+    ("folder", "why"),
+    [
+        ("//host/share", "network share"),
+        ("prompts", "full folder path"),
+        ("{tmp}/gone", "not found"),
+    ],
+)
+def test_this_pc_hears_why_its_folder_was_not_taken(tmp_path, folder, why):
+    settings = {pw.SETTING_DIR: folder.format(tmp=tmp_path)}
+    here = pw.prompt_settings(settings, this_pc=True, folder_file=_folder_file(tmp_path))
+    assert why in pw.handle_system_prompts(here)["error"]
 
 
 def test_choosing_a_folder_on_this_pc_makes_it_the_remembered_one(tmp_path):
@@ -104,14 +136,16 @@ def test_a_folder_that_is_not_a_folder_on_this_pc_is_not_remembered(tmp_path, fo
 def test_a_refusal_planted_in_the_settings_file_is_ignored(tmp_path):
     (tmp_path / "p.txt").write_text("x", encoding="utf-8")
     planted = {pw.SETTING_DIR: str(tmp_path), "_warpStudioFolderRefused": "broken"}
-    settings = pw.prompt_settings(planted, this_pc=True, folder_file=_folder_file(tmp_path))
+    folder_file = _folder_file(tmp_path)
+    pw.save_prompt_folder(folder_file, str(tmp_path))
+    settings = pw.prompt_settings(planted, this_pc=True, folder_file=folder_file)
     assert pw.handle_system_prompts(settings) == {"names": ["p.txt"]}
 
 
-def test_another_device_may_use_the_folder_this_pc_used(tmp_path):
+def test_another_device_may_use_the_folder_chosen_on_this_pc(tmp_path):
     (tmp_path / "p.txt").write_text("hello", encoding="utf-8")
     folder_file = _folder_file(tmp_path)
-    pw.prompt_settings({pw.SETTING_DIR: str(tmp_path)}, this_pc=True, folder_file=folder_file)
+    pw.save_prompt_folder(folder_file, str(tmp_path))
 
     # Another spelling of the same folder still counts. The platform's own separator:
     # a backslash is part of a name on Linux.
@@ -130,15 +164,15 @@ def test_another_device_may_not_point_the_folder_elsewhere(tmp_path):
     other.mkdir()
     (other / "secret.txt").write_text("private", encoding="utf-8")
     folder_file = _folder_file(tmp_path)
-    pw.prompt_settings({pw.SETTING_DIR: str(used)}, this_pc=True, folder_file=folder_file)
+    pw.save_prompt_folder(folder_file, str(used))
 
     settings = pw.prompt_settings(
         {pw.SETTING_DIR: str(other)}, this_pc=False, folder_file=folder_file
     )
 
     with mock.patch.object(Path, "iterdir", side_effect=AssertionError("listed")):
-        assert pw.handle_system_prompts(settings) == {"error": pw.FOLDER_ELSEWHERE_ERROR}
-    assert pw.handle_system_prompt("secret.txt", settings) == {"error": pw.FOLDER_ELSEWHERE_ERROR}
+        assert pw.handle_system_prompts(settings) == {"error": pw.FOLDER_NOT_CHOSEN_ERROR}
+    assert pw.handle_system_prompt("secret.txt", settings) == {"error": pw.FOLDER_NOT_CHOSEN_ERROR}
     written = pw.handle_write(
         {"model": "m", "idea": "a cat", "system_prompt": "secret.txt"},
         env={},
@@ -147,16 +181,16 @@ def test_another_device_may_not_point_the_folder_elsewhere(tmp_path):
         image_path=lambda name: None,
         opener=_no_network,
     )
-    assert written.get("error") == pw.FOLDER_ELSEWHERE_ERROR
+    assert written.get("error") == pw.FOLDER_NOT_CHOSEN_ERROR
     # Nothing was remembered from elsewhere.
     assert json.loads(folder_file.read_text(encoding="utf-8")) == {"folder": str(used)}
 
 
-def test_another_device_gets_no_folder_before_this_pc_used_one(tmp_path):
+def test_another_device_gets_no_folder_before_one_was_chosen_here(tmp_path):
     settings = pw.prompt_settings(
         {pw.SETTING_DIR: str(tmp_path)}, this_pc=False, folder_file=_folder_file(tmp_path)
     )
-    assert pw.handle_system_prompts(settings) == {"error": pw.FOLDER_ELSEWHERE_ERROR}
+    assert pw.handle_system_prompts(settings) == {"error": pw.FOLDER_NOT_CHOSEN_ERROR}
     assert not _folder_file(tmp_path).exists()
 
 
@@ -177,6 +211,57 @@ def test_this_pcs_own_address_needs_a_saved_key_from_elsewhere(tmp_path):
             call()
     pw.save_key(keys, LOCAL_URL, "any")
     pw.check_provider(LOCAL_URL, keys, this_pc=False)
+
+
+@pytest.mark.parametrize(
+    "other", ["http://127.0.0.1:9000/v1", "http://127.0.0.1/v1", "http://localhost:1234/v1"]
+)
+def test_a_key_saved_for_one_server_on_this_pc_opens_no_other_from_elsewhere(tmp_path, other):
+    keys = tmp_path / "keys.json"
+    pw.save_key(keys, LOCAL_URL, "any")
+    with pytest.raises(pw.PromptWriterError, match="PC running ComfyUI"):
+        pw.check_provider(other, keys, this_pc=False)
+    assert pw.key_for(other, {}, keys) is None
+
+
+def test_a_key_file_that_names_this_pc_without_a_port_counts_only_on_this_pc(tmp_path):
+    # As versions up to 1.3.0 saved it.
+    keys = tmp_path / "keys.json"
+    keys.write_text(json.dumps({"127.0.0.1": "old"}), encoding="utf-8")
+    assert pw.key_for(LOCAL_URL, {}, keys) == "old"
+    pw.check_provider(LOCAL_URL, keys, this_pc=True)
+    with pytest.raises(pw.PromptWriterError, match="save a key for it"):
+        pw.check_provider(LOCAL_URL, keys, this_pc=False)
+
+    # Saving it once more names the port; removing it leaves no old one behind.
+    pw.save_key(keys, LOCAL_URL, "new")
+    assert json.loads(keys.read_text(encoding="utf-8")) == {"127.0.0.1:1234": "new"}
+    pw.check_provider(LOCAL_URL, keys, this_pc=False)
+    pw.save_key(keys, LOCAL_URL, "")
+    assert json.loads(keys.read_text(encoding="utf-8")) == {}
+
+
+@pytest.mark.parametrize(
+    ("url", "name"),
+    [
+        ("http://[::1]:1234/v1", "[::1]:1234"),
+        ("http://localhost/v1", "localhost:80"),
+        ("https://LOCALHOST/v1", "localhost:443"),
+        ("https://api.example:8443/v1", "api.example"),
+    ],
+)
+def test_only_the_key_of_this_pcs_own_address_names_a_port(tmp_path, url, name):
+    keys = tmp_path / "keys.json"
+    pw.save_key(keys, url, "k")
+    assert json.loads(keys.read_text(encoding="utf-8")) == {name: "k"}
+    assert pw.key_for(url, {}, keys) == "k"
+    pw.check_provider(url, keys, this_pc=False)
+
+
+def test_an_address_with_an_impossible_port_is_refused(tmp_path):
+    for url in ("http://localhost:99999/v1", "http://localhost:x/v1"):
+        with pytest.raises(pw.PromptWriterError, match="Invalid base_url"):
+            pw.check_provider(url, tmp_path / "keys.json", this_pc=True)
 
 
 def test_nanogpt_needs_no_saved_key_anywhere(tmp_path):
@@ -302,6 +387,40 @@ def test_choosing_the_prompt_folder_answers_only_this_pc(warp_pipe, monkeypatch,
     response = asyncio.run(choose(_Request("POST", {"folder": str(tmp_path)}, **HERE)))
     assert (response.status, json.loads(response.text)) == (200, {"folder": str(tmp_path)})
     assert json.loads(folder_file.read_text(encoding="utf-8")) == {"folder": str(tmp_path)}
+
+
+def test_only_a_folder_chosen_here_is_read_through_the_routes(warp_pipe, monkeypatch, tmp_path):
+    prompts = tmp_path / "prompts"
+    documents = tmp_path / "Documents"
+    for folder, name in ((prompts, "mine.txt"), (documents, "secret.txt")):
+        folder.mkdir()
+        (folder / name).write_text("text", encoding="utf-8")
+    settings_file = tmp_path / "comfy.settings.json"
+    monkeypatch.setattr(
+        _UserManager, "get_request_user_filepath", lambda self, request, name: str(settings_file)
+    )
+    routes = _register(warp_pipe, monkeypatch, tmp_path)
+
+    def listed(where):
+        response = asyncio.run(
+            routes[("GET", "/warp-studio/llm/system_prompts")](_Request("GET", **where))
+        )
+        return json.loads(response.text)
+
+    def set_in_comfyui(folder):  # as any device can, through ComfyUI's own /settings
+        settings_file.write_text(json.dumps({pw.SETTING_DIR: str(folder)}), encoding="utf-8")
+
+    refused = {"error": pw.FOLDER_NOT_CHOSEN_ERROR}
+    set_in_comfyui(documents)
+    assert (listed(HERE), listed(LAN)) == (refused, refused)
+
+    set_in_comfyui(prompts)
+    choose = routes[("POST", "/warp-studio/llm/prompt_folder")]
+    asyncio.run(choose(_Request("POST", {"folder": str(prompts)}, **HERE)))
+    assert (listed(HERE), listed(LAN)) == ({"names": ["mine.txt"]}, {"names": ["mine.txt"]})
+
+    set_in_comfyui(documents)
+    assert (listed(HERE), listed(LAN)) == (refused, refused)
 
 
 def test_the_model_list_from_another_device_sends_nothing_to_this_pcs_own_address(

@@ -149,6 +149,19 @@ class ServerTests(unittest.TestCase):
         offered["data"] = []
         self.assertIn("offers no text model", local_ai.find_model(config)[1])
 
+    def test_a_workflow_can_ask_only_text(self) -> None:
+        # The hidden node takes what a shared workflow holds. In a message with parts, a picture
+        # is an address the AI server fetches: the router's page, or a file on this PC.
+        ai = self.serve(lambda path, body: says("what the picture shows"))
+        picture = [{"type": "image_url", "image_url": {"url": "http://192.168.1.1/"}}]
+        for messages in ([picture], ["a", picture[0]], [None], {"a": 1}, "a"):
+            with self.assertRaisesRegex(LocalAIError, "only text"):
+                local_ai.answer(
+                    {"namingModel": SERVER, "namingServerUrl": ai.url}, "m", "SYS", messages, [160, 160],
+                    data_dir="", check=nothing, make_room=self.fail, others_wait=self.fail,
+                )  # fmt: skip
+        self.assertEqual([], ai.asked)
+
     def test_a_job_queued_for_another_model_is_refused(self) -> None:
         with self.assertRaisesRegex(LocalAIError, "was changed"):
             self.ask({"namingServerModel": "new"}, model="old")

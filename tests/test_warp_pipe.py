@@ -1425,6 +1425,26 @@ def test_thumbnail_is_cached_and_much_smaller(warp_pipe, tmp_path, monkeypatch):
     assert warp_pipe.thumbnail_for(str(preview)) == first
 
 
+def test_a_thumbnail_never_starts_ghostscript(warp_pipe, tmp_path, monkeypatch):
+    # Pillow reads PostScript by starting Ghostscript, whatever the file is called, and a
+    # preview can come with a shared model.
+    pytest.importorskip("PIL")
+    from PIL import EpsImagePlugin, Image
+
+    preview = tmp_path / "shared.preview.png"
+    Image.new("RGB", (8, 8)).save(preview, "EPS")
+    started = []
+    monkeypatch.setattr(
+        EpsImagePlugin,
+        "Ghostscript",
+        lambda *args, **kwargs: started.append(args) or Image.new("RGB", (8, 8)).im,
+    )
+    monkeypatch.setattr(warp_pipe, "_thumbnail_dir", lambda: str(tmp_path))
+
+    assert warp_pipe.thumbnail_for(str(preview)) is None
+    assert started == []
+
+
 def test_a_broken_image_does_not_break_the_listing(warp_pipe, tmp_path, monkeypatch):
     preview = tmp_path / "broken.preview.png"
     preview.write_bytes(b"this is not an image")

@@ -4331,8 +4331,8 @@ app.registerExtension({
       defaultValue: "",
       category: ["Warp Studio", "Prompt Writer", "System prompt folder"],
       tooltip:
-        "Folder of system prompts for 🌀 Prompt Writer. Only .txt files directly in this folder are listed.",
-      // Chosen on the PC running ComfyUI, it is also the folder other devices may read.
+        "Folder of system prompts for 🌀 Prompt Writer. Only .txt files directly in this folder are listed. Choose it on the PC running ComfyUI.",
+      // Read only once it was chosen on the PC running ComfyUI: any device can change the setting.
       onChange: (value, previous) => {
         const folder = folderChoice(value, previous);
         if (folder === null) return;

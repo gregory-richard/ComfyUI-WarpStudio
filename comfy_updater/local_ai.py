@@ -489,6 +489,10 @@ def answer(
     others_wait,
 ) -> list[str]:
     """What the hidden node does: ask the AI the settings name, stopping when ``check`` raises."""
+    # A shared workflow can hold this node. A message in parts may name a picture by its address,
+    # which the AI server would fetch.
+    if not isinstance(messages, list) or not all(isinstance(text, str) for text in messages):
+        raise LocalAIError("The naming model is asked only text.")
     kind = config.get("namingModel")
     if kind not in KINDS:
         raise LocalAIError("No local AI is chosen for naming in Warp Studio's settings.")
