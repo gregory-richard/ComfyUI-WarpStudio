@@ -2,7 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-20
+
+Download a new model from its Civitai link with the name and folder filled in, name models with an AI you already run (LM Studio, Ollama, llama.cpp), and choose which listing a file belongs to. Base models have new, readable tags such as `z-image-turbo`: the next Rename dry run proposes to move your files into folders named after them. Nothing moves until you press Apply, and **saved workflows then need their LoRAs and models picked again**.
 
 ### Changed
 
