@@ -35,11 +35,12 @@ SETTING_DIR = "WarpStudio.PromptWriter.SystemPromptDir"
 KEY_FILE_NAME = "warp-studio/llm_keys.json"
 # What was asked and what came back, one JSON line each, kept on this machine.
 LOG_FILE_NAME = "warp-studio/llm_log.jsonl"
-# The system prompt folder chosen on this PC: the one another device may read.
+# The system prompt folder chosen on this PC: the only one that is read.
 FOLDER_FILE_NAME = "warp-studio/llm_prompt_folder.json"
 ELSEWHERE_ERROR = "Only on the PC running ComfyUI."
-FOLDER_ELSEWHERE_ERROR = (
-    "Choose the system prompt folder in Settings on the PC running ComfyUI to use it from here."
+FOLDER_NOT_CHOSEN_ERROR = (
+    "Choose the system prompt folder in Settings on the PC running ComfyUI. "
+    "If it is already there, empty the field and enter it again."
 )
 # Set in a request's settings when its folder may not be read (see prompt_settings).
 _FOLDER_REFUSED = "_warpStudioFolderRefused"
@@ -96,25 +97,51 @@ def _host(url: str) -> str:
         return ""
 
 
-def key_for(url: str, env: Mapping[str, str], key_file: Path | None) -> str | None:
-    """The API key for the host of ``url``, or None. Keys are bound to hosts."""
+def _key_name(url: str) -> str:
+    """What a key for ``url`` is saved under: its host, for this PC's own address with the port.
+
+    Each port of this PC is another program, and a key saved for one lets other devices
+    reach it (``check_provider``).
+    """
     host = _host(url)
-    if not host:
+    if host not in LOCAL_HOSTS:
+        return host
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return ""
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def _saved_key(name: str, key_file: Path | None) -> str | None:
+    """The key the key file holds under ``name``."""
+    if not name or key_file is None:
         return None
-    if key_file is not None:
-        try:
-            data = json.loads(Path(key_file).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = None
-        if isinstance(data, dict):
-            for name, key in data.items():
-                if (
-                    isinstance(name, str)
-                    and name.strip().lower() == host
-                    and isinstance(key, str)
-                    and key
-                ):
-                    return key
+    try:
+        data = json.loads(Path(key_file).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for saved, key in data.items() if isinstance(data, dict) else ():
+        if (
+            isinstance(saved, str)
+            and saved.strip().lower() == name
+            and isinstance(key, str)
+            and key
+        ):
+            return key
+    return None
+
+
+def key_for(url: str, env: Mapping[str, str], key_file: Path | None) -> str | None:
+    """The API key for the host of ``url``, or None. Keys are bound to hosts (``_key_name``).
+
+    A key saved for this PC's own address without a port, as up to 1.3.0, fits every port.
+    """
+    host = _host(url)
+    key = _saved_key(_key_name(url), key_file) or _saved_key(host, key_file)
+    if key:
+        return key
     if host in NANOGPT_HOSTS:
         key = env.get(NANOGPT_ENV)
         if key:
@@ -130,6 +157,7 @@ def check_url(url: str) -> None:
         parts = urllib.parse.urlsplit(url or "")
         host = (parts.hostname or "").lower()
         has_user = parts.username is not None or parts.password is not None
+        _ = parts.port  # raises when it is no port
     except ValueError:
         raise PromptWriterError(f"Invalid base_url: {url!r}") from None
     if parts.scheme not in ("http", "https"):
@@ -173,6 +201,7 @@ def check_provider(base_url: str, key_file: Path | None, *, this_pc: bool = Fals
     prompt, its chat and its pictures never go to a host the user did not save a key
     for. This PC's own address needs no key only when asked for on this PC
     (``this_pc``): from another device it would reach services that only this PC may.
+    There, a saved key opens the one port it was saved for.
     """
     check_url(base_url)
     if "?" in base_url or "#" in base_url:
@@ -180,7 +209,7 @@ def check_provider(base_url: str, key_file: Path | None, *, this_pc: bool = Fals
     host = _host(base_url)
     if host in NANOGPT_HOSTS or (host in LOCAL_HOSTS and this_pc):
         return
-    if key_for(base_url, {}, key_file) is not None:
+    if _saved_key(_key_name(base_url), key_file) is not None:
         return
     if host in LOCAL_HOSTS:
         raise PromptWriterError(
@@ -203,7 +232,7 @@ class _KeySafeRedirect(urllib.request.HTTPRedirectHandler):
         if _is_local(_host(newurl)) and not _is_local(_host(req.full_url)):
             raise PromptWriterError("The provider redirected to this computer or network; refused")
         follow = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if follow is not None and _host(newurl) not in _key_hosts(req.full_url):
+        if follow is not None and _key_name(newurl) not in _key_names(req.full_url):
             follow.remove_header("Authorization")
         return follow
 
@@ -395,32 +424,33 @@ def _prompt_version(name: str) -> tuple:
 
 
 def prompt_settings(settings, *, this_pc: bool, folder_file: Path | None) -> dict:
-    """``settings`` with the system prompt folder this request may read.
+    """``settings`` with the system prompt folder, if it may be read.
 
-    The folder comes from ComfyUI's settings, which any client can change. A browser
-    on this PC uses it as set. A request from another device may read only the folder
-    chosen on this PC (``save_prompt_folder``, kept in ``folder_file``): else the
-    settings it gets say why (``_settings_folder``), and nothing is looked at. Until
-    one was chosen, this PC's first use counts as the choice.
+    The folder comes from ComfyUI's settings, which any client can change. So only the
+    folder chosen on this PC (``save_prompt_folder``, kept in ``folder_file``) is read,
+    on this PC too: the prompt's name is a setting as well, and the text of the prompt
+    used is kept in the chats, which every device can read. For any other folder the
+    settings say why not (``_settings_folder``).
     """
     settings = dict(settings or {})
     settings.pop(_FOLDER_REFUSED, None)  # only ever set here, never read from the file
     folder = str(settings.get(SETTING_DIR) or "").strip()
     if not folder or folder_file is None:
         return settings
-    remembered = _remembered_folder(folder_file)
-    if this_pc:
-        if remembered is None:
-            _remember_folder(folder_file, folder)
+    if _same_folder(folder, _remembered_folder(folder_file)):
         return settings
-    if not _same_folder(folder, remembered):
-        settings[SETTING_DIR] = None
-        settings[_FOLDER_REFUSED] = FOLDER_ELSEWHERE_ERROR
+    settings[SETTING_DIR] = None
+    settings[_FOLDER_REFUSED] = FOLDER_NOT_CHOSEN_ERROR
+    if this_pc:  # a folder that can't be chosen says what is wrong with it
+        try:
+            _folder(folder)
+        except PromptWriterError as exc:
+            settings[_FOLDER_REFUSED] = str(exc)
     return settings
 
 
 def save_prompt_folder(folder_file: Path, folder: str) -> dict:
-    """Make ``folder`` the system prompt folder other devices may read; for this PC's own choice.
+    """Make ``folder`` the system prompt folder that is read; for this PC's own choice.
 
     It must be a folder on this PC (``_folder``); an empty one forgets the choice.
     """
@@ -1432,17 +1462,15 @@ def _comfy_chats_file(request) -> str | None:
 # --- aiohttp routes ---------------------------------------------------------
 
 
-def _key_hosts(base_url: str) -> frozenset:
+def _key_names(base_url: str) -> frozenset:
+    """The names a key for ``base_url`` is saved under."""
     check_url(base_url)
-    host = _host(base_url)
-    if not host:
-        raise PromptWriterError("The base URL has no host")
-    return NANOGPT_HOSTS if host in NANOGPT_HOSTS else frozenset({host})
+    return NANOGPT_HOSTS if _host(base_url) in NANOGPT_HOSTS else frozenset({_key_name(base_url)})
 
 
 def save_key(key_file: Path, base_url: str, key: str) -> dict:
     """Store (or, with an empty key, remove) the key for base_url's host. Never returns it."""
-    hosts = _key_hosts(base_url)
+    names = _key_names(base_url)
     key = (key or "").strip()
     if any(ch.isspace() for ch in key):
         raise PromptWriterError("An API key cannot contain spaces or line breaks")
@@ -1453,12 +1481,13 @@ def save_key(key_file: Path, base_url: str, key: str) -> dict:
         data = {}
     if not isinstance(data, dict):
         data = {}
+    replaced = names | {_host(base_url)}  # this PC's own address without a port, as up to 1.3.0
     data = {
-        k: v for k, v in data.items() if not (isinstance(k, str) and k.strip().lower() in hosts)
+        k: v for k, v in data.items() if not (isinstance(k, str) and k.strip().lower() in replaced)
     }
     if key:
-        for host in sorted(hosts):
-            data[host] = key
+        for name in sorted(names):
+            data[name] = key
     key_file.parent.mkdir(parents=True, exist_ok=True)
     tmp = key_file.with_name(key_file.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -1469,14 +1498,14 @@ def save_key(key_file: Path, base_url: str, key: str) -> dict:
 def key_status(base_url: str, *, env, key_file) -> dict:
     """Whether a key exists for base_url's host, and where it comes from. Never the key."""
     try:
-        hosts = _key_hosts(base_url)
+        names = _key_names(base_url)
     except PromptWriterError as exc:
         return {"error": str(exc)}
     host = _host(base_url)
     in_file = key_for(base_url, {}, key_file) is not None
     in_env = host in NANOGPT_HOSTS and bool(env.get(NANOGPT_ENV))
     source = "settings" if in_file else ("environment" if in_env else None)
-    return {"set": bool(source), "source": source, "host": sorted(hosts)[0]}
+    return {"set": bool(source), "source": source, "host": sorted(names)[0]}
 
 
 def register(
@@ -1589,7 +1618,7 @@ def register(
     @routes.post("/warp-studio/llm/prompt_folder")
     @guard
     async def _prompt_folder(request):
-        # Which folder other devices may read system prompts from: this PC decides.
+        # Which folder system prompts are read from: this PC decides.
         refused = elsewhere(request)
         if refused:
             return web.json_response({"error": refused}, status=403)

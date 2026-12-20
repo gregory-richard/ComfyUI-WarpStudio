@@ -289,7 +289,8 @@ class CivitaiClient:
                 tmp_path.replace(target_path)
                 return True
 
-            with Image.open(io.BytesIO(data)) as image:
+            # Only these: Pillow starts Ghostscript for PostScript, whatever the address ends in.
+            with Image.open(io.BytesIO(data), formats=["PNG", "JPEG", "WEBP", "GIF"]) as image:
                 if image.mode not in ("RGB", "RGBA"):
                     has_alpha = "A" in image.getbands()
                     image = image.convert("RGBA" if has_alpha else "RGB")

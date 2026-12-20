@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Security
+
+- **System prompts are read only from the folder you chose on the PC running ComfyUI.** With `--listen`, every device on your network can change ComfyUI's settings, the prompt folder and the chosen prompt included. If no folder had been chosen yet, opening the Prompt Writer on the PC made the one in the settings the folder other devices may read. And the PC itself read a changed folder: the text of the prompt it used went into your chats, which other devices can read. That way another device could get at `.txt` files anywhere on the PC. If the Prompt Writer now asks you to choose the folder, do it once in Settings on the PC running ComfyUI (empty the field, then enter it again)
+- **A shared workflow can no longer send your local AI server to an address.** The hidden node that asks the naming model took any message a workflow held, also one naming a picture by its address, which some AI servers then fetch: a page on your network, for example. It now takes only text
+- **A key saved for a model server on your PC opens only that server to other devices.** Once a key for `localhost` was saved, another device could have the Prompt Writer call any port on the PC. The key is now kept with its port. If you use such a server from another device, save its key once more on the PC running ComfyUI
+- **A preview picture can't start another program.** Pillow, which reads pictures, starts Ghostscript (if you have it) for a PostScript file, even one called `.png`. Previews that came with a model or from Civitai are now read only as PNG, JPEG, WEBP or GIF
+
 ## [1.3.0] - 2026-12-20
 
 Download a new model from its Civitai link with the name and folder filled in, name models with an AI you already run (LM Studio, Ollama, llama.cpp), and choose which listing a file belongs to. Base models have new, readable tags such as `z-image-turbo`: the next Rename dry run proposes to move your files into folders named after them. Nothing moves until you press Apply, and **saved workflows then need their LoRAs and models picked again**.

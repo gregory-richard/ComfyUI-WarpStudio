@@ -1054,7 +1054,9 @@ Both work inside ComfyUI's queue, so naming waits for your workflows and the oth
 round. Thinking is turned off; a server that ignores that gets room for it, and
 the thoughts are cut off. The server must be on this PC, since the questions hold
 your models' names. Its address and the two paths can be changed only in a browser on
-the PC running ComfyUI, and only a program named `llama-server` is ever started. If
+the PC running ComfyUI, and only a program named `llama-server` is ever started. The
+hidden node that asks the model takes only text, so a shared workflow can't have your
+server fetch a picture from an address. If
 llama.cpp fails, its log is `user/warp-studio/updater/llama-server.log`.
 
 #### Dry run, review, apply
@@ -1657,7 +1659,7 @@ lists** (the backend caches a model list for an hour).
 | `SystemPrompt` | one of the `.txt` files directly in `SystemPromptDir` |
 | `Temperature` | 0–2, default 0.6 |
 | `ReasoningEffort` | `none` … `max`, sent as `reasoning_effort`; empty (the default) sends nothing |
-| `SystemPromptDir` | Settings → Warp Studio → Prompt Writer. A full path on this PC, not a network share (a path that starts with two slashes or backslashes, in any mix). Choosing it in Settings on the PC running ComfyUI also saves it, through `POST /warp-studio/llm/prompt_folder`, as the folder other devices may read. A browser on another device gets the system prompts only from that folder, and a different value in ComfyUI's setting is refused with `Choose the system prompt folder in Settings on the PC running ComfyUI to use it from here.` Until one was chosen, this PC's first use counts as the choice |
+| `SystemPromptDir` | Settings → Warp Studio → Prompt Writer. A full path on this PC, not a network share (a path that starts with two slashes or backslashes, in any mix). Choosing it in Settings on the PC running ComfyUI also saves it, through `POST /warp-studio/llm/prompt_folder`, as the one folder system prompts are read from, on that PC and on other devices. Any other value in ComfyUI's setting, which every device on the network can change, is refused with `Choose the system prompt folder in Settings on the PC running ComfyUI. If it is already there, empty the field and enter it again.` |
 
 **Chats and versions:** the left rail lists the chats, newest first. Each version is
 one line, `v2` and its title (named by the title model while it is written: what it
@@ -1725,7 +1727,10 @@ host, so a workflow pointing at another server never receives your key.
 The node's key field saves the typed key for `base_url`'s host (both NanoGPT
 hosts at once) into `ComfyUI/user/warp-studio/llm_keys.json`; the browser can only
 ask whether a key is set. `NANOGPT_API_KEY` covers `nano-gpt.com` and `api.nano-gpt.com`;
-`ComfyUI/user/warp-studio/llm_keys.json` holds `{"host": "key"}` for others. Local
+`ComfyUI/user/warp-studio/llm_keys.json` holds `{"host": "key"}` for others. A key for this
+PC's own address is saved with the port (`localhost:1234`), because each port is another
+program: from another device it opens that port only. One saved without a port, as up to
+1.3.0, works only on the PC running ComfyUI; save it once more there to use it elsewhere. Local
 servers get no key unless the file names them, and this PC's own address (`localhost`, `127.0.0.1`, `::1`) is used without a saved key only from a browser on the PC running ComfyUI: from another device it answers that the address is the PC running ComfyUI, and asks for a key saved on that PC first. A key can be saved, and the system prompt folder chosen, only from that PC. Warp Studio never logs or returns a
 key and writes it only on **save key**.
 
@@ -1822,7 +1827,8 @@ Each action also checks its own input where it acts: Delete refuses a file
 outside the model folders it is given, the Civitai client fetches only Civitai
 over https (redirects of API calls included), the naming model is downloaded only
 from Hugging Face over https, and the Prompt Writer opens only `http:` and
-`https:` addresses (no `file:`, `ftp:` or `data:`).
+`https:` addresses (no `file:`, `ftp:` or `data:`). Previews are read only as PNG,
+JPEG, WEBP or GIF, whatever the file is called.
 
 The Prompt Writer sends only to NanoGPT, to `localhost` / `127.0.0.1` / `::1`
 (from a browser on this PC), or to a host you saved a key for through

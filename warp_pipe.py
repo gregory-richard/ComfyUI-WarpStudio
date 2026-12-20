@@ -2275,7 +2275,8 @@ def thumbnail_for(preview_path: str) -> str | None:
         return None
 
     try:
-        with Image.open(preview_path) as image:
+        # Only these: Pillow starts Ghostscript for PostScript, whatever the file is called.
+        with Image.open(preview_path, formats=["PNG", "JPEG", "WEBP", "GIF"]) as image:
             image.thumbnail((THUMBNAIL_SIZE, THUMBNAIL_SIZE))
             small = image.convert("RGB")
     except Exception as exc:
