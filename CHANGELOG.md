@@ -2,11 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.3.1] - 2026-12-20
+
+A security update. Two of the four fixes matter if you start ComfyUI with `--listen`, the other two if you use workflows or model packs from other people.
 
 ### Security
 
-- **System prompts are read only from the folder you chose on the PC running ComfyUI.** With `--listen`, every device on your network can change ComfyUI's settings, the prompt folder and the chosen prompt included. If no folder had been chosen yet, opening the Prompt Writer on the PC made the one in the settings the folder other devices may read. And the PC itself read a changed folder: the text of the prompt it used went into your chats, which other devices can read. That way another device could get at `.txt` files anywhere on the PC. If the Prompt Writer now asks you to choose the folder, do it once in Settings on the PC running ComfyUI (empty the field, then enter it again)
+- **System prompts are read only from the folder you chose on the PC running ComfyUI.** With `--listen`, every device on your network can change ComfyUI's settings, the prompt folder and the chosen prompt included. If no folder had been chosen yet, opening the Prompt Writer on the PC made the one in the settings the folder other devices may read. And the PC itself read a changed folder: the text of the prompt it used went into your chats, which other devices can read. That way another device could get at `.txt` files anywhere on the PC. If the Prompt Writer now asks you to choose the folder, do it once in Settings on the PC running ComfyUI (empty the field, then enter it again). With `--multi-user`, all users now share that one folder
 - **A shared workflow can no longer send your local AI server to an address.** The hidden node that asks the naming model took any message a workflow held, also one naming a picture by its address, which some AI servers then fetch: a page on your network, for example. It now takes only text
 - **A key saved for a model server on your PC opens only that server to other devices.** Once a key for `localhost` was saved, another device could have the Prompt Writer call any port on the PC. The key is now kept with its port. If you use such a server from another device, save its key once more on the PC running ComfyUI
 - **A preview picture can't start another program.** Pillow, which reads pictures, starts Ghostscript (if you have it) for a PostScript file, even one called `.png`. Previews that came with a model or from Civitai are now read only as PNG, JPEG, WEBP or GIF

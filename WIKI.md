@@ -1659,7 +1659,7 @@ lists** (the backend caches a model list for an hour).
 | `SystemPrompt` | one of the `.txt` files directly in `SystemPromptDir` |
 | `Temperature` | 0–2, default 0.6 |
 | `ReasoningEffort` | `none` … `max`, sent as `reasoning_effort`; empty (the default) sends nothing |
-| `SystemPromptDir` | Settings → Warp Studio → Prompt Writer. A full path on this PC, not a network share (a path that starts with two slashes or backslashes, in any mix). Choosing it in Settings on the PC running ComfyUI also saves it, through `POST /warp-studio/llm/prompt_folder`, as the one folder system prompts are read from, on that PC and on other devices. Any other value in ComfyUI's setting, which every device on the network can change, is refused with `Choose the system prompt folder in Settings on the PC running ComfyUI. If it is already there, empty the field and enter it again.` |
+| `SystemPromptDir` | Settings → Warp Studio → Prompt Writer. A full path on this PC, not a network share (a path that starts with two slashes or backslashes, in any mix). Choosing it in Settings on the PC running ComfyUI also saves it, through `POST /warp-studio/llm/prompt_folder`, as the one folder system prompts are read from, on that PC and on other devices, and for every user with `--multi-user`. Any other value in ComfyUI's setting, which every device on the network can change, is refused with `Choose the system prompt folder in Settings on the PC running ComfyUI. If it is already there, empty the field and enter it again.` |
 
 **Chats and versions:** the left rail lists the chats, newest first. Each version is
 one line, `v2` and its title (named by the title model while it is written: what it
