@@ -239,7 +239,9 @@ download, say) stops the run too, with an error that names the LoRA.
 
 The suggestion is drawn in grey rather than shown in a popover, so it never
 covers what you are typing, and it is filtered to the base model you have wired
-in. `Tab` takes it. Taking a LoRA that declares trigger words offers them
+in. `Tab` takes it. `Enter` stays a line break until you have walked the list with
+the arrows; then it takes the one you chose. A slash inside a word (`black/white`) or
+a second one (`// note`) starts no search. Taking a LoRA that declares trigger words offers them
 straight away as a second suggestion, so the common pair — add it, then say its
 word — is `Tab` twice and no dialog.
 
@@ -254,6 +256,7 @@ while you are only looking.
 | `/` | complete against the library, inline |
 | `Tab` | take the suggestion; on an existing tag, offer that LoRA's trigger words |
 | `↑` `↓` | walk the alternatives while a suggestion is showing |
+| `Enter` | take the suggestion you walked to; otherwise a line break |
 | `Ctrl+↑` `Ctrl+↓` | change the weight of the tag the caret is in, in steps of 0.1 |
 | `Ctrl+/` | comment the line, or every selected line, out or back in; a commented LoRA is off |
 | `Alt+↑` `Alt+↓` | move the line, which reorders when LoRAs are applied |
@@ -492,7 +495,7 @@ Go to **Settings → Warp Studio**, the groups that start with "Civitai":
 
 - API key (optional)
 - cache duration (how long `Check for Updates` shows saved results instead of checking again)
-- timeout/retries/request delay
+- timeout/retries/request delay (the pause comes only after a model that needed a request)
 - treat valid `.civitai.info` sidecars as installed models (enabled by default)
 - path source toggles (Comfy defaults, `extra_model_paths.yaml`, custom paths)
 - custom paths per model type
@@ -687,8 +690,8 @@ after a restart.
 - Downloads run one at a time, in a queue, with moves. A click while one runs shows
   a clock with **Cancel**. A click while another job runs (a check, a dry run, a
   rename, a metadata fetch, the naming model download) waits in the same slot, its
-  tooltip says `Waiting for the check` (or the dry run, and so on), and it starts
-  by itself when that job ends; the download takes the job slot before any job
+  tooltip says `Waiting for the check` (or the dry run, a delete, and so on), and it
+  starts by itself when that job ends; the download takes the job slot before any job
   started later. Cancel removes it. It is checked again when it starts: if a
   rename that was cut off still needs recovering, the row shows an error saying
   so. Only such a rename refuses a download.
@@ -702,6 +705,9 @@ after a restart.
 - The file is written as `<name>.part`, checked against the SHA-256 Civitai lists
   for it, and only then renamed into place. A wrong hash or an early stop deletes
   the `.part` and the row says so. An existing file is never overwritten.
+- A file that can't fit on the drive is refused before anything is written, with
+  both sizes. While a virus scanner still holds the finished file, the download
+  waits up to a minute for it; **Stop** ends the wait.
 - The file gets the name its row shows: the name the check gave the release. It
   goes into its base model's folder when that base has one there; otherwise it
   stays beside the version you have. A release with no name yet is named by the
@@ -832,7 +838,7 @@ uses it, so the name you see is the name the file gets.
 
 - A new release keeps the creator and title of your newest file of that model,
   when that file's name reads `creator - title - …`. The AI decides only the
-  version, and the code of a base the code table doesn't know yet. Without such a
+  version, and the code of a new base only when the tag rule gives none. Without such a
   file, the AI names it whole, as a download used to.
 - One AI call per model names all its new releases. Releases you are not
   interested in are not named.
@@ -1080,7 +1086,8 @@ llama.cpp fails, its log is `user/warp-studio/updater/llama-server.log`.
    name is under the current one, with the changed words marked. You can **Edit**
    any part, or **Ask again** to let the naming model name the model afresh on
    the next dry run. The checkbox decides whether a file is renamed: a file you
-   untick keeps its name, also in later dry runs, until you tick it again.
+   untick keeps its name, also in later dry runs, until you tick it again. This is
+   kept per file: a copy of it in another folder has its own checkbox.
 3. **Apply.** The button says what it will do, as in **Rename 12 · remove 2**,
    and asks once; **Apply** then renames the ticked rows and moves the extra
    copies to the Recycle Bin.
@@ -1092,8 +1099,9 @@ extra one. It is the line under the copy kept, and starts ticked (its name
 struck through) when the copies are the same Civitai file or have the same
 stored hash; untick it to keep both. An extra copy goes to
 the Recycle Bin with its `.civitai.info` and `.preview.png`, and its weights
-only when they are byte-identical to the kept copy's. Any other file of its name
-(an archive, a backup) stays where it is.
+only when they are byte-identical to the kept copy's. A copy that is really the
+kept file, reached through a link or a linked folder, is never removed. Any other
+file of its name (an archive, a backup) stays where it is.
 
 The naming model gets roughly three in four names exactly right on models it
 has not seen before. Read the list before you apply it.
@@ -1145,7 +1153,8 @@ to, and the Rename view offers **Finish** or **Undo** on the next start. A file
 that already has the new name is never overwritten, and a file Windows has
 locked (a model loaded right now) is skipped and reported. **Undo** puts back
 chained, swapped and three-way renames, and **Finish** can complete an
-interrupted Delete. While the journal waits, Scan and Check for Updates refuse to
+interrupted Delete. **Finish** also does what Apply does at its end: it remembers
+the names and updates the saved check. While the journal waits, Scan and Check for Updates refuse to
 start, because they would record the temporary names. Recovery, Delete and
 editing a rename decision each take the job slot while they run, so they cannot
 overlap a running job or each other: a second tab gets "busy".
@@ -1288,8 +1297,9 @@ such a library:
 
 The dry run lists each move as a line, "from → to · N files", or "N of M files"
 when Apply will move fewer (rows unticked or blocked). **Apply** creates the new
-folder and removes the old one once nothing is left in it but empty folders. A
-finished re-sort has no Undo. After an interrupted run, **Undo** puts the files
+folder and removes the old one once nothing is left in it but empty folders. No
+file moves to another drive (a tag folder can be a link to one): it gets its new
+name where it is. A finished re-sort has no Undo. After an interrupted run, **Undo** puts the files
 back and recreates the old folder, and removes only folders the run made; the
 rename log (above) records every move.
 
@@ -1324,7 +1334,8 @@ Under **Settings → Warp Studio** (the groups that start with "Civitai"):
 - **Cache duration** — how long **Check for Updates** asks before checking the
   saved results again. Changing **Model Scope**, adding or removing model files,
   or **Check again** in the ⓘ runs a real check inside that window without asking.
-- **Timeout, retries, delay between models** — for slow or rate-limited runs.
+- **Timeout, retries, delay between models** — for slow or rate-limited runs. The
+  delay comes only after a model that needed a request.
 - **Treat `.civitai.info` as installed** — count a valid orphan sidecar as an
   installed version, so a model you deleted but still track keeps reporting
   updates. On by default.
@@ -1520,6 +1531,11 @@ discards half of what the LoRA does. Leave it on unless you have a reason.
 Encode the prompt **after** the LoRAs are applied — take this node's `clip`
 output into your text encoder, not the CLIP straight from the loader.
 
+**Editing the prompt does not reload the model.** ComfyUI loads a patched model
+again whenever its patches are new to it. The node gives the same LoRAs at the
+same weights on the same model the same identity, so only a change to a LoRA, its
+weight or its file loads the model again.
+
 `loras` is the same input older workflows kept their list in, so one saved
 before the box was shown finds its LoRAs already where they belong.
 
@@ -1597,7 +1613,8 @@ Both go to the Send that was active when the run was queued, by its name, even
 if you switch to another workflow tab while it runs. They live in the page only: they are
 not saved with the workflow, mark nothing modified and leave no undo step, stay
 until the page is reloaded, and the temp files they point at are gone after a
-ComfyUI restart anyway. The live preview needs ComfyUI started with
+ComfyUI restart anyway. An undo or a switch of workflow tabs keeps them, also on Warp
+Compare and Save Image (Civitai). The live preview needs ComfyUI started with
 `--preview-method auto`. The view is a DOM widget, so it works in the classic
 canvas renderer and in Nodes 2.0 (Vue nodes).
 
@@ -1708,8 +1725,10 @@ that node writes, and has a green dot when one finished unseen. While it writes,
 the card shows waiting, thinking or writing, the seconds and an estimate of the tokens
 so far, the model's thinking as it comes (for models that send it) and the prompt as it
 is written; a finished version keeps the thinking, folded. A failed request shows a red
-card with **Retry**; it is kept with the chat until it is retried, taken back or the chat
-is deleted, and **Retry** uses the current settings.
+card with **Retry**; it is kept with the chat (up to 20 of them, shown one at a time, the
+newest first) until it is retried, taken back or the chat is deleted, and **Retry** uses the
+current settings. A request you stop goes back into the input, or, when you have typed
+something else there meanwhile, stays as a `Stopped` card with the same buttons.
 
 **Storage:** chats are saved in the ComfyUI user folder as
 `warp_studio_prompt_chats.json`, never in a workflow or in images. A save is merged
@@ -2353,6 +2372,7 @@ web/
   size_presets.js     matching an old preset label to a new one
   warp_send.js        Warp Send's activation and slider, Warp Select, the preview mirror
   warp_route.js       which Send is active, and whether the route can run
+  workflow_tab.js     which workflow tab is on screen, and a key that finds a node again after an undo
   docs/*.md           the per-node help ComfyUI shows behind the ? button
 WIKI.md               this documentation
 tests/                pytest, no ComfyUI required
@@ -2543,7 +2563,7 @@ The panel has two layers: a backend service (`comfy_updater/`) and a frontend si
 - `jobs.py`: thread-based background job manager, result grouping, sorting, and the group outline
 - `updater_service.py`: scan/check pipeline for one model file at a time
 - `path_resolver.py`: resolve Comfy roots + `extra_model_paths.yaml` + custom roots, discover model files and orphan sidecars
-- `hashing.py`: SHA256 file hashing
+- `hashing.py`: SHA256 file hashing, and the hashes kept by path, size and change time in `user/warp-studio/updater/hashes.json`, so an unchanged file is read once
 - `civitai_client.py`: Civitai API client with retries, preview download, and video frame extraction
 - `sidecar.py`: sidecar file read/write helpers and corrupt-file quarantine
 - `config_store.py`: persistent settings in `user/warp-studio/updater/config.json`
@@ -2582,7 +2602,7 @@ downloads a new model from its link.
 1. UI starts scan/check job via backend route.
 2. Job manager launches a worker thread.
 3. Updater service enumerates model files.
-4. Service identifies files (sidecar ids, stored hash, or a fresh hash) and queries Civitai.
+4. Service identifies files (sidecar ids, stored hash, kept hash, or a fresh hash) and queries Civitai.
 5. Sidecar files are updated.
 6. Job output is polled by UI and rendered as result cards.
 7. A finished check is written to `user/warp-studio/updater/last_check.json`; a check

@@ -2,6 +2,63 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+A full review of the code: many fixes, and less waiting in the places that waited for nothing.
+
+### Security
+
+- **The Gallery no longer downloads a file Civitai's scan flagged.** Updates and the new-model box refused one already; Download on a Gallery card did not look
+
+### Changed
+
+- **Editing the text in Prompt + LoRAs no longer reloads the model.** ComfyUI took the model for a new one after every edit and loaded all its weights again. Now it loads them again only when a LoRA, its weight or its file changes
+- **Enter in a LoRA or prompt box is a line break again.** After a `/`, Enter took the grey suggestion, so a `// note` or `//// Section` line could put a LoRA you never chose into the text. Enter now takes a suggestion only once you have walked the list with the arrows; Tab takes it as before. A slash inside a word (`black/white`) or a second one starts no search
+- **A model file is read for its hash once.** Files Civitai doesn't know (your own trainings), or that it couldn't be asked about, were read again by every check, minutes for a checkpoint. The hashes are now kept in `hashes.json` in the updater's data folder until a file changes; **Force rehash** still reads everything
+- **Checks are faster**: the delay between models comes only after a model that needed a request, and large libraries are listed and saved faster
+- **The Gallery search stays quick with thousands of cards**
+- **Renaming a large library is much faster**: applying 1,000 models took 19 seconds and now takes about 4, and Undo after an interrupted run went from minutes to seconds
+- **A base model the table doesn't know gets its tag by the rule the table follows** ("Krea 5" becomes `krea-5`), as the new-model box suggests it. Before, the naming model made one up. It is still marked as new, for you to check
+- **A download that can't fit on the drive is refused before it starts**, with both sizes. The same goes for Archive and Unarchive
+
+### Fixed
+
+- **Rename could move the only copy of a model to the Recycle Bin.** When the copy to keep was a link to the other one, or both paths led through a linked folder to the same file, removing the "extra copy" removed the real file. Such a copy is now kept, and the panel says why
+- **Rename**
+  - When a file is locked in the middle of a rename and the others can't go back, Finish and Undo are offered for them. Before, they stayed half renamed and nothing remembered it
+  - Finish after an interrupted Apply now also remembers the names and updates the saved check, as Apply does. An interrupted swap of two names can be finished too
+  - A virus scanner that holds the journal for a moment no longer stops Apply
+  - A copy marked for removal no longer blocks the good name for the copy that stays, which took a second dry run
+  - Nothing is planned to move to another drive, which could never work. Such files are renamed where they are
+  - Unticking a file no longer unticks its copies in other folders
+  - The warning about two models with the same name lists only models that really clash
+- **Downloads**
+  - A finished download no longer fails because a virus scanner is still reading it: it waits up to a minute, and Stop ends the wait
+  - A click on Download while a delete runs waits for it instead of failing
+  - After a power cut, a file under its final name is complete
+  - A job that couldn't start no longer blocks every later one until ComfyUI is restarted
+- **Updates and Gallery**
+  - When the panel loses contact with ComfyUI it keeps trying instead of giving up after a few seconds
+  - Starting a check keeps the base filters you had ticked
+  - A double-click on a row's Delete no longer confirms the question it just asked
+  - Esc in the search closes the field and keeps its text. Before, the text was gone while the list stayed filtered by it
+  - Checkpoints and diffusion models carry their own label in the Gallery instead of `LoRA`, and two files of the same name in both folders each get a card
+  - Open in Explorer, the settings and Choose source no longer hold up ComfyUI while a sleeping drive answers
+- **Choose source** takes a link without `https://`, finds Hugging Face files with spaces or special characters in their names, stops reading the file when you close the box, and links a file even when its old preview is in use
+- **Prompt + LoRAs**
+  - "Move into the list" switched on LoRAs you had commented out. They now arrive switched off
+  - The Gallery recognises a LoRA whose tag holds a folder or `.safetensors`, and each of several tags on one line. A click there changes only that LoRA
+  - The search after a `/` also opens when you type on quickly while ComfyUI is busy
+- **Prompt Writer**
+  - An image is no longer lost when you remove another one while it uploads
+  - A failed request is no longer deleted by the next one you send, and a request you stop stays in the chat when you have already typed something else
+  - What you type before the chats are loaded is kept
+  - Send to ComfyUI is one step of undo, and undo no longer leaves the node green
+  - Stop pressed right after sending really keeps the request from going out
+  - A key file that can't be read is no longer overwritten by the next key you save, and one saved by an editor with a byte order mark is read
+  - A model server on your own PC is reached directly also when Windows has a proxy set. The same goes for naming, which asks ComfyUI's own queue
+- **Warp Send, Warp Compare and Save Image (Civitai)** keep what they showed after an undo or a switch of tabs, activating a Send is one step of undo, and with more than 32 runs queued the first ones keep their before image
+
 ## [1.3.1] - 2026-12-20
 
 A security update. Two of the four fixes matter if you start ComfyUI with `--listen`, the other two if you use workflows or model packs from other people.

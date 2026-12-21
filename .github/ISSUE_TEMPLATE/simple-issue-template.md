@@ -1,6 +1,6 @@
 ---
 name: Bug report or question
-about: Something in the Civitai Updater panel is wrong, or you are not sure how it should behave.
+about: Something in Warp Studio is wrong, or you are not sure how it should behave.
 title: ''
 labels: ''
 assignees: ''
@@ -9,23 +9,24 @@ assignees: ''
 
 ## What happened
 
-<!-- What you did, what you expected, and what the panel showed instead. -->
+<!-- What you did, what you expected, and what you saw instead. -->
 
 ## Setup
 
-- Civitai Updater version (`version` in `pyproject.toml`, or the Registry listing):
+- Warp Studio version (`version.txt`, or the ComfyUI Manager):
 - ComfyUI version and how it is run (portable, Manager, manual, Docker):
 - OS:
-- Do you use an API key? (yes / no)
+- Where it happened (a node, the Gallery, Updates, Issues, Rename, the Prompt Writer):
 
 ## Console output
 
-<!-- Paste the lines that start with "Civitai updater:" from the ComfyUI
-     terminal, and any errors from the browser console (F12). -->
+<!-- Paste what the ComfyUI terminal printed around that time, and any errors
+     from the browser console (F12). Remove API keys and paths you want to keep
+     to yourself. -->
 
 ```
 ```
 
 ## Screenshot
 
-<!-- For anything visual in the panel. Feel free to blur model names. -->
+<!-- For anything visual. Feel free to blur model names. -->
