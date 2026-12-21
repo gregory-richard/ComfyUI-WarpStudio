@@ -507,6 +507,12 @@ class ModelActionsTests(_Library):
         self.assertEqual(request.file_name, "glowV2.safetensors")
         self.assertTrue((self.ill / "glowV2.safetensors").is_file())
 
+    def test_without_a_name_the_base_the_versions_own_name_writes_out_gives_the_folder(self) -> None:
+        self.client.versions["202"] = version_202(name="v2.0 Ideogram4.6", baseModel="Other")
+        self.run_one(self.updates_request())
+        self.assertTrue((self.root / "ideogram-4.6" / "glowV2.safetensors").is_file())
+        self.assertFalse((self.root / "other").exists())
+
     def test_a_release_without_a_stored_name_is_named_by_the_ai(self) -> None:
         self.generator = FakeGenerator(ANSWER)
         names = ReleaseNameStore(self.data, self.base_codes)
@@ -1152,6 +1158,15 @@ class NewModelDownloadTests(_Library):
         self.client.versions["202"] = version
         self.client.models["101"]["modelVersions"][0] = version
         self.run_one(self.new_request(new_name={**self.name, "baseModel": "Illustrious"}))
+        self.assertIsNone(self.base_codes.code("Demo Base 9"))
+
+    def test_a_tag_the_versions_name_gave_is_not_learned_for_the_listings(self) -> None:
+        # Started before the box had a name: only the tag it showed, and that came from the version's name.
+        version = version_202(name="v2 Ideogram4.6", baseModel="Demo Base 9")
+        self.client.versions["202"] = version
+        self.client.models["101"]["modelVersions"][0] = version
+        self.run_one(self.new_request(new_name={"tag": "ideogram-4.6", "own": None}))
+        self.assertTrue((self.ill / "maker - glow - v2 ideogram4.6 (ideogram-4.6).safetensors").is_file())
         self.assertIsNone(self.base_codes.code("Demo Base 9"))
 
     def test_a_folder_renamed_while_it_waited_is_not_made_again(self) -> None:

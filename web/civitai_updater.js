@@ -1060,6 +1060,7 @@ function openNewModel() {
       takeRequest(data, `version:${payload.versionId}`, "Downloading\u2026");
     },
     stop: stopDownload,
+    show: showInUpdates,
     records: () => [...state.downloads.values()],
     mature: () => state.matureMode,
     hasKey: () => Boolean(String(getSetting(SETTINGS.apiKey, "") || "").trim()),
@@ -1092,6 +1093,47 @@ function tellNewModels() {
     if (was === "error" || record.state !== "error" || was === undefined) continue;
     setStatus(`Could not download ${record.fileName || record.name}: ${record.error}`, "error");
   }
+}
+
+/* Show in Updates, from the new-model box: a model's card, on whichever page it is. A folded
+   band or a filter that hides it gives way, in that order. */
+async function showInUpdates(modelId) {
+  const find = String(modelId);
+  state.resultMode = "updates";
+  applyResultMode();
+  const found = () => state.resultItems.find((item) => String(item.modelId) === find && !item.helperFile);
+  // A refresh may take the first answer's place.
+  if (!(await loadResultPage(true, { find })) && !(await loadResultPage(true, { find }))) return;
+  if (!found() && state.collapsed.size) {
+    state.collapsed.clear();
+    await loadResultPage(true, { find });
+  }
+  // Nothing ticked sends no filter either, so the ticks are asked, not filterParams().
+  const allTicked = selectsAll(state.filterTypes, state.facets.modelTypes) && selectsAll(state.filterBases, state.facets.baseModels);
+  if (!found() && !allTicked) {
+    state.filterTypes = [...state.facets.modelTypes];
+    state.filterBases = [...state.facets.baseModels];
+    await onFiltersChanged({ find });
+  }
+  if (state.resultMode !== "updates") return;
+  const item = found();
+  if (!item) {
+    setStatus(state.matureMode === "hide"
+      ? "Its card is hidden: Mature content is set to Hide."
+      : "It has no card in Updates since the last check.", "error");
+    return;
+  }
+  requestAnimationFrame(() => {
+    const card = [...state.resultsEl.querySelectorAll(".cu-u-card")].find((el) => el.dataset.cardKey === cardKey(item));
+    const scroller = card && findScroller(card, getComputedStyle);
+    if (!scroller) return;
+    const box = card.getBoundingClientRect();
+    scroller.scrollTop += box.top - scroller.getBoundingClientRect().top - Math.max(0, (scroller.clientHeight - box.height) / 2);
+    card.tabIndex = -1;
+    card.focus({ preventScroll: true });
+    card.classList.add("cu-found");
+    card.addEventListener("animationend", () => card.classList.remove("cu-found"), { once: true });
+  });
 }
 
 /* Check for Updates while the saved results are fresh asks first, in a box over
@@ -1758,7 +1800,8 @@ function pollJob(jobId) {
   }, POLL_MS);
 }
 
-async function loadResultPage(force, { quiet = false } = {}) {
+/* `find`: a model id, for the page its card is on. True once a page is drawn. */
+async function loadResultPage(force, { quiet = false, find = "" } = {}) {
   const requestSeq = ++state.resultRequestSeq;
   // The Rename and Gallery views have no result pages; switching back loads
   // them. The Updates and Issues counts (and their filter options) still load.
@@ -1776,7 +1819,7 @@ async function loadResultPage(force, { quiet = false } = {}) {
     state.resultTotal = 0;
     state.resultOffset = 0;
     renderResults();
-    return;
+    return true;
   }
   // A refresh during a check is quiet: the thin bar stays off, so nothing twitches.
   if (!quiet) setLoading("results", true);
@@ -1795,6 +1838,7 @@ async function loadResultPage(force, { quiet = false } = {}) {
     const filters = filterParams();
     for (const [key, value] of filters) query.append(key, value);
     for (const key of state.collapsed) query.append("collapsed", key);
+    if (find) query.append("find", find);
     const data = await getJson(`/warp-studio/updater/jobs/${jobId}/items?${query.toString()}`);
     if (requestSeq !== state.resultRequestSeq) return;
     state.resultItems = Array.isArray(data.items) ? data.items : [];
@@ -1817,15 +1861,14 @@ async function loadResultPage(force, { quiet = false } = {}) {
     // so fetch it again under the one the menus now show.
     if (JSON.stringify(filterParams()) !== JSON.stringify(filters)) {
       state.pageOffset = 0;
-      await loadResultPage(true, { quiet });
-      return;
+      return await loadResultPage(true, { quiet, find });
     }
     if (state.resultTotal > 0 && state.resultOffset >= state.resultTotal) {
       state.pageOffset = Math.max(0, Math.floor((state.resultTotal - 1) / state.pageSize) * state.pageSize);
-      await loadResultPage(true, { quiet });
-      return;
+      return await loadResultPage(true, { quiet, find });
     }
     renderResults();
+    return true;
   } catch (error) {
     // Asked about an old check: its loss says nothing of the one shown now.
     if (requestSeq !== state.resultRequestSeq || jobId !== state.checkJobId) return;
@@ -3133,14 +3176,14 @@ function sharedFilter() {
   return { types: pick(state.filterTypes, state.facets.modelTypes), bases: pick(state.filterBases, state.facets.baseModels) };
 }
 
-async function onFiltersChanged() {
+async function onFiltersChanged({ find = "" } = {}) {
   state.pageOffset = 0;
   renderFilters();
   // The Rename list (and so its tab count) follows the filters even while hidden.
   state.renameView?.render();
   if (state.galleryLoaded) state.galleryView?.render();
   if (state.resultMode === "rename" || state.resultMode === "gallery") await loadModeCounts();
-  else await loadResultPage(true);
+  else await loadResultPage(true, { find });
 }
 
 /* The Updates and Issues counts under the filters, while Rename is shown. */
@@ -6448,8 +6491,9 @@ function injectStyles() {
     }
 
     /* ---- Motion ----
-       Three moments only: results arriving, a card settling from provisional
-       to checked, and a caret turning. Nothing else moves. */
+       Four moments only: results arriving, a card settling from provisional
+       to checked, the card Show in Updates leads to, and a caret turning.
+       Nothing else moves. */
 
     @keyframes cu-rise {
       from { opacity: 0; transform: translateY(6px); }
@@ -6475,6 +6519,14 @@ function injectStyles() {
     .cu-item.cu-settled {
       animation: cu-rise 220ms cubic-bezier(0.2, 0.7, 0.3, 1) backwards,
                  cu-settle 900ms ease-out 220ms backwards;
+    }
+
+    @keyframes cu-found {
+      0%, 40% { border-color: var(--cu-red); background: rgba(255, 75, 62, 0.07); }
+    }
+
+    .cu-results .cu-item.cu-u-card.cu-found {
+      animation: cu-found 1800ms ease-out;
     }
 
     @keyframes cu-ignite {

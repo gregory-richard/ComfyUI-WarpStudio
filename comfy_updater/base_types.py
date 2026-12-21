@@ -29,6 +29,8 @@ _WHITESPACE = re.compile(r"\s+")
 _NOT_IN_TAG = re.compile(r"[^a-z0-9.\-]")
 _DASHES = re.compile(r"-{2,}")
 _NOT_ALNUM = re.compile(r"[^a-z0-9]")
+_NAME_PART = re.compile(r"[a-z]+|\d+(?:\.\d+)*")
+_GLUED_NUMBER = re.compile(r"([a-z]{2}\d)(\d)(?![\d.])")  # "ideogram46" for "ideogram4.6"
 
 
 @dataclass(frozen=True)
@@ -106,6 +108,83 @@ def type_by_tag(tag: str | None) -> BaseType | None:
 
 def all_types() -> tuple[BaseType, ...]:
     return _TYPES
+
+
+def _name_parts(text: str) -> tuple[str, ...]:
+    """A name's words and numbers: "Flux.2 Klein 9B" -> flux, 2, klein, 9, b. "4.0" counts as "4"."""
+    text = _GLUED_NUMBER.sub(r"\1.\2", text.lower())
+    return tuple(re.sub(r"(\.0+)+$", "", part) for part in _NAME_PART.findall(text))
+
+
+def _numbered_names() -> tuple[tuple[tuple[str, ...], str, BaseType], ...]:
+    """(parts, base, type) of every way to write a downloadable type with its number.
+
+    A number after a "v" is left out: "Pony v7" may be the seventh version of a Pony LoRA.
+    """
+    names: dict[tuple[str, ...], tuple[str, BaseType]] = {}
+    for base_type in _TYPES:
+        if not base_type.local or not base_type.bases:
+            continue
+        for name, base in [*((base, base) for base in base_type.bases),
+                           (base_type.label, base_type.bases[0]), (base_type.tag, base_type.bases[0])]:
+            parts = _name_parts(name)
+            numbers = [at for at, part in enumerate(parts) if part[0].isdigit()]
+            if numbers and numbers[0] > 0 and parts[numbers[0] - 1] != "v":
+                names.setdefault(parts, (base, base_type))
+    return tuple((parts, base, base_type) for parts, (base, base_type) in names.items())
+
+
+_NUMBERED_NAMES = _numbered_names()
+
+
+def _places(parts: tuple[str, ...], text: tuple[str, ...]) -> list[tuple[int, int]]:
+    """Where ``parts`` stand in ``text``, in a row, as (start, end)."""
+    size = len(parts)
+    return [(at, at + size) for at in range(len(text) - size + 1) if text[at : at + size] == parts]
+
+
+def base_written_in(version_name: str, base_model: str) -> str:
+    """The base a version's own name writes out with its number, when it is another than Civitai's; else "".
+
+    "v1.0 Ideogram4.6" listed as Other is Ideogram 4.6: an uploader picks "Other" while Civitai
+    has no entry for a new base. "" too when the name says two bases, says Civitai's as well,
+    or says less than Civitai does ("Flux.1 v2" listed as Flux.1 Krea).
+    """
+    text = _name_parts(version_name or "")
+    if not text or not base_model:
+        return ""
+    found = [
+        (start, end, parts, base, base_type)
+        for parts, base, base_type in _NUMBERED_NAMES
+        for start, end in _places(parts, text)
+        # "Krea 2 1": which of the two numbers is the base's is not certain.
+        if not (end < len(text) and text[end].isdigit() and parts[-1].isdigit())
+    ]
+    # The longest name at a place: "Flux.2 Klein 9B Base", not the "Flux.2 Klein 9B" in it.
+    longest = [
+        hit for hit in found
+        if not any(other[0] <= hit[0] and hit[1] <= other[1] and other[1] - other[0] > hit[1] - hit[0] for other in found)
+    ]
+    if len({hit[4].tag for hit in longest}) != 1:
+        return ""
+    _start, _end, parts, base, base_type = max(longest, key=lambda hit: len(hit[2]))
+    listed = type_of(base_model)
+    if listed is base_type:
+        return ""
+    names = [base_model, *((listed.label, listed.tag, *listed.bases) if listed else ())]
+    own = [_name_parts(name) for name in names]
+    if any(_places(name, text) for name in own if name):
+        return ""
+    if any(all(_says_less(part, name) for part in parts) for name in own):
+        return ""
+    if len(parts) == 2 and "." not in parts[1] and any(parts[0] in name for name in own):
+        return ""  # "Krea 2" listed as Flux.1 Krea: maybe its second version
+    return base
+
+
+def _says_less(part: str, name: tuple[str, ...]) -> bool:
+    """Whether a name has the part, or a closer number: "4" for "4.6"."""
+    return part in name or (part.isdigit() and any(other.startswith(f"{part}.") for other in name))
 
 
 def group_label(base_model: str | None) -> str:

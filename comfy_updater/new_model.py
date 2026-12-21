@@ -29,6 +29,7 @@ from .download_target import (
     _new_home,
     home_rows,
     inside_roots,
+    release_base,
     release_rows,
     stem_taken,
     walk_models,
@@ -369,7 +370,7 @@ def _linked_model(client, url: str) -> tuple[dict, str]:
 def _version_entry(client, model, version, types, library, have, mine, base_codes) -> dict:
     """One version for the box. ``have``: the user's files of it or of the same hash; ``mine``: those of this model."""
     version_id = str(version["id"])
-    base_model = _text(version.get("baseModel"))
+    base_model = release_base(version, base_codes)
     tag, new_tag = tag_of(base_codes, base_model)
     preview, preview_type = _first_preview(version)
     variants = [{"versionId": own.version_id, "sha256": own.sha256} for own in mine]
@@ -496,7 +497,7 @@ def propose(
     file = (file_by_id(version, file_id) if file_id else pick_file(version)) if version else None
     if version is None or file is None:
         return None
-    base_model = _text(version.get("baseModel"))
+    base_model = release_base(version, base_codes)
     tag, new_tag = tag_of(base_codes, base_model)
     result = {"tag": tag, "baseModel": base_model, "uploader": _uploader(model), "flags": [], "note": ""}
     if model_type not in RENAME_TYPES:
@@ -578,7 +579,7 @@ def _ai_row(model, version, file, model_type, own, generator, should_stop, store
 
 def _plain_parts(model: dict, version: dict, file: dict, model_type: str, base_codes) -> NameParts:
     """Civitai's creator, title and version in the scheme's shape, with no words judged."""
-    base_model = _text(version.get("baseModel"))
+    base_model = release_base(version, base_codes)
     met = base_codes.met()
     vocabulary = base_vocabulary([base_model, *met, *(tag for tag in met.values() if tag)])
     words = _text(version.get("name"))

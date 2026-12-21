@@ -9,13 +9,17 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 from .download_target import AiName, NamedRelease
 from .naming_scheme import NameParts, assemble
 from .rename_store import _as_dict, _clean, _JsonStore
 
 RELEASE_NAMES_FILENAME = "release_names.json"
+# Raised when the checks on a name change what a release is called. A name made under older rules
+# is used until the next check, which names the release again. 2: bases written out in a version's
+# name, words left out of a version.
+NAMING_RULES = 2
 _FIELDS = ("creator", "title", "version", "precision", "base")
 
 
@@ -33,8 +37,18 @@ class ReleaseNameStore(_JsonStore):
         self._write({"names": dict(sorted(self._names.items()))})
 
     def has(self, version_id: str | int) -> bool:
+        """Whether the release has a name made under today's rules."""
         with self._lock:
-            return _clean(version_id) in self._names
+            return self._names.get(_clean(version_id), {}).get("rules", 0) >= NAMING_RULES
+
+    def drop(self, version_ids: Iterable[str | int]) -> None:
+        """Forget the names of releases that get none any more."""
+        with self._lock:
+            gone = {_clean(version_id) for version_id in version_ids} & self._names.keys()
+            for version_id in gone:
+                del self._names[version_id]
+            if gone:
+                self._save()
 
     def put(self, model_id: str | int, names: dict[str, NamedRelease]) -> None:
         """Keep these releases' names (one write); a release named before is renamed."""
@@ -50,6 +64,7 @@ class ReleaseNameStore(_JsonStore):
                     "base": named.parts.base,
                     "baseModel": named.base_model,
                     "namedAt": stamp,
+                    "rules": NAMING_RULES,
                 }
             self._save()
 
@@ -93,4 +108,6 @@ def _record(record) -> dict:
     for field in ("modelId", "baseModel", "namedAt"):
         value = record.get(field)
         cleaned[field] = value if isinstance(value, str) else ""
+    rules = record.get("rules")
+    cleaned["rules"] = rules if isinstance(rules, int) else 1
     return cleaned

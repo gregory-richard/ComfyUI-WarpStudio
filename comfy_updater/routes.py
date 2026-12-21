@@ -300,6 +300,7 @@ def register_routes(
             job_id, offset=offset, limit=limit, mode=mode,
             model_types=model_types, base_models=base_models, sort=sort, show_hidden=show_hidden,
             group_by=group_by, then_by=then_by, mature=mature, collapsed=collapsed,
+            find=request.query.get("find", "").strip(),
         ))
         if not result:
             return web.json_response({"error": "job not found"}, status=404)
@@ -2340,10 +2341,15 @@ def _register_model_action_routes(
     @_guarded
     async def get_downloads(request):  # noqa: ARG001
         active = job_manager.get_active()
+        records = queue.snapshot()
+        for record in records:
+            if record["source"] == "new" and record["state"] == "done":
+                # The box that asked for it says which versions it did not replace.
+                record["alsoHere"] = job_manager.versions_beside(record["modelId"], record["versionId"])
         return web.json_response(
             {
                 "jobId": active.id if _is_model_download(active) else None,
-                "requests": queue.snapshot(),
+                "requests": records,
                 "canTrash": send2trash_available(),
             }
         )

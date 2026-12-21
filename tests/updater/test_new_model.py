@@ -255,6 +255,13 @@ class LookTests(_Folders):
 
     # --- what the user has ---------------------------------------------------------
 
+    def test_a_base_the_versions_own_name_writes_out_wins_over_civitais_field(self) -> None:
+        self.home(self.loras / "ideogram-4.6", "ideogram-4.6")
+        found = self.look(listing([release(502, "v1.0 Ideogram4.6", base="Other")]))
+        version = found["versions"][0]
+        self.assertEqual(("ideogram-4.6", "Ideogram 4.6", False), (version["tag"], version["baseModel"], version["newTag"]))
+        self.assertEqual(str(self.loras / "ideogram-4.6"), version["files"][0]["place"]["path"])
+
     def test_the_very_file_is_found_by_its_hash_under_any_listing(self) -> None:
         sha = "ab" * 32
         path = self.mine(self.loras / "krea-2", "repost - swl - v1 (krea-2)", 9001, sha=sha.upper(), model_id=77)
@@ -421,6 +428,13 @@ class ProposeTests(_Folders):
 
         self.assertEqual("v2 pruned", version_for(fp="fp16"))
         self.assertEqual("v2 fp16 pruned", version_for())
+
+    def test_the_tag_is_the_base_the_versions_name_writes_out(self) -> None:
+        model = listing([release(502, "v1.0 Ideogram4.6", base="Other")])
+        # Without a naming model the version stays Civitai's words, base and all.
+        for generator, words in ((None, "v1 ideogram4.6"), (FakeGenerator("title: soft window light\noriginal:\nversion 1: v1"), "v1")):
+            name = self.propose(model, generator=generator)
+            self.assertEqual((words, "ideogram-4.6", "Ideogram 4.6"), (name["version"], name["tag"], name["baseModel"]))
 
     def test_a_naming_model_that_fails_costs_only_its_name(self) -> None:
         name = self.propose(generator=FakeGenerator(NamingModelError("out of memory")))

@@ -544,6 +544,106 @@ class NamingTests(unittest.TestCase):
         self.assertFalse(row["selected"])
         self.assertNotIn("newFolder", row)
 
+    def test_a_base_written_out_in_the_version_name_needs_no_meeting(self) -> None:
+        # Civitai has no "Ideogram 4.6" for the uploader to pick yet; this library has met only 4.0.
+        self.base_codes.learn("Ideogram 4.0", "ideogram-4.0")
+        write_entry(self.lora, "maker - lens - v1 (other)", 600, 6001, "gg", base="Other")
+        models = {600: live_model(600, "Lens", "maker", "LORA", [
+            live_version(6001, "v1.0 Ideogram4.6", "Other", [live_file(1, "gg")]),
+        ])}
+        _summary, rows = self.dry_run(models, FakeGenerator({"Lens": "title: lens\noriginal:\nversion 1: v1"}))
+        row = self.row(rows, "maker - lens")
+        self.assertEqual("maker - lens - v1 (ideogram-4.6)", row["newStem"])
+        self.assertEqual(("Ideogram 4.6", "Other", "version-name"), (row["baseModel"], row["civitaiBaseModel"], row["baseFrom"]))
+        self.assertEqual([], row["flags"])
+
+    def test_the_named_base_is_left_out_of_the_version(self) -> None:
+        write_entry(self.lora, "maker - lens - v1 (other)", 600, 6001, "gg", base="Other")
+        models = {600: live_model(600, "Lens", "maker", "LORA", [
+            live_version(6001, "v1.0 Ideogram4.6", "Other", [live_file(1, "gg")]),
+        ])}
+        generator = FakeGenerator({"Lens": ["title: lens\noriginal:\nversion 1: v1 ideogram4.6",
+                                            "title: lens\noriginal:\nversion 1: v1"]})
+        _summary, rows = self.dry_run(models, generator)
+        self.assertIn('"ideogram4.6" is a base model name', generator.messages[1])
+        self.assertEqual("maker - lens - v1 (ideogram-4.6)", self.row(rows, "maker - lens")["newStem"])
+
+    def face_swap(self, name: str = "H3 Face Motion v1.0") -> dict:
+        write_entry(self.lora, "maker - face swap (minimax-h3)", 700, 7001, "hh", base="MiniMax H3")
+        return {700: live_model(700, "Face Swap", "maker", "LORA", [
+            live_version(7001, name, "MiniMax H3", [live_file(1, "hh")]),
+        ])}
+
+    def test_words_left_out_of_a_version_are_asked_about_once(self) -> None:
+        models = self.face_swap()
+        generator = FakeGenerator({"Face Swap": ["title: face swap\noriginal:\nversion 1: v1",
+                                                 "title: face swap\noriginal:\nversion 1: motion v1"]})
+        _summary, rows = self.dry_run(models, generator)
+        self.assertEqual(2, len(generator.messages))
+        self.assertIn('"H3 Face Motion v1.0"', generator.messages[1].split("problems:")[1])
+        self.assertIn('leaves out "motion"', generator.messages[1])
+        row = self.row(rows, "maker - face swap")
+        self.assertEqual(("maker - face swap - motion v1 (minimax-h3)", []), (row["newStem"], row["flags"]))
+        again = FakeGenerator({})
+        self.dry_run(models, again)
+        self.assertEqual([], again.calls)
+
+    def test_a_naming_model_that_leaves_the_words_out_again_is_not_asked_forever(self) -> None:
+        models = self.face_swap()
+        generator = FakeGenerator({"Face Swap": "title: face swap\noriginal:\nversion 1: v1"})
+        _summary, rows = self.dry_run(models, generator)
+        self.assertEqual(2, len(generator.messages))
+        self.assertEqual("maker - face swap - v1 (minimax-h3)", self.row(rows, "maker - face swap")["newStem"])
+        again = FakeGenerator({})
+        self.dry_run(models, again)
+        self.assertEqual([], again.calls)
+
+    def test_a_kept_answer_from_before_the_question_is_asked_about_too(self) -> None:
+        models = self.face_swap()
+        self.dry_run(models, FakeGenerator({"Face Swap": "title: face swap\noriginal:\nversion 1: v1"}))
+        for answer in self.cache._answers.values():
+            answer.pop("asked")
+        generator = FakeGenerator({"Face Swap": "title: face swap\noriginal:\nversion 1: motion v1"})
+        _summary, rows = self.dry_run(models, generator)
+        self.assertEqual(1, len(generator.messages))
+        self.assertIn('leaves out "motion"', generator.messages[0])
+        self.assertEqual("maker - face swap - motion v1 (minimax-h3)", self.row(rows, "maker - face swap")["newStem"])
+
+    def test_a_version_you_decided_is_not_asked_about(self) -> None:
+        models = self.face_swap()
+        self.decisions.lock_applied("700", "face swap", "maker", {"7001": "v1"}, {})
+        generator = FakeGenerator({"Face Swap": "title: face swap\noriginal:\nversion 1: v1"})
+        self.dry_run(models, generator)
+        self.assertEqual(1, len(generator.messages))
+
+    def three_looks(self) -> dict:
+        names = ("KreaLife2", "KreaGlam1", "KreaPhoto3")
+        for n, _name in enumerate(names, 1):
+            write_entry(self.lora, f"maker - big heart {n}", 800, 8000 + n, f"h{n}", base="Krea 2")
+        return {800: live_model(800, "Big Heart", "maker", "LORA", [
+            live_version(8000 + n, name, "Krea 2", [live_file(n, f"h{n}")]) for n, name in enumerate(names, 1)
+        ])}
+
+    def test_versions_that_slipped_a_line_are_asked_again(self) -> None:
+        models = self.three_looks()
+        generator = FakeGenerator({"Big Heart": [
+            "title: big heart\noriginal:\nversion 1: kreaglam1\nversion 2: kreaphoto3\nversion 3:",
+            "title: big heart\noriginal:\nversion 1: krealife2\nversion 2: kreaglam1\nversion 3: kreaphoto3",
+        ]})
+        _summary, rows = self.dry_run(models, generator)
+        self.assertIn('"kreaglam1" is in version 2 ("KreaGlam1"), not in version 1 ("KreaLife2")', generator.messages[1])
+        self.assertEqual(["krealife2", "kreaglam1", "kreaphoto3"], [row["parts"]["version"] for row in rows])
+        self.assertEqual([[], [], []], [row["flags"] for row in rows])
+
+    def test_versions_that_slip_again_are_flagged_and_not_kept(self) -> None:
+        models = self.three_looks()
+        generator = FakeGenerator({"Big Heart":
+            "title: big heart\noriginal:\nversion 1: kreaglam1\nversion 2: kreaphoto3\nversion 3:"})
+        _summary, rows = self.dry_run(models, generator)
+        self.assertEqual(["other-version:kreaglam1"], rows[0]["flags"])
+        self.assertFalse(rows[0]["selected"])
+        self.assertEqual({}, self.cache._answers)
+
     def test_a_dry_run_meets_the_bases_of_the_library(self) -> None:
         base_codes = BaseCodeStore(self.root / "fresh-met")
         self.base_codes = base_codes

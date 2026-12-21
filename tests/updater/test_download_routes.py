@@ -1801,9 +1801,9 @@ class DownloadRouteTests(_Dirs):
         self.assertEqual((404, "job not found"), (status, body["error"]))
         self.assertTrue(Path(self.v1).exists())
 
-    def finished_download(self, version_id: str) -> None:
+    def finished_download(self, version_id: str, source: str = "updates") -> None:
         request = DownloadRequest(
-            key=f"version:{version_id}", source="updates", model_id="101", version_id=version_id, model_type="lora"
+            key=f"version:{version_id}", source=source, model_id="101", version_id=version_id, model_type="lora"
         )
         self.queue.submit(request)
         self.queue.take_next()
@@ -1823,6 +1823,13 @@ class DownloadRouteTests(_Dirs):
         self.assertEqual(200, status, body)
         _status, downloads = self.call("GET", "/warp-studio/updater/downloads")
         self.assertEqual(["version:203"], [record["key"] for record in downloads["requests"]])
+
+    def test_a_finished_download_from_a_link_names_the_versions_beside_it(self) -> None:
+        self.finished_download("202")
+        self.finished_download("203", source="new")
+        with mock.patch.object(self.jobs, "versions_beside", side_effect=lambda *of: [" ".join(of)]):
+            _status, body = self.call("GET", "/warp-studio/updater/downloads")
+        self.assertEqual([None, ["101 203"]], [record.get("alsoHere") for record in body["requests"]])
 
     def test_delete_resolves_in_the_kind_folder(self) -> None:
         diffusion = self.root / "diffusion_models"

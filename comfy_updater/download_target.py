@@ -16,7 +16,7 @@ from typing import Callable, Iterator, NamedTuple
 
 from .constants import INFO_SIDECAR_SUFFIX, PREVIEW_SIDECAR_SUFFIX, SUPPORTED_MODEL_EXTENSIONS
 from .model_download import DownloadError, file_sha256
-from .naming_check import needs_review
+from .naming_check import needs_review, version_base
 from .naming_scheme import NameParts, assemble, bare_name
 from .path_identity import path_key
 from .rename_folders import _norm, home_folders
@@ -185,6 +185,13 @@ class _OwnNames:
 
     def version(self, version_id):
         return self._decisions.version(version_id)
+
+
+def release_base(version: dict, base_codes) -> str:
+    """The base a release is filed under: the one its own name gives, else Civitai's."""
+    name, listed = (value if isinstance(value, str) else "" for value in (version.get("name"), version.get("baseModel")))
+    named, _word = version_base(name, listed, base_codes.met(), aliases=base_codes.raw_codes())
+    return named or listed
 
 
 def release_rows(

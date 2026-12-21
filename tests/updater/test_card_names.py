@@ -194,6 +194,42 @@ class CardNameTests(unittest.TestCase):
         card = manager.get_items("j", limit=50)["items"][0]
         self.assertFalse(card["localVersions"][0]["downloaded"])
 
+    def beside(self, *rows, finished="2025-02-01T00:00:00Z", status="completed") -> list:
+        """The other versions of m1 on the drive, once its v3 came down after the check."""
+        new = file_item("m1", "moss - glow - v3 (ill)", "2025-02-20T00:00:00Z", version_id="v3",
+                        lastCheckedAt="2025-03-01T00:00:00Z")
+        manager = JobManager()
+        manager.restore_job(
+            "check-updates", "j", startedAt="2025-01-01T00:00:00Z", finishedAt=finished, summary={}, items=[new, *rows]
+        )
+        manager.get("j").status = status
+        return manager.versions_beside("m1", "v3")
+
+    def test_the_versions_beside_a_download_are_named_the_newest_first(self) -> None:
+        one = file_item("m1", "a", "2024-01-01T00:00:00Z", version_id="v1", localVersionName="v1.0")
+        two = file_item("m1", "b", "2025-01-01T00:00:00Z", version_id="v2", localVersionName="v2.0")
+        copy = file_item("m1", "c", "2025-01-01T00:00:00Z", version_id="v2", localVersionName="v2.0")
+        other = file_item("m2", "d", "2025-01-01T00:00:00Z", version_id="v9", localVersionName="v9")
+        self.assertEqual(["v2.0", "v1.0"], self.beside(one, two, copy, other))
+
+    def test_a_version_without_a_name_goes_by_its_file(self) -> None:
+        one = file_item("m1", "a", "2024-01-01T00:00:00Z", version_id="v1", localVersionName="")
+        self.assertEqual([one["modelPath"].rsplit("\\", 1)[-1]], self.beside(one))
+
+    def test_only_files_on_this_drive_are_beside_a_download(self) -> None:
+        for extra in ({"deleted": True}, {"archived": True}, {"metadataOnly": True}, {"helperFile": True},
+                      {"version_id": "v3"}):
+            with self.subTest(extra=extra):
+                row = file_item("m1", "a", "2024-01-01T00:00:00Z", **{"version_id": "v1", **extra})
+                self.assertEqual([], self.beside(row))
+
+    def test_after_the_next_check_nothing_is_beside_a_download(self) -> None:
+        # Its card has left Updates by then.
+        one = file_item("m1", "a", "2024-01-01T00:00:00Z", version_id="v1")
+        self.assertEqual([], self.beside(one, finished="2025-04-01T00:00:00Z"))
+        self.assertEqual([], self.beside(one, status="running"))
+        self.assertEqual([], JobManager().versions_beside("m1", "v3"))
+
     def test_a_deleted_archived_copy_makes_no_duplicate(self) -> None:
         drive = file_item("m1", "moss - glow - v1 (ill)", "2025-01-01T00:00:00Z", version_id="v1")
         gone = file_item(

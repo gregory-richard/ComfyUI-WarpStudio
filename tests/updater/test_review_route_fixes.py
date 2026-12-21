@@ -61,14 +61,17 @@ class JobItemsOffLoopTests(archive_tests._ArchiveRoutesCase):
         archive_tests._join_job_threads()
 
         threads = []
+        found = []
         real = self.jobs.get_items
 
         def spy(*args, **kwargs):
             threads.append(threading.current_thread())
+            found.append(kwargs.get("find"))
             return real(*args, **kwargs)
 
         handler = routes.handlers[("GET", "/warp-studio/updater/jobs/{job_id}/items")]
         request = _QueryRequest("GET", match_info={"job_id": job.id})
+        request.query["find"] = "500"
         with mock.patch.object(self.jobs, "get_items", spy):
             response = asyncio.run(handler(request))
 
@@ -76,6 +79,7 @@ class JobItemsOffLoopTests(archive_tests._ArchiveRoutesCase):
         self.assertEqual(job.id, json.loads(response.text)["jobId"])
         self.assertEqual(1, len(threads))
         self.assertIsNot(threading.main_thread(), threads[0])
+        self.assertEqual(["500"], found)  # the page of one model, for Show in Updates
 
 
 class InputGuardTests(unittest.TestCase):

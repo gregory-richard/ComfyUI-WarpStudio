@@ -151,6 +151,29 @@ class GroupingTests(unittest.TestCase):
 
         self.assertFalse(page1["startsMidPrimary"])
 
+    def test_the_page_of_one_model_can_be_asked_for(self) -> None:
+        self.job.items = [
+            item(f"m{i}", f"Model {i}", "checkpoint", "SDXL 1.0", new_bases=["SDXL 1.0"])
+            for i in range(7)
+        ]
+
+        page = self.manager.get_items("job-1", mode="updates", limit=3, find="m4")
+
+        self.assertEqual((3, ["m3", "m4", "m5"]), (page["offset"], [card["modelId"] for card in page["items"]]))
+
+    def test_a_model_the_filters_hide_leaves_the_page_asked_for(self) -> None:
+        self.job.items = [
+            item("m1", "A", "checkpoint", "SDXL 1.0", new_bases=["SDXL 1.0"]),
+            item("m2", "B", "checkpoint", "SDXL 1.0", new_bases=["SDXL 1.0"]),
+            item("m3", "C", "lora", "SDXL 1.0", new_bases=["SDXL 1.0"]),
+        ]
+
+        page = self.manager.get_items(
+            "job-1", mode="updates", offset=1, limit=1, find="m3", model_types=["checkpoint"]
+        )
+
+        self.assertEqual((1, ["m2"]), (page["offset"], [card["modelId"] for card in page["items"]]))
+
     def test_collapsed_group_drops_its_cards_but_keeps_its_counts(self) -> None:
         self.job.items = [
             item("m1", "Check A", "checkpoint", "SDXL 1.0", new_bases=["SDXL 1.0"]),

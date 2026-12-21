@@ -195,6 +195,19 @@ class RunNamingTests(unittest.TestCase):
         self.assertEqual("Naming 0 of 3", self.progress[0][2])
         self.assertEqual((0, 3), self.progress[0][:2])
 
+    def test_a_release_that_gets_no_name_any_more_loses_its_old_one(self) -> None:
+        self.run_naming(FakeGenerator({"Glow": GLOW_ANSWER, "Fern": FERN_ANSWER}))
+        self.cache.drop_model("301")
+        self.run_naming(FakeGenerator({"Glow": GLOW_ANSWER, "Fern": "title: fern\noriginal:\nversion 1: v9"}))
+        self.assertIsNone(self.store.get("302"))  # "v9" is in no version name: it needs a look
+        self.assertEqual("maker - glow - v3 (ill)", self.store.get("203").stem)
+
+    def test_a_model_that_could_not_be_asked_about_keeps_its_old_names(self) -> None:
+        self.run_naming(FakeGenerator({"Glow": GLOW_ANSWER, "Fern": FERN_ANSWER}))
+        self.run_naming(FakeGenerator({}), client=FakeClient({101: CivitaiRequestError("gone"), 301: ValueError("odd")}))
+        self.assertIsNotNone(self.store.get("302"))
+        self.assertIsNotNone(self.store.get("203"))
+
     def test_a_stopped_phase_keeps_the_names_done(self) -> None:
         generator = FakeGenerator({"Glow": GLOW_ANSWER, "Fern": FERN_ANSWER})
         real_generate = generator.generate

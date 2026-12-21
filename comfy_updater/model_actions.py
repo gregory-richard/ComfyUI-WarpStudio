@@ -26,7 +26,15 @@ from .check_records import check_item_for, downloaded_item, update_check_records
 from .civitai_client import CivitaiRequestError
 from .constants import INFO_SIDECAR_SUFFIX, PREVIEW_SIDECAR_SUFFIX, SUPPORTED_MODEL_EXTENSIONS
 from .download_queue import MB, DownloadRequest
-from .download_target import OUTSIDE_ROOTS_MESSAGE, ai_stem, choose_target, civitai_name, inside_roots, stem_taken
+from .download_target import (
+    OUTSIDE_ROOTS_MESSAGE,
+    ai_stem,
+    choose_target,
+    civitai_name,
+    inside_roots,
+    release_base,
+    stem_taken,
+)
 from .file_roles import MAIN_FILE_TYPES, TYPE_FIT
 from .jobs import _paid_access_now
 from .model_download import (
@@ -145,7 +153,7 @@ def _updates(request: DownloadRequest, report, should_stop, ctx: DownloadContext
         named = _ai_name(request, version, file, reference, client, report, should_stop, ctx)
     named = _with_precision(named, version, file, request.model_type)
     _stop_if_asked(should_stop)
-    code = ctx.base_codes.code(str(version.get("baseModel") or "")) or ""
+    code = ctx.base_codes.code(release_base(version, ctx.base_codes)) or ""
     try:
         target = choose_target(
             file,
@@ -378,9 +386,9 @@ def _new_name(request: DownloadRequest, model: dict, file: dict, report, should_
     if name is None:
         raise DownloadError(PICKED_FILE_GONE_ERROR)
     if request.new_name.get("tag"):
-        # The tag the box showed is the listing's base's, whatever base the version's name says.
+        # The tag the box showed stands, with the base it showed it for.
         version = next((v for v in model.get("modelVersions") or [] if str(v.get("id")) == request.version_id), {})
-        name = {**name, "tag": request.new_name["tag"], "baseModel": version.get("baseModel")}
+        name = {**name, "tag": request.new_name["tag"], "baseModel": release_base(version, ctx.base_codes)}
     if "fileName" not in name and not (name["creator"] and name["title"] and name["tag"]):
         raise DownloadError(NO_NAME_ERROR)
     return name

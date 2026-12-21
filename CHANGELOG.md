@@ -22,6 +22,7 @@ A full review of the code: many fixes, and less waiting in the places that waite
 - **A download that can't fit on the drive is refused before it starts**, with both sizes. The same goes for Archive and Unarchive
 - **An interrupted download goes on where it stopped.** A dropped connection or a busy Civitai (HTTP 429) used to end the download and delete what was there. Now it waits and goes on by itself, up to five tries in a row. If that fails, or ComfyUI is closed, the partial file stays and the next Download of that file goes on from it. Stop still deletes it
 - **The Mature content setting applies to the Gallery too.** Blur blurs the pictures of mature models there, Hide leaves the models out and says how many. A model counts as mature when its `.civitai.info` says so
+- **The new-model box says when you still have other versions of the model.** A download from a link never replaces anything, but the box did not mention the old version. Now it names it, and **Show in Updates** goes to the model's card, where you can delete or archive it
 - **The panel's fonts come with Warp Studio.** They were loaded from Google each time ComfyUI's page opened, which the README's list of contacted hosts did not mention
 - **The naming model is no longer taught base codes** (`krea2`, `zit`): tags come from the table and its rule alone. The next dry run asks it about every model once more, because its instructions changed, and a few names may come out different
 
@@ -39,7 +40,13 @@ A full review of the code: many fixes, and less waiting in the places that waite
   - A copy marked for removal no longer blocks the good name for the copy that stays, which took a second dry run
   - Nothing is planned to move to another drive, which could never work. Such files are renamed where they are
   - Unticking a file no longer unticks its copies in other folders
+  - A version called "FLUX v1.0" was tagged as Flux.2 Klein 9B Base in a library that has a file with the base `FLUX_2_KLEIN_9B_BASE`, and LTX-2 as LTX-2.3. A family's name alone no longer points to another base of it. The next dry run offers the right tag for files named that way
   - The warning about two models with the same name lists only models that really clash
+- **Names for new releases, downloads and Rename**
+  - A version whose name says its base gets that base's tag and folder, also when no file of that base is in the library yet: "v1.0 Ideogram4.6", listed on Civitai as Other, was filed under `other` or as Ideogram 4.0. The box for a pasted link shows that tag from the start
+  - Words that tell a version apart no longer vanish unnoticed: "H3 Face Motion v1.0" became "v1". The naming model is asked about them once more
+  - When the naming model slips a line and gives a version the name of its neighbour, it is asked again, and the name is marked if it stays wrong
+  - The next check names the new releases it already knows once more by these rules
 - **Downloads**
   - A finished download no longer fails because a virus scanner is still reading it: it waits up to a minute, and Stop ends the wait
   - A click on Download while a delete runs waits for it instead of failing

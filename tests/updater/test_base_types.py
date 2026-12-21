@@ -6,6 +6,7 @@ from comfy_updater import naming_scheme
 from comfy_updater.base_types import (
     UNKNOWN_FAMILY,
     all_types,
+    base_written_in,
     family_sort_key,
     group_label,
     is_sdxl_based,
@@ -241,3 +242,40 @@ def test_hugging_face_guesses_name_real_types():
     for name in names:
         found = type_of(name)
         assert found is not None and name in found.bases, name
+
+
+def test_a_version_name_that_writes_a_base_with_its_number_names_it():
+    for text, listed, base in (
+        ("v1.0 Ideogram4.6", "Other", "Ideogram 4.6"),
+        ("Ideogram 4.6 v1.0", "Other", "Ideogram 4.6"),
+        ("v1.0 IDEOGRAM 4.6", "Ideogram 4.0", "Ideogram 4.6"),
+        ("canon_ideogram46", "Other", "Ideogram 4.6"),
+        ("Ideogram4", "Other", "Ideogram 4.0"),
+        ("krea2 v1.0", "Flux.1 D", "Krea 2"),
+    ):
+        assert base_written_in(text, listed) == base, text
+
+
+def test_a_version_name_that_agrees_with_civitai_or_says_too_little_names_no_base():
+    for text, listed in (
+        ("v1.0", "Other"),
+        ("", "Other"),
+        ("Ideogram v4.0", "Other"),  # the model's own version, or the base's: not certain
+        ("Ideogram4", "Ideogram 4.6"),  # says less than Civitai does
+        ("Flux.1 v2", "Flux.1 Krea"),
+        ("Flux.2 Klein 9B v1", "Flux.2 Klein 9B-base"),
+        ("Flux.2 Klein 9B base", "Flux.2 Klein 9B"),
+        ("Krea 2", "Flux.1 Krea"),  # may well be its second version
+        ("Pony v7", "Pony"),
+        ("Z-Image Turbo and Krea 2", "ZImageTurbo"),
+        ("Krea 2 + Ideogram 4.6", "Other"),
+        ("Ideogram 4.6", ""),
+    ):
+        assert base_written_in(text, listed) == "", text
+
+
+def test_every_downloadable_base_written_out_never_names_another_than_its_own_type():
+    for base_type in all_types():
+        for base in base_type.bases if base_type.local else ():
+            named = base_written_in(f"{base} v1", "Other")
+            assert named == "" or type_of(named) is base_type, base

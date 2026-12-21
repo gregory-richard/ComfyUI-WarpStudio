@@ -259,12 +259,14 @@ class JobManager:
         then_by: str | None = None,
         mature: str = "show",
         collapsed: list[str] | None = None,
+        find: str = "",
     ) -> dict | None:
         """Return one page of result cards plus the outline of every group.
 
         Paging stays over cards so the rendered list is bounded no matter how
         large the library is; a group that runs past the page break is flagged
-        so the panel can repeat its header as a continuation.
+        so the panel can repeat its header as a continuation. With ``find`` (a model
+        id), the page is the one that model's card is on, when any is.
         """
         with self._lock:
             job = self._jobs.get(job_id)
@@ -335,6 +337,12 @@ class JobManager:
         total = len(visible)
         safe_offset = max(0, min(offset, total))
         safe_limit = max(1, min(limit, 500))
+        if find:
+            at = next(
+                (i for i, card in enumerate(visible) if card.get("modelId") == find and not card.get("helperFile")), None
+            )
+            if at is not None:
+                safe_offset = at - at % safe_limit
         page = visible[safe_offset : safe_offset + safe_limit]
 
         starts_mid_primary = False
@@ -380,6 +388,31 @@ class JobManager:
         """
         grouped = _group_items_by_model(items, archived_versions=self._archived_snapshot(), provisional=False)
         return sum(1 for group in grouped if group.get("archived") and group.get("hasUpdate"))
+
+    def versions_beside(self, model_id: str, version_id: str) -> list[str]:
+        """The names of a model's other versions on this drive, the newest first, for a version just downloaded.
+
+        Empty unless the newest check's Updates list keeps the model's card for that
+        download: from the next check on, it no longer does.
+        """
+        with self._lock:
+            jobs = [job for job in self._jobs.values() if job.type == "check-updates"]
+            job = max(jobs, key=lambda job: job.startedAt or job.finishedAt or "", default=None)
+            if job is None or job.status in ("running", "queued", "paused"):
+                return []
+            finished = _parse_iso(job.finishedAt or "")
+            rows = [
+                item for item in job.items
+                if isinstance(item, dict)
+                and str(item.get("modelId") or "") == model_id
+                and not any(item.get(key) for key in ("deleted", "archived", "metadataOnly", "helperFile"))
+            ]
+            if not any(str(r.get("localVersionId") or "") == version_id and _added_after(r, finished) for r in rows):
+                return []
+            others = [r for r in rows if str(r.get("localVersionId") or "") != version_id]
+            others.sort(key=lambda r: r.get("localVersionDate") or "", reverse=True)
+            names = [r.get("localVersionName") or _filename(r.get("modelPath") or "") for r in others]
+        return list(dict.fromkeys(names))
 
     def job_ids(self, job_type: str) -> list[str]:
         """Ids of every job of this type still held, finished or not."""

@@ -750,7 +750,7 @@ Pasting looks it up at once; a typed link needs **Look up** or Enter.
   scan flagged, the box says why it can't be had.
 - **Name.** The naming model works it out by the rules of
   [Rename](#renaming-your-library): creator, title and version, with the base's tag
-  added. A model you already have, or named before, keeps its title and creator. The
+  added: the base the version's own name gives, else the one Civitai lists. A model you already have, or named before, keeps its title and creator. The
   fields are filled in at once, with Civitai's own words, and the naming model then
   improves them. It runs in ComfyUI's queue, so it waits for a running workflow, and
   the box says so. You can change every part, also meanwhile: what you typed stays.
@@ -776,6 +776,12 @@ the reason when one fails. You can close it: the downloads carry on. Pressed whi
 the naming model is still working, with no part changed, the server finishes the name
 on the way; if that name is in doubt, the file gets Civitai's plain words instead and
 the next dry run lists it. With a part changed, the file gets the name shown.
+
+Nothing is replaced: a new version lands beside the ones you have. The box then says
+which those are ("You also have v1.0"), and **Show in Updates** closes it and goes to
+the model's card, where you can delete or archive the version you no longer need. If a
+filter or a folded group hides the card, it is cleared. Both are there until the next
+check, and only if a check has run before.
 
 The name and tag you download with are kept like a name applied in Rename: later
 versions of the model follow them. The new file shows in the Gallery when the
@@ -850,7 +856,8 @@ uses it, so the name you see is the name the file gets.
   interested in are not named.
 - The names are kept per release in `release_names.json` in the data folder, and
   survive reloads, restarts and later checks. A later check names only the
-  releases that have no name yet. When a base gets its code later (another
+  releases that have no name yet, and once more those named before an update of
+  Warp Studio changed the naming rules. When a base gets its code later (another
   download, or **Base codes** in the Rename view), the row and the download both
   take that code.
 - The button reads `Naming 3 of 25`. A pause holds between two models.
@@ -1088,13 +1095,19 @@ llama.cpp fails, its log is `user/warp-studio/updater/llama-server.log`.
 2. **Review.** Rows that need a look come first, unticked: a word the naming
    model could not find in Civitai's text, two files that would get the same
    name, two versions or two models by one creator that would get the same name
-   or title (the naming model is asked once more first), a version whose own
-   name names another base, a new base code. A maker taken from the
+   or title (the naming model is asked once more first), a version that got the
+   words of another version, a version whose own name hints at another base
+   without saying which, a new base code. When the name of the version says
+   which base it is ("v1.0 Ideogram4.6", listed on Civitai as Other), the file
+   takes that base's tag, and the row says so. A maker taken from the
    description, a creator taken from your file name, a file that is not in the
    Civitai release, or a tag taken from the folder or the file's own name (its
    info names no base) is only a hint: the row stays ticked. Some fixes have one
    right answer and are made without asking: "v1.0" becomes "v1", "high noise"
-   becomes "high", and a version that only names the base is left out. The new
+   becomes "high", and a version that only names the base is left out. When a
+   version lost words of Civitai's version name ("H3 Face Motion v1.0" became
+   "v1"), the naming model is asked about them once; its second answer stands.
+   The new
    name is under the current one, with the changed words marked. You can **Edit**
    any part, or **Ask again** to let the naming model name the model afresh on
    the next dry run. The checkbox decides whether a file is renamed: a file you
