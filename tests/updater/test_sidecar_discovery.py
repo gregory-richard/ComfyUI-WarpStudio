@@ -276,7 +276,7 @@ class WriteJsonTemporaryFileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             target = Path(tmpdir) / "a.civitai.info"
             write_json(target, {"id": 1})
-            with patch.object(Path, "replace", side_effect=OSError("disk full")):
+            with patch("comfy_updater.sidecar.os.replace", side_effect=OSError("disk full")):
                 with self.assertRaises(OSError):
                     write_json(target, {"id": 2})
             self.assertEqual(["a.civitai.info"], sorted(path.name for path in Path(tmpdir).iterdir()))

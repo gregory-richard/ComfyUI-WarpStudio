@@ -167,7 +167,7 @@ def write_json(path: Path, payload: dict, *, compact: bool = False, durable: boo
             if durable:
                 handle.flush()
                 os.fsync(handle.fileno())
-        retry_while_held(lambda: tmp_path.replace(path))
+        retry_while_held(lambda: os.replace(tmp_path, path))
     except OSError:
         try:
             tmp_path.unlink(missing_ok=True)
