@@ -20,6 +20,14 @@ A full review of the code: many fixes, and less waiting in the places that waite
 - **Renaming a large library is much faster**: applying 1,000 models took 19 seconds and now takes about 4, and Undo after an interrupted run went from minutes to seconds
 - **A base model the table doesn't know gets its tag by the rule the table follows** ("Krea 5" becomes `krea-5`), as the new-model box suggests it. Before, the naming model made one up. It is still marked as new, for you to check
 - **A download that can't fit on the drive is refused before it starts**, with both sizes. The same goes for Archive and Unarchive
+- **An interrupted download goes on where it stopped.** A dropped connection or a busy Civitai (HTTP 429) used to end the download and delete what was there. Now it waits and goes on by itself, up to five tries in a row. If that fails, or ComfyUI is closed, the partial file stays and the next Download of that file goes on from it. Stop still deletes it
+- **The Mature content setting applies to the Gallery too.** Blur blurs the pictures of mature models there, Hide leaves the models out and says how many. A model counts as mature when its `.civitai.info` says so
+- **The panel's fonts come with Warp Studio.** They were loaded from Google each time ComfyUI's page opened, which the README's list of contacted hosts did not mention
+- **The naming model is no longer taught base codes** (`krea2`, `zit`): tags come from the table and its rule alone. The next dry run asks it about every model once more, because its instructions changed, and a few names may come out different
+
+### Removed
+
+- **The V3 registration** behind `WARPPIPE_ENABLE_V3` and `WARPSTUDIO_ENABLE_V3`: a second copy of every node that was never on by default. The variables do nothing now. Nodes and workflows are unchanged
 
 ### Fixed
 
