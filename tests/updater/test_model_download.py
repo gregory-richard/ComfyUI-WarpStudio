@@ -24,7 +24,8 @@ STORAGE = "https://files.example-storage.net/glowV2.safetensors?sig=1"
 BODY = b"new weights"
 HASH = hashlib.sha256(BODY).hexdigest()
 HASH_MESSAGE = "The downloaded file doesn't match Civitai's SHA-256. It was deleted."
-EARLY_MESSAGE = "The download stopped early. Try again."
+EARLY_MESSAGE = "The download stopped early. Try again: it goes on where it stopped."
+REAL_PAUSE = model_download._pause  # the tests below only write the waits down
 NO_SHA_MESSAGE = "Civitai lists no SHA-256 for this file, so it can't be checked."
 
 
@@ -71,6 +72,10 @@ class FakeSession:
     def get(self, url, headers=None, **kwargs):
         self.calls.append((url, dict(headers or {}), kwargs))
         response = self.routes[url]
+        if isinstance(response, list):  # One answer per request, in order.
+            response = response.pop(0)
+        if isinstance(response, Exception):
+            raise response
         response.url = url
         return response
 
@@ -88,6 +93,18 @@ def _ok(chunks=(BODY,), length=len(BODY), **extra):
     return FakeResponse(200, headers, chunks)
 
 
+def _rest(start, chunks, size=len(BODY)):
+    """The answer to a Range request: the file from ``start`` on."""
+    headers = {"Content-Length": str(size - start), "Content-Range": f"bytes {start}-{size - 1}/{size}"}
+    return FakeResponse(206, headers, chunks)
+
+
+def _dropping(status=200, headers=None):
+    """Sends the first four bytes, then the connection drops."""
+    headers = {"Content-Length": str(len(BODY)), **(headers or {})}
+    return FakeResponse(status, headers, [b"new ", b"weights"], error_after=1)
+
+
 def _free_space(free, total=10**13):
     return mock.patch("shutil.disk_usage", return_value=mock.Mock(total=total, used=0, free=free))
 
@@ -99,6 +116,13 @@ class ModelDownloadTests(unittest.TestCase):
         self.folder = Path(self._tmp.name)
         self.target = self.folder / "glowV2.safetensors"
         self.progress = []
+        self.part = self.folder / "glowV2.safetensors.part"
+        self.pauses = []
+        patcher = mock.patch.object(
+            model_download, "_pause", side_effect=lambda seconds, _stop: self.pauses.append(seconds)
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def run_download(self, session, url=CIVITAI, sha=HASH, should_stop=None, on_progress=None, **kw):
         download_to(
@@ -133,12 +157,136 @@ class ModelDownloadTests(unittest.TestCase):
         self.assertEqual(str(ctx.exception), HASH_MESSAGE)
         self.assert_folder_empty()
 
-    def test_a_short_download_is_discarded(self):
+    def test_a_download_that_stays_short_keeps_its_part_file(self):
         session = FakeSession({CIVITAI: _ok(length=20)})
         with self.assertRaises(DownloadError) as ctx:
             self.run_download(session)
         self.assertEqual(str(ctx.exception), EARLY_MESSAGE)
+        self.assertEqual(len(session.calls), model_download.RESUME_TRIES + 1)
+        self.assertEqual(self.pauses, [2, 4, 8, 16, 30])
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.part.read_bytes(), BODY)
+
+    def test_a_dropped_connection_goes_on_where_it_stopped(self):
+        session = FakeSession({CIVITAI: [_dropping(), _rest(4, [b"weights"])]})
+        self.run_download(session)
+        self.assertEqual(self.target.read_bytes(), BODY)
+        self.assertEqual([p.name for p in self.folder.iterdir()], [self.target.name])
+        self.assertEqual([call[1].get("Range") for call in session.calls], [None, "bytes=4-"])
+        self.assertEqual(self.progress, [(4, 11), (11, 11)])
+
+    def test_a_server_that_ignores_the_range_starts_over(self):
+        session = FakeSession({CIVITAI: [_dropping(), _ok()]})
+        self.run_download(session)
+        self.assertEqual(self.target.read_bytes(), BODY)
+        self.assertEqual(self.progress, [(4, 11), (11, 11)])
+
+    def test_an_answer_from_another_byte_starts_over(self):
+        session = FakeSession({CIVITAI: [_dropping(), _rest(2, [b"w weights"]), _ok()]})
+        self.run_download(session)
+        self.assertEqual(self.target.read_bytes(), BODY)
+        self.assertEqual([call[1].get("Range") for call in session.calls], [None, "bytes=4-", None])
+
+    def test_the_resumed_request_keeps_the_key_from_the_storage_host(self):
+        hop = lambda: FakeResponse(302, {"Location": STORAGE})  # noqa: E731
+        session = FakeSession({CIVITAI: [hop(), hop()], STORAGE: [_dropping(), _rest(4, [b"weights"])]})
+        self.run_download(session)
+        url, headers, _kwargs = session.calls[-1]
+        self.assertEqual((url, headers["Range"]), (STORAGE, "bytes=4-"))
+        self.assertNotIn("Authorization", headers)
+        self.assertEqual(self.target.read_bytes(), BODY)
+
+    def test_a_busy_server_is_waited_for(self):
+        session = FakeSession(
+            {CIVITAI: [FakeResponse(429, {"Retry-After": "7"}), FakeResponse(503), _ok()]}
+        )
+        self.run_download(session)
+        self.assertEqual(self.target.read_bytes(), BODY)
+        self.assertEqual(self.pauses, [7, 4])
+
+    def test_a_server_that_stays_busy_is_an_error(self):
+        session = FakeSession({CIVITAI: FakeResponse(429)})
+        with self.assertRaises(DownloadError) as ctx:
+            self.run_download(session)
+        self.assertEqual(str(ctx.exception), "The download failed (HTTP 429 Reason).")
+        self.assertEqual(len(session.calls), model_download.RESUME_TRIES + 1)
         self.assert_folder_empty()
+
+    def test_a_host_that_never_answers_is_an_error_at_once(self):
+        session = FakeSession({CIVITAI: requests.ConnectionError("no route")})
+        with self.assertRaises(DownloadError) as ctx:
+            self.run_download(session)
+        self.assertEqual(str(ctx.exception), "The download failed: no route")
+        self.assertEqual((len(session.calls), self.pauses), (1, []))
+        self.assert_folder_empty()
+
+    def test_progress_resets_the_count_of_failures(self):
+        tries = model_download.RESUME_TRIES * 2
+        body = b"x" * tries + b"y"
+        answers = [
+            FakeResponse(206, {"Content-Range": f"bytes {n}-{tries}/{tries + 1}"}, [b"x", b"?"], error_after=1)
+            for n in range(1, tries)
+        ]
+        first = FakeResponse(200, {"Content-Length": str(tries + 1)}, [b"x", b"?"], error_after=1)
+        session = FakeSession({CIVITAI: [first, *answers, _rest(tries, [b"y"], size=tries + 1)]})
+        with mock.patch.object(model_download, "RESUME_GAIN", 1):
+            self.run_download(session, sha=hashlib.sha256(body).hexdigest())
+        self.assertEqual(self.target.read_bytes(), body)
+
+    def test_the_next_download_goes_on_from_the_part_file(self):
+        self.part.write_bytes(b"new ")
+        session = FakeSession({CIVITAI: _rest(4, [b"weights"])})
+        with _free_space(7):  # Only the rest has to fit.
+            self.run_download(session)
+        self.assertEqual(session.calls[0][1]["Range"], "bytes=4-")
+        self.assertEqual(self.target.read_bytes(), BODY)
+        self.assertEqual([p.name for p in self.folder.iterdir()], [self.target.name])
+
+    def test_a_part_file_that_is_already_whole_is_only_checked(self):
+        self.part.write_bytes(BODY)
+        session = FakeSession({CIVITAI: FakeResponse(416, {"Content-Range": f"bytes */{len(BODY)}"})})
+        self.run_download(session)
+        self.assertEqual(self.target.read_bytes(), BODY)
+        self.assertEqual(len(session.calls), 1)
+
+    def test_a_part_file_of_another_file_is_replaced(self):
+        for junk, answers in (
+            (b"junk", [_rest(4, [b"weights"]), _ok()]),  # shorter: only the hash tells
+            (b"a longer old file", [FakeResponse(416, {"Content-Range": "bytes */11"}), _ok()]),
+        ):
+            with self.subTest(junk):
+                self.target.unlink(missing_ok=True)
+                self.part.write_bytes(junk)
+                session = FakeSession({CIVITAI: answers})
+                self.run_download(session)
+                self.assertEqual(self.target.read_bytes(), BODY)
+                self.assertNotIn("Range", session.calls[-1][1])
+                self.assertFalse(self.part.exists())
+
+    def test_a_refusal_keeps_the_part_file(self):
+        self.part.write_bytes(b"new ")
+        with self.assertRaises(DownloadError) as ctx:
+            self.run_download(FakeSession({CIVITAI: FakeResponse(401)}))
+        self.assertEqual(str(ctx.exception), API_KEY_MESSAGE)
+        self.assertEqual(self.part.read_bytes(), b"new ")
+
+    def test_a_drive_that_fails_deletes_the_part_file(self):
+        with mock.patch.object(model_download.os, "fsync", side_effect=OSError(28, "full")):
+            with self.assertRaises(OSError):
+                self.run_download(FakeSession({CIVITAI: _ok()}))
+        self.assert_folder_empty()
+
+    def test_stop_ends_the_wait_between_two_tries(self):
+        asked = []
+
+        def should_stop():
+            asked.append(1)
+            return len(asked) > 2
+
+        with mock.patch.object(model_download.time, "sleep") as sleep:
+            with self.assertRaises(DownloadStopped):
+                REAL_PAUSE(60, should_stop)
+        self.assertEqual(sleep.call_count, 2)
 
     def test_stop_deletes_the_part_file(self):
         session = FakeSession({CIVITAI: _ok([b"new ", b"weights"])})
@@ -258,12 +406,13 @@ class ModelDownloadTests(unittest.TestCase):
         self.assertEqual(str(ctx.exception), "Too many redirects.")
 
     def test_a_dropped_connection_is_a_download_error(self):
-        response = FakeResponse(200, {"Content-Length": "11"}, [b"new ", b"weights"], error_after=1)
-        session = FakeSession({CIVITAI: response})
+        # Every try starts over and drops at the same byte.
+        session = FakeSession({CIVITAI: _dropping()})
         with self.assertRaises(DownloadError) as ctx:
             self.run_download(session)
-        self.assertTrue(str(ctx.exception).startswith("The download failed:"))
-        self.assert_folder_empty()
+        self.assertEqual(str(ctx.exception), EARLY_MESSAGE)
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.part.read_bytes(), b"new ")
 
     def test_pick_file_by_hash_else_primary(self):
         fp16 = {"name": "a.safetensors", "primary": True, "type": "Model", "hashes": {"SHA256": "AA"}}
@@ -315,7 +464,8 @@ class ModelDownloadTests(unittest.TestCase):
         self.assertTrue(
             str(ctx.exception).startswith("Could not move the finished download into place: ")
         )
-        self.assert_folder_empty()
+        # The next try only has to check and rename it.
+        self.assertEqual(self.part.read_bytes(), BODY)
 
     def test_a_locked_finished_file_is_waited_for_a_whole_minute(self):
         # A virus scanner reads a checkpoint of many GB for longer than a moment.
