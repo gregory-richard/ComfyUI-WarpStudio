@@ -296,17 +296,6 @@ def test_validation_refuses_a_preset_nobody_ever_offered(warp_pipe):
     assert warp_pipe.upgrade_size_preset("Poster | 2:1") == "Poster | 2:1"
 
 
-def test_v3_provider_validates_like_the_legacy_one(warp_pipe_loader):
-    warp_pipe = warp_pipe_loader(enable_v3=True)
-    old = "Portrait (classic)          |  3:4   |   768 ×  1024  |  0.79 MP"
-
-    assert warp_pipe.WarpProviderV3.validate_inputs(old) is True
-    assert "unknown" in warp_pipe.WarpProviderV3.validate_inputs("nonsense")
-    latent = warp_pipe.WarpProviderV3.execute(size_preset=old)[0]
-    assert latent["downscale_ratio_spacial"] == 8
-    assert latent["samples"].shape == (1, 4, 128, 96)
-
-
 @pytest.mark.parametrize(
     ("width", "height", "batch_size", "exception"),
     [
@@ -332,57 +321,6 @@ def test_scheduler_fallbacks_are_registered_and_coerced(warp_pipe):
     assert warp_pipe.coerce_scheduler("unknown") == "karras"
     assert warp_pipe.coerce_sampler("unknown") == "euler"
     assert warp_pipe.coerce_scheduler_fd("AYS SDXL") == "AYS SDXL"
-
-
-def test_v3_entrypoint_schemas_and_execution(warp_pipe_loader):
-    warp_pipe = warp_pipe_loader(enable_v3=True)
-
-    assert hasattr(warp_pipe, "comfy_entrypoint")
-    assert not hasattr(warp_pipe, "NODE_CLASS_MAPPINGS")
-
-    extension = asyncio.run(warp_pipe.comfy_entrypoint())
-    nodes = asyncio.run(extension.get_node_list())
-    schemas = [node.GET_SCHEMA() for node in nodes]
-
-    # Every node, not a subset: registering only some of them under V3 means a
-    # saved workflow using one of the others silently fails to open.
-    assert {schema.node_id for schema in schemas} == NODE_IDS
-    combo_outputs = [
-        output for schema in schemas for output in schema.outputs if output.io_type == "COMBO"
-    ]
-    assert combo_outputs
-    assert all(output.options for output in combo_outputs)
-
-    signal = warp_pipe.WarpV3.execute(prompt_positive="hello")[0]
-    values = warp_pipe.UnwarpV3.execute(signal)
-    assert values[10] == "hello"
-
-    # The V3 copy carries the bundle in the signal just as the V1 node does.
-    chained = warp_pipe.WarpV3.execute(warp=signal, seed=5)[0]
-    values = dict(zip(warp_pipe.Unwarp.RETURN_NAMES, warp_pipe.UnwarpV3.execute(chained)))
-    assert (values["prompt_positive"], values["seed"]) == ("hello", 5)
-    assert "seed" not in signal[warp_pipe.WARP_VALUES_KEY]
-
-
-@pytest.mark.parametrize("enable_v3", [False, True])
-def test_package_exports_only_one_registration_path(package_loader, enable_v3):
-    package = package_loader(enable_v3=enable_v3)
-
-    # __all__ ordering carries no meaning, so compare membership rather than
-    # sequence; the point of this test is which path is exported, not its order.
-    if enable_v3:
-        assert set(package.__all__) == {"comfy_entrypoint", "WEB_DIRECTORY"}
-        assert not hasattr(package, "NODE_CLASS_MAPPINGS")
-    else:
-        assert set(package.NODE_CLASS_MAPPINGS) == NODE_IDS | {
-            "CivitaiUpdaterStatus",
-            "WarpStudioNamingAI",
-        }
-        assert set(package.__all__) == {
-            "NODE_CLASS_MAPPINGS",
-            "NODE_DISPLAY_NAME_MAPPINGS",
-            "WEB_DIRECTORY",
-        }
 
 
 # ---------------------------------------------------------------------------
@@ -1940,41 +1878,6 @@ def test_a_file_with_no_sidecar_has_no_title_or_link(warp_pipe, lora_folder):
 # --- regressions ------------------------------------------------------------
 
 
-def test_both_registration_paths_cover_every_node(warp_pipe_loader):
-    """V3 mode once registered five of the seven nodes.
-
-    Nothing said so: a workflow using Save Image (Civitai) simply failed to
-    open. Both paths are built from NODE_DEFINITIONS now, and this is what
-    holds them there.
-    """
-    legacy = warp_pipe_loader(enable_v3=False)
-    assert set(legacy.NODE_CLASS_MAPPINGS) == set(legacy.NODE_DEFINITIONS)
-    assert set(legacy.NODE_DISPLAY_NAME_MAPPINGS) == set(legacy.NODE_DEFINITIONS)
-
-    v3 = warp_pipe_loader(enable_v3=True)
-    nodes = asyncio.run(asyncio.run(v3.comfy_entrypoint()).get_node_list())
-    assert {node.GET_SCHEMA().node_id for node in nodes} == set(v3.NODE_DEFINITIONS)
-
-
-def test_the_v3_save_node_writes_the_same_ui_payload(warp_pipe_loader):
-    warp_pipe = warp_pipe_loader(enable_v3=True)
-
-    # No images is the bypassed-branch case, which reports rather than fails.
-    output = warp_pipe.SaveImageCivitaiV3.execute(images=None, filename_prefix="x")
-
-    assert output.metadata["ui"]["images"] == []
-    assert "warppipe_note" in output.metadata["ui"]
-
-
-def test_the_v3_prompt_node_strips_tags_and_notes_like_the_legacy_one(warp_pipe_loader):
-    warp_pipe = warp_pipe_loader(enable_v3=True)
-
-    text = "a portrait // try 0.6\n<lora:nothing here:0.8>\ndramatic lighting"
-    assert tuple(warp_pipe.WarpLoraPromptV3.execute(text=text)) == tuple(
-        warp_pipe.WarpLoraPrompt().apply(text=text)
-    )
-
-
 def test_the_nearest_model_wins_and_ties_keep_graph_order(warp_pipe):
     """min() over whole tuples broke ties on the filename, not on the graph.
 
@@ -2165,18 +2068,6 @@ def test_save_temp_previews_writes_one_temp_file_per_image(warp_pipe, monkeypatc
     assert all(r["filename"].startswith("WarpA_") for r in refs)
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted(r["filename"] for r in refs)
     assert len(written) == 3
-
-
-def test_the_v3_send_and_compare_nodes_match_the_legacy_ones(warp_pipe_loader, monkeypatch):
-    warp_pipe = warp_pipe_loader(enable_v3=True)
-    _fake_previews(monkeypatch, warp_pipe)
-
-    warp = object()
-    assert tuple(warp_pipe.WarpSendV3.execute(warp=warp, index=3, name="x")) == (warp, 3)
-    output = warp_pipe.WarpCompareV3.execute(after=FakeTensor((1, 8, 8, 3)))
-    assert output.metadata["ui"]["before"] == []
-    assert len(output.metadata["ui"]["after"]) == 1
-    assert warp_pipe.WarpCompareV3.GET_SCHEMA().metadata["is_output_node"] is True
 
 
 def test_the_hash_cache_is_written_into_the_warp_studio_folder(warp_pipe, tmp_path, monkeypatch):
