@@ -8,7 +8,8 @@ import {
   activeLine,
   allNodes,
   markBefore,
-  nodeByExecutionId,
+  executionNodes,
+  nodeKey,
   outputImages,
   resultRole,
   resultRoles,
@@ -39,20 +40,39 @@ test("outputImages: images first, else the first list of image refs", () => {
   assert.deepEqual(outputImages(null), []);
 });
 
-test("nodeByExecutionId walks subgraph paths", () => {
+test("executionNodes: every node by the id its output comes back under", () => {
   const deep = { id: 7, type: "PreviewImage" };
   const inner = { id: 3, subgraph: { _nodes: [deep] } };
-  const outer = { id: 12, subgraph: { _nodes: [inner, { id: 7, type: "Other" }] } };
+  const outer = { id: 12, subgraph: { _nodes: [inner] } };
   const top = { id: 7, type: "Top" };
-  const root = { _nodes: [outer, top] };
-  assert.equal(nodeByExecutionId(root, "7"), top);
-  assert.equal(nodeByExecutionId(root, 7), top);
-  assert.equal(nodeByExecutionId(root, "12:3:7"), deep);
-  assert.equal(nodeByExecutionId(root, "12:7").type, "Other");
-  assert.equal(nodeByExecutionId(root, "12:9"), null);
-  assert.equal(nodeByExecutionId(root, "7:1"), null);
-  assert.equal(nodeByExecutionId(root, ""), null);
-  assert.equal(nodeByExecutionId(root, null), null);
+  assert.deepEqual(
+    [...executionNodes({ _nodes: [outer, top] })],
+    [
+      ["12", outer],
+      ["12:3", inner],
+      ["12:3:7", deep],
+      ["7", top],
+    ]
+  );
+});
+
+test("nodeKey: the same for a rebuilt node, different per workflow, graph and node", () => {
+  const root = { id: "r" };
+  const key = (workflow, graph, id) => nodeKey(workflow, root, { id, graph });
+  assert.equal(key("tab:1", root, 5), key("tab:1", root, "5"));
+  // An undo gives the root graph no new id, but nothing depends on that.
+  assert.equal(
+    key("tab:1", root, 5),
+    nodeKey("tab:1", { id: "x" }, { id: 5, graph: { id: "y", isRootGraph: true } })
+  );
+  const keys = [
+    key("tab:1", root, 5),
+    key("tab:2", root, 5),
+    key("tab:1", root, 6),
+    key("tab:1", { id: "sub" }, 5),
+    key("tab:1", { id: "other" }, 5),
+  ];
+  assert.equal(new Set(keys).size, keys.length);
 });
 
 test("markBefore keeps one mark across subgraphs, null clears it", () => {

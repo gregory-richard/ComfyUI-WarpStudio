@@ -6,6 +6,7 @@ import {
   allNodes,
   BEFORE_PROP,
   collectSends,
+  executionNodes,
   markBefore,
   outputImages,
   remember,
@@ -16,8 +17,8 @@ import {
   sortedNames,
   stateColors,
   validateRoute,
-  workflowKeyOf,
 } from "./warp_route.js";
+import { nodeKeyOf, onTabShown, rootGraph, tabLoading, workflowKey } from "./workflow_tab.js";
 import { addCompareWidget, forwardToCanvas, imageRefs } from "./compare_widget.js";
 
 // The hub: every model group ends in a Warp Send, and one Warp Select hands the
@@ -42,23 +43,13 @@ const MARK_LABEL = "Use as before image";
 const UNMARK_LABEL = "Remove before-image mark";
 const BADGE_TEXT = "before";
 
-function rootGraph() {
-  return app.rootGraph ?? app.graph ?? null;
-}
-
 function widgetNamed(node, name) {
   return (node.widgets ?? []).find((w) => w.name === name) ?? null;
 }
 
 /** Nodes of one type in the graph and in every subgraph inside it. */
-function nodesOfType(graph, type, out = [], seen = new Set()) {
-  if (!graph || seen.has(graph)) return out;
-  seen.add(graph);
-  for (const node of graph._nodes ?? []) {
-    if (node.type === type) out.push(node);
-    if (node.subgraph) nodesOfType(node.subgraph, type, out, seen);
-  }
-  return out;
+function nodesOfType(graph, type) {
+  return allNodes(graph).filter((node) => node.type === type);
 }
 
 /** The node whose subgraph is `graph`, for opening it from the canvas. */
@@ -338,7 +329,11 @@ function addActivate(node) {
   let isActive = false;
   button.addEventListener("click", (event) => {
     event.stopPropagation();
-    if (!isActive) activateNode(node);
+    if (isActive) return;
+    // One step of undo: a click on a DOM widget is none by itself.
+    app.canvas?.emitBeforeChange?.();
+    activateNode(node);
+    app.canvas?.emitAfterChange?.();
   });
   forwardToCanvas(root, () => app.canvas?.canvas ?? null);
 
@@ -393,46 +388,32 @@ function addCompare(node, labels) {
 const results = new Map();
 const MAX_RESULTS = 64;
 
-// While a workflow loads, the canvas already holds the new tab's nodes but the
-// frontend only makes that tab the active one at the end of the load, so the
-// key would still name the old tab: nothing is shown until the load is over.
-let graphLoads = 0;
-
-/** The key of the workflow tab on screen; see workflowKeyOf. */
-function workflowKey() {
-  const workflow =
-    app.extensionManager?.workflow?.activeWorkflow ?? app.workflowManager?.activeWorkflow;
-  return workflowKeyOf(workflow, rootGraph());
-}
+// Node key -> {promptId, run, output} of what a Save or Compare node last
+// showed: an undo builds the node anew, and it would come back empty.
+const lastOutputs = new Map();
+const MAX_LAST_OUTPUTS = 128;
+const KEEPS_OUTPUT = [SAVE_IMAGE_ID, COMPARE_ID];
+const typeOf = (node) => node.comfyClass ?? node.type;
 
 /** Show the last result for the Send's current name, or "no result yet". */
 function showResult(node) {
   const compare = node?._warpCompare;
-  if (!compare || graphLoads > 0) return;
+  if (!compare || tabLoading()) return;
   const result = results.get(resultKey(workflowKey(), widgetNamed(node, "name")?.value));
   if (result) compare.setPairs(result.before, result.final);
   else compare.setPairs([], []);
 }
 
+/** What the tab on screen showed before its nodes were built anew. */
 function showAllResults() {
   const root = rootGraph();
   if (!root) return;
   for (const s of collectSends(root)) showResult(s.node);
-}
-
-/** Note when a workflow load runs, and show the loaded tab's results after it. */
-function setupLoadWatch() {
-  const original = app.loadGraphData;
-  if (typeof original !== "function") return;
-  app.loadGraphData = async function (...args) {
-    graphLoads++;
-    try {
-      return await original.apply(this, args);
-    } finally {
-      graphLoads--;
-      if (graphLoads === 0) showAllResults();
-    }
-  };
+  if (!lastOutputs.size) return;
+  for (const node of allNodes(root)) {
+    const kept = KEEPS_OUTPUT.includes(typeOf(node)) && lastOutputs.get(nodeKeyOf(node));
+    if (kept) showOutput(node, kept);
+  }
 }
 
 /** Show `img` full size in the Send's compare widget until the next result, or clear it. */
@@ -444,14 +425,19 @@ function drawPreviewInto(sendNode, img) {
 
 // --- Live sampling preview and results -------------------------------------------
 
-// prompt id -> {workflow, name, roles, before} of that prompt, taken when it
-// was submitted: the key of the workflow tab it came from, the name of the
-// Send that was active (null without a Select or an active Send), execution id
-// -> "final" | "before", and the before images once they came. No node is
-// kept: switching workflow tabs builds new nodes, so the Send that gets a frame
-// or a result is looked up by name, and only while its own tab is on screen.
+// prompt id -> what is known of that prompt, taken when it was submitted:
+//   workflow  the key of the workflow tab it came from
+//   name      the Send that was active, null without a Select or an active Send
+//   roles     execution id -> "final" | "before"
+//   keys      execution id -> node key, of the Save and Compare nodes
+//   nodes     those nodes, held weakly
+//   before    the before images, once they came
+// No Send is kept: switching workflow tabs builds new nodes, so the Send that
+// gets a frame or a result is looked up by name, and only while its own tab is
+// on screen.
 const trackedPrompts = new Map();
-const MAX_TRACKED = 32;
+// A prompt is dropped when it ends, so this only has to hold the longest queue.
+const MAX_TRACKED = 1000;
 let decodeTicket = 0;
 // The prompt running now: a node's onExecuted is not told which prompt it is.
 let runningPrompt = null;
@@ -462,10 +448,20 @@ function currentRun() {
   if (!root) return null;
   const hub = nodesOfType(root, SELECT_ID).length > 0;
   const active = hub ? collectSends(root).find((s) => s.active) : null;
+  const keys = new Map();
+  const nodes = new WeakSet();
+  for (const [id, node] of executionNodes(root)) {
+    if (!KEEPS_OUTPUT.includes(typeOf(node))) continue;
+    nodes.add(node);
+    const key = nodeKeyOf(node);
+    if (key) keys.set(id, key);
+  }
   return {
     workflow: workflowKey(),
     name: active?.name ?? null,
     roles: resultRoles(root),
+    keys,
+    nodes,
     before: [],
   };
 }
@@ -474,7 +470,7 @@ function currentRun() {
 function showSaved(node) {
   const saved = node._warpSaved;
   if (!saved) return;
-  const before = trackedPrompts.get(saved.promptId)?.before ?? [];
+  const before = (saved.run ?? trackedPrompts.get(saved.promptId))?.before ?? [];
   node._warpCompare?.setPairs(saved.final.length ? before : [], saved.final);
 }
 
@@ -499,10 +495,32 @@ function hideOwnPreview(node) {
   }
 }
 
+/** Give a Save or Compare node the output it shows, just now or before it was built anew. */
+function showOutput(node, { promptId, run, output }) {
+  if (typeOf(node) === COMPARE_ID) {
+    // {before: [ref…], after: [ref…]}, one temp image per batch item.
+    node._warpCompare?.setPairs(output?.before, output?.after);
+    return;
+  }
+  // Its own output, kept in the store until here, is the final side.
+  node._warpSaved = { promptId, run, final: imageRefs(output?.images) };
+  showSaved(node);
+  hideOwnPreview(node);
+}
+
+/** A Save or Compare node has run. */
+function takeOutput(node, output) {
+  const run = trackedPrompts.get(runningPrompt);
+  // An older frontend hands a run of another tab to the node with that id here.
+  const own = !run || run.nodes.has(node);
+  if (!own && (tabLoading() || run.workflow !== workflowKey())) return;
+  showOutput(node, { promptId: runningPrompt, run, output });
+}
+
 /** The run's Send, when the tab it was queued from is the one shown and loaded; else null. */
 function sendOf(run) {
   const root = rootGraph();
-  if (!root || run?.name == null || graphLoads > 0 || run.workflow !== workflowKey()) return null;
+  if (!root || run?.name == null || tabLoading() || run.workflow !== workflowKey()) return null;
   return collectSends(root).find((s) => s.name === run.name)?.node ?? null;
 }
 
@@ -554,7 +572,11 @@ function takeResult(detail) {
   const promptId = detail?.prompt_id;
   const run = trackedPrompts.get(promptId);
   if (!run) return;
-  const role = run.roles.get(String(detail.display_node ?? detail.node));
+  const id = String(detail.display_node ?? detail.node);
+  const shownAt = run.keys.get(id);
+  if (shownAt)
+    remember(lastOutputs, shownAt, { promptId, run, output: detail.output }, MAX_LAST_OUTPUTS);
+  const role = run.roles.get(id);
   if (!role) return;
   const images = imageRefs(outputImages(detail.output));
   if (role === "before") {
@@ -711,16 +733,23 @@ function setupSend(nodeType) {
   hookMode(proto);
 }
 
+/** A node added by hand can get the id of one that is gone, but not what it showed. */
+function forgetOnAdd(proto) {
+  wrap(proto, "onAdded", function () {
+    if (!app.configuringGraph) lastOutputs.delete(nodeKeyOf(this));
+  });
+}
+
 function setupCompare(nodeType) {
   const proto = nodeType.prototype;
   wrap(proto, "onNodeCreated", function () {
     addCompare(this, ["before", "after"]);
     this.setSize([...COMPARE_SIZE]);
   });
-  // Its output is {before: [ref…], after: [ref…]}, one temp image per batch item.
   wrap(proto, "onExecuted", function (output) {
-    this._warpCompare?.setPairs(output?.before, output?.after);
+    takeOutput(this, output);
   });
+  forgetOnAdd(proto);
 }
 
 /** Save Image (Civitai) shows what it saved against the marked before image. */
@@ -730,12 +759,10 @@ function setupSave(nodeType) {
     addCompare(this, SAVE_LABELS);
     this.setSize([Math.max(this.size[0], COMPARE_SIZE[0]), this.computeSize()[1]]);
   });
-  // Its own output, kept in the store until here, is the final side.
   wrap(proto, "onExecuted", function (output) {
-    this._warpSaved = { promptId: runningPrompt, final: imageRefs(output?.images) };
-    showSaved(this);
-    hideOwnPreview(this);
+    takeOutput(this, output);
   });
+  forgetOnAdd(proto);
 }
 
 function registerSelect() {
@@ -836,7 +863,7 @@ app.registerExtension({
     };
 
     setupPreviewMirror();
-    setupLoadWatch();
+    onTabShown(showAllResults);
   },
 
   // An output node (Preview Image, say) gives the before image; only one

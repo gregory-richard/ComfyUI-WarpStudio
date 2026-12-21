@@ -1,5 +1,11 @@
 import { app } from "../../scripts/app.js";
-import { diffText, nudgeEmphasis } from "./editor_core.js";
+import {
+  WORD_CHAR,
+  diffText,
+  nudgeEmphasis,
+  slashOpensSearch,
+  takesSuggestion,
+} from "./editor_core.js";
 import { everything, forget } from "./library.js";
 import { describeBase, fitsBase, followBase, forgetBases } from "./model_base.js";
 import {
@@ -9,9 +15,24 @@ import {
   loadCodeEditor,
   mountCodeEditor,
 } from "./prompt_editor.js";
-import { LORA_TAG_SOURCE, addEmbedding, cycleLora, parseLoraTags } from "./prompt_marks.js";
-import { PROMPT_CHANGED, noteUsed } from "./prompt_target.js";
+import {
+  LORA_TAG_SOURCE,
+  addEmbedding,
+  cycleLora,
+  inComment,
+  parseLoraTags,
+  takeTags,
+} from "./prompt_marks.js";
+import {
+  BOX_WIDGETS,
+  LIST_WIDGET,
+  PROMPT_CHANGED,
+  TEXT_WIDGET,
+  noteUsed,
+  textareaOf,
+} from "./prompt_target.js";
 import { writeBarFor } from "./prompt_writer.js";
+import { findLora, loraIndex } from "./prompt_writer_core.js";
 import { escapeAttr, escapeHTML, stemOf, toggleCommentLines } from "./text.js";
 import { keepWidgetValuesByName } from "./widget_values.js";
 
@@ -39,14 +60,8 @@ await loadCodeEditor();
 // nothing else is stored beside the text.
 
 const NODE_ID = "Warp Lora Prompt";
-const TEXT_WIDGET = "text";
-const LIST_WIDGET = "loras";
 const LIST_2_WIDGET = "loras_2";
 const LIST_2_SWITCH = "loras_2_on";
-
-// The prose box first, then the lists. Every one of them is a textarea this
-// colours, and the order is the order they are shown in.
-const BOX_WIDGETS = [TEXT_WIDGET, LIST_WIDGET, LIST_2_WIDGET];
 
 // A list is a few short lines, not a page: it takes the room it needs between
 // these two and the prompt keeps the rest, rather than the two splitting the
@@ -316,13 +331,15 @@ body.wpe-own-tip .p-tooltip { display: none !important; }
 // prompt is still perfectly editable without knowing what is on disk.
 const library = () => everything().catch(() => []);
 
-// --- the text ---------------------------------------------------------------
+// The names of a library, indexed once for all nodes: with thousands of files
+// that takes milliseconds, and every node asks again at each refresh.
+const indexes = new WeakMap();
+const indexOf = (entries) => {
+  if (!indexes.has(entries)) indexes.set(entries, loraIndex(entries));
+  return indexes.get(entries);
+};
 
-/** Is this position inside a // note? A tag parked there is switched off. */
-function inComment(text, index) {
-  const lineStart = text.lastIndexOf("\n", index - 1) + 1;
-  return text.slice(lineStart, index).includes("//");
-}
+// --- the text ---------------------------------------------------------------
 
 const parseTags = parseLoraTags;
 
@@ -406,8 +423,6 @@ function wordsInsertion(value, index, words) {
 }
 
 // --- highlighting ----------------------------------------------------------
-
-const WORD_CHAR = /[\p{L}\p{N}_]/u;
 
 /** A trigger word as a pattern that finds it only as a whole word.
  *
@@ -562,31 +577,6 @@ const COPIED_STYLES = [
   "tabSize",
   "textAlign",
 ];
-
-/** One box's textarea, under either node renderer.
- *
- * With the canvas renderer ComfyUI overlays a plain textarea and hangs it off
- * the widget as inputEl, so the widget says which box is which. With Nodes 2.0
- * the widget is a Vue component with no element on it to ask: the node's own
- * subtree holds one textarea per shown box instead, in the order the widgets
- * are in, so the box is found by counting.
- */
-function findTextarea(node, name) {
-  const widgets = node.widgets || [];
-  const widget = widgets.find((w) => w.name === name);
-  if (!widget) return null;
-
-  const overlaid = widget.inputEl ?? widget.element;
-  if (overlaid?.tagName === "TEXTAREA" && overlaid.isConnected) return overlaid;
-
-  // Ids repeat across subgraphs: a node that is not on screen must not get another's boxes.
-  if (node.graph !== app.canvas?.graph) return null;
-  const root = document.querySelector(`[data-node-id="${node.id}"]`);
-  if (!root) return null;
-  const shown = widgets.filter((w) => BOX_WIDGETS.includes(w.name) && !w._wpeHidden);
-  const nth = shown.indexOf(widget);
-  return nth === -1 ? null : (root.querySelectorAll("textarea")[nth] ?? null);
-}
 
 /** Colour ComfyUI's own textarea by putting a layer behind it.
  *
@@ -895,11 +885,13 @@ function nudgeOutsideTag(editor, e, commit) {
 
 /** Inline completion for "/", and the trigger words that follow it.
  *
- * Typing / starts a suggestion. The best match is drawn in grey at the end of
- * the caret's line; Tab takes it, the arrows walk the alternatives, Escape or
- * moving away drops it. Nothing is written until Tab: the textarea holds only
- * what was typed, so a suggestion cannot be typed over, cannot land in the undo
- * history, and cannot mark the workflow changed.
+ * Typing / at the start of a word starts a suggestion. The best match is drawn
+ * in grey at the end of the caret's line; Tab takes it, the arrows walk the
+ * alternatives, Escape or moving away drops it. Enter takes only one that was
+ * walked to: until then it is the line break it always is. Nothing is written
+ * before that: the textarea holds only what was typed, so a suggestion cannot
+ * be typed over, cannot land in the undo history, and cannot mark the workflow
+ * changed.
  *
  * Taking a LoRA that declares trigger words offers them straight away as a
  * second suggestion, so the common pair - add it, then say its word - is Tab
@@ -915,10 +907,12 @@ function nudgeOutsideTag(editor, e, commit) {
  * is drawn there too, so the offer is shown where it will land.
  */
 function inlineCompletion(textarea, commit, lit, lookup, say, baseOf, words, signal) {
-  // { kind: "lora", at, query, matches, index }
-  // | { kind: "trigger", at, options, index, to: { textarea, lit } }
+  // { kind: "lora", at, query, matches, index, moved }
+  // | { kind: "trigger", at, options, index, moved, to: { textarea, lit } }
+  // `moved` is whether the arrows chose the one that is shown.
   let session = null;
   let run = 0; // so a slow lookup cannot overwrite a newer one
+  let slashAt = null; // where a slash that was just pressed lands
 
   const here = () => ({ textarea, lit, at: textarea.selectionStart });
 
@@ -1002,6 +996,7 @@ function inlineCompletion(textarea, commit, lit, lookup, say, baseOf, words, sig
       )
       .slice(0, 40);
     session.index = 0;
+    session.moved = false;
     draw();
   };
 
@@ -1069,18 +1064,13 @@ function inlineCompletion(textarea, commit, lit, lookup, say, baseOf, words, sig
   };
 
   const onKey = (e) => {
+    slashAt = null;
     // Ctrl+/ switches a line off; only a bare slash starts a suggestion.
     if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      setTimeout(() => {
-        session = {
-          kind: "lora",
-          at: Math.max(0, textarea.selectionStart - 1),
-          query: "",
-          matches: [],
-          index: 0,
-        };
-        look();
-      }, 0);
+      // A second slash is a // note or a path, not a longer search.
+      drop();
+      // Its input event starts the search. A timer could come after the next letters.
+      slashAt = textarea.selectionStart;
       return;
     }
 
@@ -1114,14 +1104,17 @@ function inlineCompletion(textarea, commit, lit, lookup, say, baseOf, words, sig
       return;
     }
 
-    if (e.key === "Tab" || e.key === "Enter") {
+    if (takesSuggestion(e.key, session.moved)) {
       e.preventDefault();
       e.stopPropagation();
       accept();
+    } else if (e.key === "Enter") {
+      drop();
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       e.stopPropagation();
       session.index = (session.index + (e.key === "ArrowDown" ? 1 : -1) + count) % count;
+      session.moved = true;
       draw();
     } else if (e.key === "Escape") {
       e.stopPropagation();
@@ -1134,13 +1127,17 @@ function inlineCompletion(textarea, commit, lit, lookup, say, baseOf, words, sig
   textarea.addEventListener("keydown", onKey, { signal });
 
   const onInput = () => {
-    if (!session || session.kind !== "lora") return;
     const value = textarea.value || "";
+    if (slashAt !== null && slashOpensSearch(value, slashAt)) {
+      session = { kind: "lora", at: slashAt, query: "", matches: [], index: 0 };
+      slashAt = null;
+    }
+    if (!session || session.kind !== "lora") return;
     const caret = textarea.selectionStart;
     // The session lasts as long as the caret is still after its own slash.
     if (value[session.at] !== "/" || caret <= session.at) return drop();
     session.query = value.slice(session.at + 1, caret);
-    if (/[\n,<>]/.test(session.query)) return drop();
+    if (/[\n,<>/]/.test(session.query)) return drop();
     look();
   };
   textarea.addEventListener("input", onInput, { signal });
@@ -1517,7 +1514,6 @@ app.registerExtension({
     const list2 = boxes.get(LIST_2_WIDGET);
     const switchWidget = widgetNamed(LIST_2_SWITCH);
 
-    const getEl = () => prompt?.el ?? findTextarea(node, TEXT_WIDGET);
     const strip = makeStrip();
 
     const holdsFocus = (el) => (el.hasFocus ? el.hasFocus() : document.activeElement === el);
@@ -1578,28 +1574,7 @@ app.registerExtension({
 
     /** Everything the tags need to know about themselves. */
     let known = new Map();
-    /** Every name a tag might use for a file, not just its bare stem.
-     *
-     * ComfyUI's own loader names a LoRA by its path inside the folder, so a tag
-     * copied out of one carries a directory the stem does not have. Indexing
-     * only stems left those tags looking unknown - red, and with nothing behind
-     * them - although the backend resolves them perfectly well.
-     */
-    const indexBy = (entries) => {
-      const map = new Map();
-      for (const entry of entries) {
-        const noExt = entry.id.replace(/\.[^.]+$/, "");
-        for (const key of [stemOf(entry.id), noExt, noExt.replace(/\\/g, "/")]) {
-          const at = key.toLowerCase();
-          if (!map.has(at)) map.set(at, entry);
-        }
-      }
-      return map;
-    };
-    const lookup = (name) => {
-      const at = (name || "").trim().toLowerCase();
-      return known.get(at) ?? known.get(stemOf(at)) ?? null;
-    };
+    const lookup = (name) => findLora(known, name);
 
     /** What a box holds, shown or not. A hidden box may have no textarea of
      *  its own to ask, and the widget is what serialises either way. */
@@ -1687,8 +1662,7 @@ app.registerExtension({
     };
 
     const refreshVocabulary = async () => {
-      const entries = await library();
-      known = indexBy(entries);
+      known = indexOf(await library());
       triggers = collectTriggers();
       colourTags();
       await modelBase.follow();
@@ -1718,25 +1692,13 @@ app.registerExtension({
       const into = list?.el;
       if (!el || !into) return;
       const value = el.value || "";
-      const tags = parseTags(value);
+      const { text, tags } = takeTags(value);
       if (!tags.length) return;
 
-      const kept = [];
-      for (const line of value.split("\n")) {
-        const bare = line
-          .replace(TAG_RE, "")
-          .replace(/[ \t]{2,}/g, " ")
-          .replace(/[ \t]+([,.])/g, "$1")
-          .replace(/,(\s*,)+/g, ",")
-          .replace(/[ \t]+$/, "");
-        if (line.trim() && !bare.trim()) continue;
-        kept.push(bare);
-      }
-
       const here = into.value || "";
-      const moved = tags.map((t) => t.raw).join("\n");
+      const moved = tags.join("\n");
       edit(into, here.length, here.length, here && !here.endsWith("\n") ? `\n${moved}` : moved);
-      edit(el, 0, value.length, kept.join("\n"));
+      edit(el, 0, value.length, text);
       // The list is short and the prompt is long, so on a large node the whole
       // change can happen off the part of it you are looking at. It says so.
       // Not "Ctrl+Z puts it back": that is two edits in two boxes, and the
@@ -2331,7 +2293,7 @@ app.registerExtension({
       try {
         reorderWidgets();
         for (const box of boxes.values()) {
-          const el = findTextarea(node, box.name);
+          const el = textareaOf(app, node, widgetNamed(box.name));
           if (!el) {
             // An editor's textarea can go without another taking its place,
             // and the editor is not to be left running over nothing.
@@ -2451,14 +2413,6 @@ app.registerExtension({
       return previousOnSelected?.apply(this, args);
     };
 
-    node._warppipeGetText = () => getEl()?.value || "";
-    node._warppipeSetText = (value) => {
-      const el = getEl();
-      if (!el) return;
-      el.value = value;
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-      commit();
-    };
     // What the Gallery reads and does. Each click reads the text as it is now,
     // so a list edited by hand stays in step, and lands as one undoable edit of
     // only the range that changed.

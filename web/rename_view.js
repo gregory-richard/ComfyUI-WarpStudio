@@ -150,10 +150,15 @@ function collisionPeers(row, rows, caseSensitive) {
   return otherRows(row, rows, (other) => same(other.folder, row.folder) && same(other.newStem, row.newStem));
 }
 
+/* What two models must share to clash, as the server's _title_key: the whole name and the model type. */
+function titleKey(row) {
+  const { creator = "", title = "", version = "", precision = "", base = "" } = row?.parts || {};
+  return JSON.stringify([creator, title, `${version} ${precision}`.trim(), base, row?.modelType || ""]);
+}
+
 function titleClashTitles(row, rows) {
-  const parts = row?.parts || {};
-  const peers = otherRows(row, rows, (other) => String(other.modelId) !== String(row.modelId)
-    && ["creator", "title", "base"].every((name) => (other.parts?.[name] ?? "") === (parts[name] ?? "")));
+  const key = titleKey(row);
+  const peers = otherRows(row, rows, (other) => String(other.modelId) !== String(row.modelId) && titleKey(other) === key);
   return [...new Set(peers.map((other) => String(other.liveTitle || other.oldStem || "")).filter(Boolean))];
 }
 
@@ -763,14 +768,26 @@ function writeUnticked(set) {
   }
 }
 
-/* Remember one checkbox: unticked files stay unticked in later dry runs. */
-function rememberTick(row, on) {
-  const key = row?.fileKey || row?.key;
-  if (!key) return;
-  const unticked = readUnticked();
-  if (on) unticked.delete(key);
-  else unticked.add(key);
-  writeUnticked(unticked);
+/* Mark files as ticked or unticked, each by its own path (row.key): copies in two folders share a fileKey. */
+export function keepUnticked(unticked, rows, on) {
+  for (const row of rows) {
+    if (on) unticked.delete(row.key);
+    else unticked.add(row.key);
+  }
+  return unticked;
+}
+
+/* Up to 1.3.1 the unticked files were kept by fileKey: those become the keys of the files listed now. */
+export function perFileUnticked(unticked, rows) {
+  const old = rows.filter((row) => row.fileKey && row.fileKey !== row.key && unticked.has(row.fileKey));
+  keepUnticked(unticked, old, false);
+  for (const row of old) unticked.delete(row.fileKey);
+  return unticked;
+}
+
+/* Remember checkboxes: unticked files stay unticked in later dry runs. */
+function rememberTicks(rows, on) {
+  writeUnticked(keepUnticked(readUnticked(), rows, on));
 }
 
 /* Checkbox and remove-copy choices of one dry run, so a reload or a ComfyUI restart keeps them. */
@@ -793,6 +810,21 @@ function writeSelection(jobId, state) {
   } catch {
     // per-browser convenience only
   }
+}
+
+/* What an interrupted Apply's Finish or Undo did (store.recoverResult). */
+export function recoverMarkup(r, esc) {
+  if (!r) return "";
+  const done = Array.isArray(r.done) ? r.done.length : Number(r.done || 0);
+  const verb = r.action === "undo" ? "Undid" : "Finished";
+  const list = r.skipped.map((item) => `<li><span class="cu-rn-mono">${esc(fileName(item.path || item.entry))}</span>: ${esc(item.reason || "skipped")}</li>`).join("");
+  const warn = r.warnings.map((text) => `<li>${esc(text)}</li>`).join("");
+  return `<div class="cu-rn-result">
+      <div class="cu-rn-result-head">${esc(`${verb} ${plural(done, "entry", "entries")}${r.skipped.length ? `, ${count(r.skipped.length)} skipped` : ""}.`)}</div>
+      ${list ? `<ul class="cu-rn-list">${list}</ul>` : ""}
+      ${warn ? `<div class="cu-label">Warnings</div><ul class="cu-rn-list">${warn}</ul>` : ""}
+      <button class="cu-text-btn" data-rn-action="dismiss-recover">Dismiss</button>
+    </div>`;
 }
 
 function lookText(n) {
@@ -862,8 +894,9 @@ export function renderRenameView(container, deps) {
       store.removeDup = defaultRemoveDup(store);
       store.deleteKeys = new Set();
       // Files unticked in an earlier dry run start unticked again.
-      const unticked = readUnticked();
-      for (const row of store.rows) if (canSelect(row) && unticked.has(row.fileKey || row.key)) store.selected.set(row.key, false);
+      const unticked = perFileUnticked(readUnticked(), store.rows);
+      writeUnticked(unticked);
+      for (const row of store.rows) if (canSelect(row) && unticked.has(row.key)) store.selected.set(row.key, false);
       store.pinnedSections = new Map(); // a fresh load sorts every card again
       const saved = readSelection(store.jobId);
       if (saved) restoreSelection(store, saved);
@@ -1041,7 +1074,12 @@ export function renderRenameView(container, deps) {
     await request(async () => {
       const data = await deps.postJson(`${ROUTE}/rename/recover`, { action });
       if (data?.persistWarning) store.persistWarning = String(data.persistWarning);
-      store.recoverResult = { action, done: data.done, skipped: Array.isArray(data.skipped) ? data.skipped : [] };
+      store.recoverResult = {
+        action,
+        done: data.done,
+        skipped: Array.isArray(data.skipped) ? data.skipped : [],
+        warnings: Array.isArray(data.warnings) ? data.warnings : [],
+      };
       if (store.status) store.status.journal = data.journal || { pending: false, steps: 0 };
       await loadStatus();
       // Finish moved files: the Updates view's results now carry the new paths.
@@ -1248,10 +1286,10 @@ export function renderRenameView(container, deps) {
         </div>
       </div>`);
       html.push(messageHtml());
-      html.push(recoverHtml());
+      html.push(recoverMarkup(store.recoverResult, esc));
       return html.join("");
     }
-    html.push(recoverHtml());
+    html.push(recoverMarkup(store.recoverResult, esc));
 
     if (!status) {
       html.push(store.statusError
@@ -1401,19 +1439,6 @@ export function renderRenameView(container, deps) {
       ${list ? `<div class="cu-label">Skipped</div><ul class="cu-rn-list">${list}</ul>` : ""}
       ${warn ? `<div class="cu-label">Warnings</div><ul class="cu-rn-list">${warn}</ul>` : ""}
       <button class="cu-text-btn" data-rn-action="dismiss-result">Dismiss</button>
-    </div>`;
-  }
-
-  function recoverHtml() {
-    const r = store.recoverResult;
-    if (!r) return "";
-    const done = Array.isArray(r.done) ? r.done.length : Number(r.done || 0);
-    const verb = r.action === "undo" ? "Undid" : "Finished";
-    const list = r.skipped.map((item) => `<li><span class="cu-rn-mono">${esc(fileName(item.path || item.entry))}</span>: ${esc(item.reason || "skipped")}</li>`).join("");
-    return `<div class="cu-rn-result">
-      <div class="cu-rn-result-head">${esc(`${verb} ${plural(done, "entry", "entries")}${r.skipped.length ? `, ${count(r.skipped.length)} skipped` : ""}.`)}</div>
-      ${list ? `<ul class="cu-rn-list">${list}</ul>` : ""}
-      <button class="cu-text-btn" data-rn-action="dismiss-recover">Dismiss</button>
     </div>`;
   }
 
@@ -1724,16 +1749,9 @@ export function renderRenameView(container, deps) {
       case "select-all": {
         const on = target.dataset.rnOn === "1";
         const cards = (shownSections || groupCards(store.rows))[target.dataset.rnSection] || [];
-        const unticked = readUnticked();
-        for (const card of cards) {
-          for (const r of card.rows) {
-            if (!canSelect(r)) continue;
-            store.selected.set(r.key, on);
-            if (on) unticked.delete(r.fileKey || r.key);
-            else unticked.add(r.fileKey || r.key);
-          }
-        }
-        writeUnticked(unticked);
+        const rows = cards.flatMap((card) => card.rows).filter(canSelect);
+        for (const r of rows) store.selected.set(r.key, on);
+        rememberTicks(rows, on);
         saveSelection();
         render();
         break;
@@ -1756,7 +1774,6 @@ export function renderRenameView(container, deps) {
         else render();
         break;
       case "save-edit": saveEdit(row); break;
-      case "keep": if (row) decide({ jobId: store.jobId, modelId: row.modelId, fileKey: row.fileKey, keep: true }); break;
       case "unkeep": if (row) decide({ jobId: store.jobId, modelId: row.modelId, fileKey: row.fileKey, keep: false }); break;
       case "ask-again": if (row) decide({ jobId: store.jobId, modelId: row.modelId, askAgain: true }); break;
       case "pick-tag": if (row) decide(tagPayload(store.jobId, row, target.dataset.rnTag || "")); break;
@@ -1829,11 +1846,11 @@ export function renderRenameView(container, deps) {
     if (target.hasAttribute("data-rn-select")) {
       if (!canSelect(row)) return;
       store.selected.set(row.key, target.checked);
-      rememberTick(row, target.checked);
+      rememberTicks([row], target.checked);
     } else if (target.hasAttribute("data-rn-unkeep")) {
       // A file kept with the old "keep current name": ticking renames it after all.
       if (!target.checked) return;
-      rememberTick(row, true);
+      rememberTicks([row], true);
       decide({ jobId: store.jobId, modelId: row.modelId, fileKey: row.fileKey, keep: false });
       return;
     } else {

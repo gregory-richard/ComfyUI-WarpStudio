@@ -12,6 +12,10 @@ const escapeHtml = (text) =>
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#039;");
 
+test("the box leaves checking a pasted link to the server, which also takes one without https", () => {
+  assert.match(sourceDialogHtml("a.safetensors", escapeHtml), /<form [^>]*\bnovalidate\b/);
+});
+
 test("sourceRowsHtml offers each listing and picks the current one", () => {
   const html = sourceRowsHtml(
     [

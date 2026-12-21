@@ -12,8 +12,11 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { loras as loraLibrary } from "./library.js";
 import { connectedBase, connectedModelName } from "./model_base.js";
+import { BOX_WIDGETS, LIST_WIDGET, TEXT_WIDGET, textareaOf } from "./prompt_target.js";
 import { guardHeaders } from "./request_guard.js";
 import { pathField } from "./settings_fields.js";
+import { remember } from "./warp_route.js";
+import { nodeKeyOf, onTabShown } from "./workflow_tab.js";
 import {
   addPiece,
   addTriggerLine,
@@ -60,6 +63,7 @@ import {
   dropQuestion,
   editVersion,
   emptyStore,
+  failuresOf,
   foldedCount,
   hasFollowUps,
   historyLayout,
@@ -83,6 +87,7 @@ import {
   sentOf,
   setAutoTitle,
   setVersionTitle,
+  shownFailure,
   sortedChats,
   stampChanges,
   startOptions,
@@ -107,12 +112,10 @@ const DEFAULT_TITLE_MODEL = "gemma-4-26b-a4b-it-chimeraxheretic";
 
 const DEFAULT_BASE_URL = "https://nano-gpt.com/api/v1";
 const DEFAULT_TEMPERATURE = 0.6;
-const TEXT_WIDGET = "text";
-const LORAS_WIDGET = "loras";
-// The node's text boxes in the order they are drawn, the way prompt_ui.js finds them.
-const BOX_WIDGETS = [TEXT_WIDGET, LORAS_WIDGET, "loras_2"];
 const NOT_LISTED = " (not listed)";
 const MAX_IMAGES = 8;
+const MAX_UNSEEN = 200;
+const STOPPED = "Stopped, and kept here because the input already holds something else.";
 const FLASH_MS = 600;
 const TICK_MS = 1000;
 const TOAST_MS = 4000;
@@ -673,13 +676,15 @@ let loraRun = 0;
 
 /** chat id → the running job. */
 const jobs = new Map();
-/** chat id → the node it was written from, until the chat is opened. */
+/** chat id → the node it was written from (originOf), until the chat is opened. */
 const unseen = new Map();
 /** chat id → the unsent composer. */
 const drafts = new Map();
 /** Prompt + LoRAs node → its AI Prompt Writer button, and the band it sits in. */
 const buttons = new WeakMap();
 const bars = new WeakMap();
+/** An AI Prompt Writer button → its node. */
+const buttonNodes = new WeakMap();
 
 /** Settings changed from here, readable at once however the frontend stores them. */
 const written = new Map();
@@ -776,7 +781,9 @@ function checkpoint() {
   const tracker =
     app.extensionManager?.workflow?.activeWorkflow?.changeTracker ??
     app.workflowManager?.activeWorkflow?.changeTracker;
-  tracker?.checkState?.();
+  // Newer frontends renamed it, and warn about the old name.
+  if (tracker?.captureCanvasState) tracker.captureCanvasState();
+  else tracker?.checkState?.();
 }
 
 function flash(node) {
@@ -1025,18 +1032,41 @@ async function save() {
 
 // --- The Write button on each prompt ------------------------------------------
 
+/** What names the node a chat is written from: a key that outlives an undo, else the node itself. */
+function originOf(node) {
+  return nodeKeyOf(node) ?? node;
+}
+
 function syncButton(node) {
-  const element = node ? buttons.get(node) : null;
+  const element = buttons.get(node);
   if (!element) return;
-  const writing = [...jobs.values()].some((job) => job.originNode === node);
-  const finished = [...unseen.values()].includes(node);
+  const origin = jobs.size || unseen.size ? originOf(node) : null;
+  const writing = [...jobs.values()].some((job) => job.origin === origin);
+  const finished = [...unseen.values()].includes(origin);
   element.classList.toggle("is-writing", writing);
   element.classList.toggle("has-unseen", finished);
-  element.title = writing
+  const title = writing
     ? "Prompt Writer: writing…"
     : finished
       ? "Prompt Writer: a prompt is ready"
       : "Open the Prompt Writer";
+  if (element.title !== title) element.title = title;
+}
+
+/** Every button on the page: the node a chat came from may be another object by now. */
+function syncButtons() {
+  for (const element of document.querySelectorAll(".wpw-open")) {
+    syncButton(buttonNodes.get(element));
+  }
+}
+
+function markUnseen(chatId, origin) {
+  remember(unseen, chatId, origin, MAX_UNSEEN);
+  syncButtons();
+}
+
+function markSeen(chatId) {
+  if (unseen.delete(chatId)) syncButtons();
 }
 
 /**
@@ -1046,7 +1076,10 @@ function syncButton(node) {
  */
 export function writeBarFor(node) {
   let bar = bars.get(node);
-  if (bar) return bar;
+  if (bar) {
+    syncButton(node);
+    return bar;
+  }
   ensureStyle();
   // The canvas selects and drags on the same press underneath.
   const keep = (event) => event.stopPropagation();
@@ -1068,6 +1101,7 @@ export function writeBarFor(node) {
   );
   bar = el("div", { class: "wpw-open-bar" }, element);
   buttons.set(node, element);
+  buttonNodes.set(element, node);
   bars.set(node, bar);
   syncButton(node);
   return bar;
@@ -1082,6 +1116,15 @@ function draftOf(chatId) {
     drafts.set(chatId, draft);
   }
   return draft;
+}
+
+/** What was typed before the chats were read belongs to the chat that opens. */
+function takeEarlyText(chatId) {
+  const early = drafts.get(null);
+  if (!early) return;
+  drafts.delete(null);
+  const draft = draftOf(chatId);
+  draft.text = mergedDraft(early, draft, MAX_IMAGES).text;
 }
 
 function currentChat() {
@@ -1208,7 +1251,7 @@ function writeSpec(chat, step, images) {
     temperature,
     thinkingLevel,
     server: hostOf(baseUrl()),
-    originNode: view.promptNode,
+    origin: view.origin,
     loraScope: scope,
     loraNode: view.targetNode,
     payload: {
@@ -1334,9 +1377,14 @@ function writeAgainNow(chat, version, { replace, request = version.request }) {
   launch(chat, spec);
 }
 
-/** Runs one request; `spec` is everything it needs, so a Retry can repeat it. */
-async function launch(chat, spec) {
-  if (clearFailure(chat)) save();
+/**
+ * Runs one request; `spec` is everything it needs, so a Retry can repeat it.
+ * `retry` says it is the failed request itself. That one, and a failed answer
+ * to the question answered now, leaves the chat; any other failure stays.
+ */
+async function launch(chat, spec, { retry = false } = {}) {
+  const answered = spec.answer != null && chat.failure?.answer != null;
+  if ((retry || answered) && clearFailure(chat)) save();
   const controller = new AbortController();
   const job = {
     ...spec,
@@ -1349,7 +1397,7 @@ async function launch(chat, spec) {
     tokens: 0,
   };
   jobs.set(chat.id, job);
-  syncButton(spec.originNode);
+  syncButtons();
   ticker ??= setInterval(tick, TICK_MS);
   refresh(chat.id);
   const named = chat.versions.some((v) => v.kind === KIND_WRITTEN);
@@ -1379,12 +1427,12 @@ async function launch(chat, spec) {
   }
 
   jobs.delete(chat.id);
-  syncButton(spec.originNode);
+  syncButtons();
   if (job.dropped) return;
 
   // A Retry or Recreate came from a version, which still holds its request: nothing to give back.
   if (cancelled) {
-    if (!spec.fromVersion) restoreDraft(chat, spec);
+    if (!spec.fromVersion) takeBack(chat, spec);
   } else if (message) {
     recordFailure(chat, spec, message, Date.now());
     save();
@@ -1445,8 +1493,7 @@ function finish(chat, spec, out) {
   if (spec.aiTitle) setAutoTitle(chat, spec.aiTitle);
   save();
   if (view?.chatId !== chat.id) {
-    unseen.set(chat.id, spec.originNode);
-    syncButton(spec.originNode);
+    markUnseen(chat.id, spec.origin);
   }
   toast("success", "Prompt ready", chat.title);
 }
@@ -1457,8 +1504,7 @@ function askQuestion(chat, spec, out) {
   if (spec.aiTitle) setAutoTitle(chat, spec.aiTitle);
   save();
   if (view?.chatId !== chat.id) {
-    unseen.set(chat.id, spec.originNode);
-    syncButton(spec.originNode);
+    markUnseen(chat.id, spec.origin);
   }
   toast("info", "The AI has a question", chat.title);
 }
@@ -1590,11 +1636,15 @@ async function nameUntitled() {
   if (named) console.info(`[WarpPipe] Prompt Writer: named ${named} older versions.`);
 }
 
-/** After Stop, the request goes back into the composer unless a new one is there. */
-function restoreDraft(chat, spec) {
+/** After Stop, the request goes back into the composer, or stays with the chat when that is in use. */
+function takeBack(chat, spec) {
   const draft = draftOf(chat.id);
-  if (draft.text.trim() || draft.images.length) return;
-  fillDraft(chat, spec);
+  if (draft.text.trim() || draft.images.length || draft.uploading) {
+    recordFailure(chat, spec, STOPPED, Date.now());
+    save();
+  } else {
+    fillDraft(chat, spec);
+  }
 }
 
 /** Put a request back into the composer with its images and starting point, or an answer back. */
@@ -1637,7 +1687,8 @@ function rewindQuestion(chat) {
   if (jobs.has(chat.id)) return;
   const step = dropQuestion(chat);
   if (!step) return;
-  clearFailure(chat);
+  // A failed answer goes with its question.
+  if (chat.failure?.answer != null) clearFailure(chat);
   fillDraft(chat, step);
   save();
   focusComposer();
@@ -1685,7 +1736,9 @@ async function addImages(chatId, files) {
   chips();
   for (const file of accepted) {
     try {
-      draft.images.push(await uploadImage(file));
+      // The draft may hold another list by the time the upload is done.
+      const name = await uploadImage(file);
+      draft.images.push(name);
     } catch (error) {
       setNote(chatId, `Upload failed: ${error?.message ?? error}`, true);
     }
@@ -1696,6 +1749,8 @@ async function addImages(chatId, files) {
 
 function pickImages() {
   const chatId = view.chatId;
+  // No chat yet while they are being read.
+  if (!chatId) return;
   const input = el("input", { type: "file", accept: "image/*", multiple: true });
   input.addEventListener("change", () => addImages(chatId, [...(input.files ?? [])]));
   input.click();
@@ -1760,6 +1815,10 @@ function renderPrompts() {
   }
   view.prompts.replaceChildren(...options);
   view.prompts.value = current;
+}
+
+function failedText(failure) {
+  return failure.message === STOPPED ? "Stopped" : "Failed";
 }
 
 function renderRail() {
@@ -1861,7 +1920,7 @@ function railRow(chat) {
     );
   }
   const job = jobs.get(chat.id);
-  const failed = !!chat.failure;
+  const failure = shownFailure(chat);
   const count = chat.versions.length;
   let sub;
   if (job) {
@@ -1872,8 +1931,8 @@ function railRow(chat) {
       "Writing ",
       secondsEl(job.startedAt)
     );
-  } else if (failed) {
-    sub = el("div", { class: "wpw-chat-sub is-failed", text: "Failed" });
+  } else if (failure) {
+    sub = el("div", { class: "wpw-chat-sub is-failed", text: failedText(failure) });
   } else if (chat.pending) {
     sub = el("div", { class: "wpw-chat-sub is-question", text: "Waiting for your answer" });
   } else {
@@ -2218,7 +2277,7 @@ function sendButton(version) {
 function targetLoraWidgets() {
   const widgets = targetNow()?.node?.widgets ?? [];
   const named = (name) => widgets.find((w) => w.name === name);
-  const list = [named(LORAS_WIDGET)];
+  const list = [named(LIST_WIDGET)];
   if (named("loras_2_on")?.value === true) list.push(named("loras_2"));
   return list.filter(Boolean);
 }
@@ -2735,8 +2794,8 @@ function deleteBlock(chat, version) {
   if (touches(jobs.get(chat.id))) return "A write in progress starts from it. Stop it first.";
   if (touches(chat.pending))
     return "The question below starts from it. Answer it or take it back first.";
-  if (touches(chat.failure))
-    return "The failed request below starts from it. Retry it or take it back first.";
+  if (failuresOf(chat).some(touches))
+    return "A failed request starts from it. Retry it or take it back first.";
   return null;
 }
 
@@ -2986,7 +3045,7 @@ function renderConvo(stick) {
   }
   refreshTargets();
   const job = jobs.get(chat.id);
-  const failure = chat.failure;
+  const failure = shownFailure(chat);
   const newest = chat.versions.at(-1);
   // Folding never hides where you are working: the newest version, the one the next
   // request edits, what a write, question or failure starts from, and their paths.
@@ -3028,7 +3087,10 @@ function renderConvo(stick) {
         cardHead({
           label: failedOver ? `v${failedOver.n}` : next,
           ...(failedOver?.title ? { text: failedOver.title } : requestText(failure)),
-          status: el("span", { class: "wpw-status", text: failedOver ? "Retry failed" : "Failed" }),
+          status: el("span", {
+            class: "wpw-status",
+            text: failedOver && failure.message !== STOPPED ? "Retry failed" : failedText(failure),
+          }),
           rewind: rewindButton(() => rewindFailure(chat), REWIND_TITLE, true),
         }),
         stepTurns(failure),
@@ -3039,7 +3101,7 @@ function renderConvo(stick) {
           labelledButton(
             "pi-refresh",
             "Retry",
-            () => launch(chat, retrySpec(chat, failure)),
+            () => launch(chat, retrySpec(chat, failure), { retry: true }),
             "wpw-btn wpw-primary"
           )
         )
@@ -3455,11 +3517,8 @@ function selectChat(id) {
   closeInfo();
   const chosen = store.chats.find((chat) => chat.id === id);
   if (chosen) followOpenedNode(chosen);
-  if (unseen.has(id)) {
-    const node = unseen.get(id);
-    unseen.delete(id);
-    syncButton(node);
-  }
+  markSeen(id);
+  takeEarlyText(id);
   view.input.value = draftOf(id).text;
   growInput();
   renderTitle();
@@ -3503,10 +3562,8 @@ function removeChat(chat) {
     job.dropped = true;
     job.controller.abort();
   }
-  const node = unseen.get(chat.id);
-  unseen.delete(chat.id);
+  markSeen(chat.id);
   drafts.delete(chat.id);
-  syncButton(node);
   deleteChat(store, chat.id, Date.now());
   save();
   view.confirmDelete = null;
@@ -3583,29 +3640,18 @@ function useVersion(pressed) {
   widget.callback?.(version.text);
   markSent(version, Date.now());
   save();
-  flash(target.node);
-  redraw();
+  // Before the flash, whose colour would be saved with the graph.
   checkpoint();
+  flash(target.node);
   toast("success", `v${version.n} sent to ComfyUI`, target.label);
   closeView();
-}
-
-/** The textarea showing a widget, if one is on screen. Nodes 2.0 gives the widget no handle. */
-function textareaOf(node, widget) {
-  const own = widget.inputEl ?? widget.element;
-  if (own?.tagName === "TEXTAREA" && own.isConnected) return own;
-  // Ids repeat across subgraphs: a node that is not on screen must not get another's boxes.
-  if (node.graph !== app.canvas?.graph) return null;
-  const root = document.querySelector(`[data-node-id="${node.id}"]`);
-  const shown = (node.widgets ?? []).filter((w) => BOX_WIDGETS.includes(w.name) && !w._wpeHidden);
-  return root?.querySelectorAll("textarea")[shown.indexOf(widget)] ?? null;
 }
 
 /** The node colours its tags on `input`, which setting a widget's value does not fire. */
 function writeLoraList(node, widget, value) {
   widget.value = value;
   widget.callback?.(value);
-  const area = textareaOf(node, widget);
+  const area = textareaOf(app, node, widget);
   if (!area) return;
   // A framework's listener reads the box back, so the box has to hold the new text first.
   area.value = value;
@@ -4077,6 +4123,8 @@ function buildView(promptNode) {
     class: "wpw-input",
     rows: INPUT_MIN_LINES,
     placeholder: PLACEHOLDER_WRITE,
+    // Typed while the chats could not be read.
+    value: drafts.get(null)?.text ?? "",
     onInput: () => {
       draftOf(view.chatId).text = input.value;
       growInput();
@@ -4231,6 +4279,7 @@ function buildView(promptNode) {
     onWindowKey,
     onWindowPaste,
     promptNode,
+    origin: originOf(promptNode),
     targetNode: promptNode,
     targets: [],
     chatId: null,
@@ -4267,8 +4316,8 @@ function buildView(promptNode) {
 
 /** The chat to show: one this node is waiting on, else its most recent, else null for a new one. */
 function initialChat(promptNode) {
-  const finished = [...unseen].find(([, node]) => node === promptNode)?.[0];
-  const writing = [...jobs.values()].find((job) => job.originNode === promptNode)?.chatId;
+  const finished = [...unseen].find(([, origin]) => origin === view.origin)?.[0];
+  const writing = [...jobs.values()].find((job) => job.origin === view.origin)?.chatId;
   return finished ?? writing ?? latestChatFor(store, labelOfNode(promptNode))?.id ?? null;
 }
 
@@ -4299,6 +4348,7 @@ export async function openPromptWriter(promptNode) {
   ensureStyle();
   if (view) {
     view.promptNode = promptNode;
+    view.origin = originOf(promptNode);
     if (store) showChatOf(promptNode);
     return;
   }
@@ -4323,6 +4373,9 @@ export async function openPromptWriter(promptNode) {
 
 app.registerExtension({
   name: "warpstudio.promptWriter",
+  setup() {
+    onTabShown(syncButtons);
+  },
   settings: [
     {
       id: SETTING_DIR,

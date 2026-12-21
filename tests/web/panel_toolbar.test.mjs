@@ -318,6 +318,40 @@ test("Esc closes the field and returns focus to the search button", () => {
   assert.equal(f.button.focused, 1);
 });
 
+test("Esc in the field keeps its text: Chrome would empty it without an input event", () => {
+  const f = fieldRoot();
+  wireToolbar(f.root, {});
+  let prevented = 0;
+  const press = (target) =>
+    f.fire(f.doc, "keydown", { key: "Escape", target, preventDefault: () => (prevented += 1) });
+  press(f.field);
+  assert.equal(prevented, 1);
+  assert.equal(f.field.hidden, true);
+  // Closed, or pressed elsewhere: the key is someone else's.
+  press(f.field);
+  f.field.hidden = false;
+  press({});
+  assert.equal(prevented, 1);
+});
+
+test("a press in a menu that redraws itself leaves the menu open", () => {
+  const f = fakeRoot();
+  const gone = { matches: () => false, closest: () => null };
+  const outside = { matches: () => false, closest: () => null };
+  f.filterMenu.matches = (sel) => sel.includes("[data-tb-menu]");
+  f.root.contains = (node) => node === f.filterMenu;
+  const press = (...path) =>
+    f.added
+      .filter(([target, type]) => target === f.root.ownerDocument && type === "click")
+      .forEach(([, , fn]) => fn({ target: path[0], composedPath: () => path }));
+  wireToolbar(f.root, {});
+  f.filterMenu.hidden = false;
+  press(gone, f.filterMenu);
+  assert.equal(f.filterMenu.hidden, false);
+  press(outside);
+  assert.equal(f.filterMenu.hidden, true);
+});
+
 test("an empty blur returns focus to the button unless focus moved to another control", () => {
   const f = fieldRoot();
   wireToolbar(f.root, {});

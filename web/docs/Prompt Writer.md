@@ -65,7 +65,7 @@ Retry and Recreate wait while the chat is writing or while the AI waits for an a
 - **Chat titles** — While the first version the AI writes is being written, the title model names the chat from your message. A title you typed always stays; an empty field or a failure keeps the first words of your message.
 - **⋮ on a chat** — **Rename** or **Delete** it.
 
-A request that fails shows a red card with the message and **Retry**, and does not count as a version. The card is kept with the chat, so it is still there after a reload. **Retry** sends the request again with the settings as they are now (model, system prompt, temperature, server); the undo arrow takes it back into the input instead.
+A request that fails shows a red card with the message and **Retry**, and does not count as a version. The card is kept with the chat, so it is still there after a reload. **Retry** sends the request again with the settings as they are now (model, system prompt, temperature, server); the undo arrow takes it back into the input instead. If several fail, the chat keeps up to 20 and shows them one at a time, the newest first.
 
 ## Writing a request
 
@@ -78,7 +78,7 @@ The box at the bottom lines up with the versions above it and grows with your te
   - **New prompt** — A new prompt from your request alone.
   - Editing with an empty box asks the LLM to optimise the prompt.
 - **LoRAs** — **Off**, **List** or **All**; the choice is kept and the numbers say how many LoRAs each offers. See LoRA suggestions.
-- **↑** — Sends (Ctrl+Enter does too). It is a yellow stop button while the chat writes, and **Stop** ends the request at the provider too. Text you have not sent stays in its chat until ComfyUI's page is reloaded.
+- **↑** — Sends (Ctrl+Enter does too). It is a yellow stop button while the chat writes, and **Stop** ends the request at the provider too. The stopped request goes back into the input; if you have typed something else there meanwhile, it stays in the chat as a **Stopped** card instead. Text you have not sent stays in its chat until ComfyUI's page is reloaded.
 
 ## While it writes
 

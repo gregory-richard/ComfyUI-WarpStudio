@@ -577,9 +577,15 @@ export function openNewModelBox(root, deps) {
     }
     folder.value = choice.folder;
   };
+  // Compared with the text last drawn: innerHTML reads back quotes in another spelling.
+  let drawn = "";
   const paint = () => {
     const html = requestsHtml(deps.records(), escapeHtml);
-    if (requests.innerHTML !== html) requests.innerHTML = html;
+    if (html === drawn) return;
+    drawn = html;
+    const held = dialog.ownerDocument.activeElement?.dataset.nmStop;
+    requests.innerHTML = html;
+    if (held) at(`[data-nm-stop="${CSS.escape(held)}"]`)?.focus({ preventScroll: true });
   };
 
   /* A name that arrived, put into the fields. Those typed into keep their text and the cursor. */
@@ -756,7 +762,8 @@ export function openNewModelBox(root, deps) {
     const stop = event.target.closest?.("[data-nm-stop]");
     if (stop) {
       stop.disabled = true;
-      deps.stop(stop.dataset.nmStop);
+      // A stop that failed leaves the row as it was: its button can be pressed again.
+      deps.stop(stop.dataset.nmStop).finally(() => (stop.disabled = false));
     }
     const act = event.target.closest?.("[data-nm-act]")?.dataset.nmAct;
     if (act === "close") dialog.close();

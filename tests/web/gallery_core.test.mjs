@@ -193,7 +193,7 @@ test("stackEntries leaves an entry without a model id alone", () => {
     stacks.map((s) => [s.key, s.members.length]),
     [
       ["stack:loras:7:Pony", 1],
-      [`file:${c.id}`, 1],
+      [`file:loras:${c.id}`, 1],
     ]
   );
 });
@@ -213,6 +213,7 @@ test("test_folded_bases_ignore_unknown", () => {
 test("cardModel fills gaps", () => {
   assert.deepEqual(cardModel(d), {
     key: d.id,
+    card: `loras:${d.id}`,
     title: "Amber",
     creator: "",
     detail: "misc",
@@ -288,6 +289,20 @@ test("stackEntries keeps one model id under two kinds as two stacks", () => {
     stacks.map((s) => s.key),
     ["stack:loras:7:Pony", "stack:checkpoints:7:Pony"]
   );
+});
+
+test("one file name in two folders is two stacks and two cards", () => {
+  const one = { ...c, model_id: null, kind: "checkpoints" };
+  const two = { ...one, kind: "diffusion_models" };
+  const stacks = stackEntries([one, two]);
+  assert.equal(stacks.length, 2);
+  assert.deepEqual(
+    stacks.map((s) => s.members),
+    [[one], [two]]
+  );
+  assert.notEqual(cardModel(one).card, cardModel(two).card);
+  // Actions still name the file as ComfyUI does.
+  assert.equal(cardModel(one).key, cardModel(two).key);
 });
 
 test("stackEntries puts a member with no publish date after dated ones", () => {
@@ -507,7 +522,8 @@ test("cardModel without numbers has no stats and no +N", () => {
   assert.equal(card.moreBases, null);
   assert.equal(card.creatorImage, "");
   assert.equal(card.base, "Pony");
-  assert.equal(cardModel({ ...c, kind: "models" }).typeLabel, "Checkpoint");
+  assert.equal(cardModel({ ...c, kind: "checkpoints" }).typeLabel, "Checkpoint");
+  assert.equal(cardModel({ ...c, kind: "diffusion_models" }).typeLabel, "Diffusion model");
   assert.equal(cardModel({ ...c, kind: "embeddings" }).typeLabel, "Embedding");
   assert.equal(cardModel(c).versionSuffix, "");
 });

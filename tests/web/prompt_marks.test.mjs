@@ -9,6 +9,8 @@ import {
   cycleLora,
   hasEmbedding,
   addEmbedding,
+  namesLora,
+  takeTags,
 } from "../../web/prompt_marks.js";
 
 test("loraLines reads on and parked lines, skipping headers", () => {
@@ -146,6 +148,90 @@ test("cycleLora leaves the text alone for a stem the tag cannot hold", () => {
     assert.deepEqual(cycleLora("one", stem), { text: "one", state: null });
     assert.deepEqual(cycleLora("", stem), { text: "", state: null });
   }
+});
+
+test("a tag names its LoRA with a folder, an extension or spaces too", () => {
+  for (const name of [
+    "krea/foo",
+    "krea\\foo",
+    "foo.safetensors",
+    " foo ",
+    "krea/FOO.SafeTensors",
+  ]) {
+    assert.equal(loraState(`<lora:${name}:0.80>`, "foo"), "on", name);
+    assert.deepEqual(cycleLora(`<lora:${name}:0.80>`, "foo"), {
+      text: `// <lora:${name}:0.80>`,
+      state: "parked",
+    });
+  }
+  // A dot that starts no model extension is part of the name.
+  assert.equal(loraState("<lora:foo.v2:1.00>", "foo"), null);
+  assert.equal(namesLora("dir/foo.pt.safetensors", "foo.pt"), true);
+  assert.equal(namesLora("foo.pt", "foo.pt"), true);
+});
+
+test("every tag on a line counts, each with its own state", () => {
+  const text = "<lora:a:1.00> <lora:b:0.50> // <lora:c:0.20>";
+  assert.deepEqual(
+    ["a", "b", "c", "d"].map((stem) => loraState(text, stem)),
+    ["on", "on", "parked", null]
+  );
+});
+
+test("a click on one of several LoRAs on a line leaves the others alone", () => {
+  const off = cycleLora("x\n  <lora:a:1.00> <lora:b:0.50>\ny", "b");
+  assert.deepEqual(off, {
+    text: "x\n  <lora:a:1.00>\n  // <lora:b:0.50>\ny",
+    state: "parked",
+  });
+  assert.equal(loraState(off.text, "a"), "on");
+  const on = cycleLora("// <lora:a:1.00> <lora:b:0.50>", "b");
+  assert.deepEqual(on, { text: "// <lora:a:1.00>\n<lora:b:0.50>", state: "on" });
+  assert.equal(loraState(on.text, "a"), "parked");
+});
+
+test("a LoRA parked behind other text comes back on a line of its own", () => {
+  assert.deepEqual(cycleLora("a cat // <lora:a:0.40>", "a"), {
+    text: "a cat\n<lora:a:0.40>",
+    state: "on",
+  });
+});
+
+test("takeTags: a tag switched off arrives switched off, and no // stays behind", () => {
+  assert.deepEqual(takeTags("a cat\n// <lora:old:1.00>\n<lora:new:0.80>"), {
+    text: "a cat",
+    tags: ["// <lora:old:1.00>", "<lora:new:0.80>"],
+  });
+  assert.deepEqual(takeTags("a cat // <lora:old:1.00>"), {
+    text: "a cat",
+    tags: ["// <lora:old:1.00>"],
+  });
+  assert.deepEqual(takeTags("// <lora:a:1.00>, <lora:b:1.00>"), {
+    text: "",
+    tags: ["// <lora:a:1.00>", "// <lora:b:1.00>"],
+  });
+});
+
+test("takeTags: a note keeps its words, a section its header", () => {
+  assert.deepEqual(takeTags("// too strong <lora:a:1.00>\n// <lora:b:1.00>, maybe later"), {
+    text: "// too strong\n// maybe later",
+    tags: ["// <lora:a:1.00>", "// <lora:b:1.00>"],
+  });
+  assert.deepEqual(takeTags("//// Style <lora:a:1.00>\nred"), {
+    text: "//// Style\nred",
+    tags: ["// <lora:a:1.00>"],
+  });
+  assert.equal(takeTags("//// <lora:a:1.00>\nred").text, "////\nred");
+});
+
+test("takeTags: the gap a tag leaves is closed, other lines are not touched", () => {
+  assert.deepEqual(takeTags("a cat <lora:a:1.00>, red\n\n  two  spaces \n<lora:b:1.00>\nend"), {
+    text: "a cat, red\n\n  two  spaces \nend",
+    tags: ["<lora:a:1.00>", "<lora:b:1.00>"],
+  });
+  assert.deepEqual(takeTags("<lora:a:1.00>, a cat"), { text: "a cat", tags: ["<lora:a:1.00>"] });
+  assert.deepEqual(takeTags("no tags,  here"), { text: "no tags,  here", tags: [] });
+  assert.deepEqual(takeTags(undefined), { text: "", tags: [] });
 });
 
 test("a tag without a weight is a LoRA at 1, as A1111 reads it", () => {

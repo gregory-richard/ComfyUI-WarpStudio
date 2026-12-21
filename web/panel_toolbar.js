@@ -249,13 +249,18 @@ export function wireToolbar(root, { onQuery, onOpen, onAdd }) {
     if (!event.relatedTarget) focusSearch();
   };
   const onDocClick = (event) => {
-    const inside = event.target.closest && event.target.closest("[data-tb-menu], [data-tb]");
-    if (!inside || !root.contains(inside)) closeMenus();
+    // The path, not closest(): a press can redraw its menu, and the button is off the page by now.
+    const inside = event
+      .composedPath()
+      .some((node) => node.matches?.("[data-tb-menu], [data-tb]") && root.contains(node));
+    if (!inside) closeMenus();
   };
   const onKey = (event) => {
     if (event.key !== "Escape") return;
     const input = field();
     const hadField = input && !input.hidden;
+    // Chrome empties a search field on Esc and sends no input event: the search would outlive its text.
+    if (hadField && event.target === input) event.preventDefault();
     close();
     if (hadField) focusSearch();
   };

@@ -9,6 +9,7 @@ import {
   CATEGORY_LABELS,
   NO_CATEGORY,
   arrange,
+  cardKeyOf,
   cardModel,
   categoryOf,
   filterEntries,
@@ -143,7 +144,7 @@ export function cardHtml(model, ui, escapeHtml) {
       : "";
   const marked = MARKS[mark] ? ` data-mark="${esc(mark)}"` : "";
   return (
-    `<div class="cu-g-card" data-g-key="${esc(model.key)}"${marked}${model.missing ? " data-missing" : ""}>` +
+    `<div class="cu-g-card" data-g-key="${esc(model.card)}"${marked}${model.missing ? " data-missing" : ""}>` +
     `<div class="cu-g-pick" title="${esc(model.stem)}">` +
     `<span class="cu-g-thumb">${thumb}</span>` +
     `<span class="cu-g-pills">${pill}</span>` +
@@ -388,7 +389,7 @@ export function renderGalleryView(el, options) {
 
   // Cards are built once and moved between renders, so a search never reloads
   // a thumbnail that is already on screen. Rebuilt only when their text changes.
-  const cards = new Map(); // entry id -> { html, el, model, stack, mark, ... }
+  const cards = new Map(); // card key -> { html, el, model, stack, mark, ... }
   const chosen = new Map(); // stack key -> the id of the version the card shows
   let bandStacks = new Map(); // base -> its stacks, as last drawn
   let openMenu = null; // { card, menu, chip }
@@ -632,7 +633,7 @@ export function renderGalleryView(el, options) {
         lib = { loras: lorasList, models: modelsList, embeddings: embeddingsList };
         error = "";
         pickType();
-        const keys = new Set(everyEntry().map((entry) => entry.id));
+        const keys = new Set(everyEntry().map(cardKeyOf));
         for (const key of cards.keys()) if (!keys.has(key)) cards.delete(key);
         facets();
       } catch (err) {
@@ -678,6 +679,7 @@ export function renderGalleryView(el, options) {
 
   /* ---- downloads and delete, painted in place ---- */
 
+  // All of these go by the card's key.
   const painted = new Map(); // key -> the download state last painted, for "just downloaded"
   const justDone = new Set();
   const asking = new Map(); // key -> "confirming" | "deleting"
@@ -686,8 +688,8 @@ export function renderGalleryView(el, options) {
   const notes = new Map(); // key -> why a delete failed
 
   function paintCard(hit) {
-    const key = hit.model.key;
-    const record = options.downloads?.().get(galleryKey(key));
+    const key = hit.model.card;
+    const record = options.downloads?.().get(galleryKey(hit.model.key));
     const state = slotState(record);
     const before = painted.get(key);
     if (state === "done" && (before === "waiting" || before === "downloading")) {
@@ -713,7 +715,12 @@ export function renderGalleryView(el, options) {
     );
     if (html !== hit.act) {
       hit.act = html;
-      hit.el.querySelector("[data-g-act]").innerHTML = html;
+      const box = hit.el.querySelector("[data-g-act]");
+      const focused = document.activeElement;
+      const held = box.contains(focused) ? focused.dataset.gAction : "";
+      box.innerHTML = html;
+      // Delete asks first: from the keyboard, the same key answers it.
+      if (held) box.querySelector(`[data-g-action="${held}"]`)?.focus({ preventScroll: true });
     }
     const confirming = ask === "confirming";
     // Delete's question is said in words over the picture, in red, until it lapses.
@@ -741,15 +748,15 @@ export function renderGalleryView(el, options) {
     if (hit) paintCard(hit);
   }
 
-  async function onAction(button, card) {
-    const key = card.dataset.gKey;
+  async function onAction(button, hit) {
+    const { card: key, key: name, kind } = hit.model;
     const action = button.dataset.gAction;
     if (action === "download") {
-      await options.onDownload?.(key);
+      await options.onDownload?.(name);
     } else if (action === "stop") {
       await options.onStop?.(button.dataset.requestId || "");
     } else if (action === "source") {
-      await options.onSource?.(key, cards.get(key)?.model.kind);
+      await options.onSource?.(name, kind);
     } else if (action === "delete") {
       const ask = asking.get(key);
       if (ask === "deleting") return;
@@ -763,7 +770,7 @@ export function renderGalleryView(el, options) {
         return;
       }
       setAsking(key, "deleting");
-      const failure = await options.onDelete?.(key, cards.get(key)?.model.kind);
+      const failure = await options.onDelete?.(name, kind);
       if (failure) notes.set(key, failure);
       // Success: the refresh has run and removed the card. Never repaint Delete under the
       // cursor in between; only an error, or a card the server kept, turns it back.
@@ -795,7 +802,7 @@ export function renderGalleryView(el, options) {
     });
     const fresh = [];
     for (const item of wanted) {
-      const hit = cards.get(item.model.key);
+      const hit = cards.get(item.model.card);
       if (hit && hit.html === item.html) {
         hit.model = item.model;
         hit.stack = item.stack;
@@ -816,12 +823,12 @@ export function renderGalleryView(el, options) {
           act: null,
           text: null,
         };
-        cards.set(model.key, hit);
+        cards.set(model.card, hit);
         paintCard(hit);
         paintOne(hit, nodeOf);
       });
     }
-    return wanted.map((item) => cards.get(item.model.key).el);
+    return wanted.map((item) => cards.get(item.model.card).el);
   }
 
   /* The bands that exist whatever the filters hide: bases, or categories by label. */
@@ -864,7 +871,7 @@ export function renderGalleryView(el, options) {
         ...stackEntries(visible.filter((entry) => !entry.missing)),
         ...visible
           .filter((entry) => entry.missing)
-          .map((entry) => ({ key: `file:${entry.id}`, members: [entry] })),
+          .map((entry) => ({ key: `file:${cardKeyOf(entry)}`, members: [entry] })),
       ];
       const kept = filtering()
         ? stacks.filter((stack) => fitting.has(groupOf(stack.members[0])))
@@ -1055,7 +1062,7 @@ export function renderGalleryView(el, options) {
     if (action) {
       // The action buttons are siblings of the face, so these clicks never reach its pick.
       if (action.disabled) return;
-      onAction(action, card).catch((err) => console.warn("[Warp Studio] Gallery action:", err));
+      onAction(action, hit).catch((err) => console.warn("[Warp Studio] Gallery action:", err));
       return;
     }
     if (add && !add.disabled) pickCard(hit, ev);

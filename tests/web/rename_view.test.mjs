@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { canEditName, cardIdOf, flagInfo, folderMoveText, folderMoves, foundLink, isFound, listsFlags, modelCards, namingModelChoices, reasonText, sectionOf, tagChoiceText, tagPayload } from "../../web/rename_view.js";
+import { canEditName, cardIdOf, flagInfo, folderMoveText, folderMoves, foundLink, isFound, keepUnticked, listsFlags, modelCards, namingModelChoices, perFileUnticked, reasonText, recoverMarkup, sectionOf, tagChoiceText, tagPayload } from "../../web/rename_view.js";
 
 const row = (key, folder, oldStem, newStem) => ({
   key,
@@ -198,4 +198,65 @@ test("the naming model list offers the local AIs, marks weak files and keeps the
   // A choice of the local AI is never listed a second time as a file; a file that is gone is kept.
   assert.equal(texts("@server", ["@server", "b.safetensors"]).length, 4);
   assert.ok(texts("gone.safetensors").includes("gone.safetensors"));
+});
+
+const clashing = (key, modelId, liveTitle, version, extra = {}) => ({
+  key,
+  modelId,
+  liveTitle,
+  oldStem: key,
+  status: "change",
+  modelType: "lora",
+  parts: { creator: "z", title: "smooth mix", version, precision: "", base: "pony" },
+  ...extra,
+});
+
+test("a title clash names only the models that would get the same whole name", () => {
+  const first = clashing("a", "1", "Smooth Mix", "v1");
+  const rows = [
+    first,
+    clashing("b", "2", "Smooth Mix!!", "v1"),
+    clashing("c", "3", "SmoothMix Checkpoint", "v1", { modelType: "checkpoint" }),
+    clashing("d", "4", "Smooth Mix Four", "v4"),
+  ];
+  const { text } = flagInfo("title-clash", first, rows);
+  assert.match(text, /"Smooth Mix!!"/);
+  assert.doesNotMatch(text, /Checkpoint|Four/);
+});
+
+test("a title clash joins version and precision as the file name does", () => {
+  const first = clashing("a", "1", "One", "v1 fp8");
+  const other = clashing("b", "2", "Two", "v1");
+  other.parts = { ...other.parts, precision: "fp8" };
+  assert.match(flagInfo("title-clash", first, [first, other]).text, /"Two"/);
+});
+
+test("an unticked file leaves its copy in another folder ticked", () => {
+  const rows = [
+    { key: "l:/pony/a.safetensors", fileKey: "file:5" },
+    { key: "l:/ill/a.safetensors", fileKey: "file:5" },
+  ];
+  const unticked = keepUnticked(new Set(), [rows[0]], false);
+  assert.deepEqual([...unticked], ["l:/pony/a.safetensors"]);
+  assert.deepEqual([...keepUnticked(unticked, [rows[0]], true)], []);
+});
+
+test("files unticked before the keys were per file stay unticked, and can be ticked again", () => {
+  const rows = [
+    { key: "l:/pony/a.safetensors", fileKey: "file:5" },
+    { key: "l:/ill/a.safetensors", fileKey: "file:5" },
+    { key: "l:/ill/b.safetensors", fileKey: "file:6" },
+  ];
+  const unticked = perFileUnticked(new Set(["file:5", "file:9"]), rows);
+  assert.deepEqual([...unticked].sort(), ["file:9", "l:/ill/a.safetensors", "l:/pony/a.safetensors"]);
+  keepUnticked(unticked, [rows[0]], true);
+  assert.deepEqual([...unticked].sort(), ["file:9", "l:/ill/a.safetensors"]);
+});
+
+test("the result of a Finish lists what could not be remembered", () => {
+  const esc = (text) => String(text).replace(/</g, "&lt;");
+  const html = recoverMarkup({ action: "finish", done: ["a"], skipped: [], warnings: ["The names were not remembered: <disk full>"] }, esc);
+  assert.match(html, /Finished 1 entry\./);
+  assert.match(html, /Warnings<\/div>.*The names were not remembered: &lt;disk full>/s);
+  assert.doesNotMatch(recoverMarkup({ action: "undo", done: [], skipped: [], warnings: [] }, esc), /Warnings/);
 });

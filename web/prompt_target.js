@@ -6,8 +6,10 @@ import { addEmbedding, cycleLora, hasEmbedding, loraState } from "./prompt_marks
 
 export const PROMPT_NODE = "Warp Lora Prompt";
 
-const TEXT_WIDGET = "text";
-const LIST_WIDGET = "loras";
+export const TEXT_WIDGET = "text";
+export const LIST_WIDGET = "loras";
+/** The text boxes of a Prompt + LoRAs, in the order they are drawn. */
+export const BOX_WIDGETS = [TEXT_WIDGET, LIST_WIDGET, "loras_2"];
 
 let lastUsedNode = null;
 
@@ -105,6 +107,25 @@ export function requestGallery(app, node, events = globalThis.window) {
 }
 
 const widgetOf = (node, name) => (node?.widgets || []).find((w) => w.name === name);
+
+/** The textarea showing one of those widgets under either node renderer, or null.
+ *
+ * With the canvas renderer ComfyUI overlays a plain textarea and hangs it off
+ * the widget as inputEl, so the widget says which box is which. With Nodes 2.0
+ * the widget is a Vue component with no element on it to ask: the node's own
+ * subtree holds one textarea per shown box instead, in the order the widgets
+ * are in, so the box is found by counting.
+ */
+export function textareaOf(app, node, widget) {
+  if (!widget) return null;
+  const overlaid = widget.inputEl ?? widget.element;
+  if (overlaid?.tagName === "TEXTAREA" && overlaid.isConnected) return overlaid;
+  // Ids repeat across subgraphs: a node that is not on screen must not get another's boxes.
+  if (node.graph !== app.canvas?.graph) return null;
+  const root = document.querySelector(`[data-node-id="${node.id}"]`);
+  const shown = (node.widgets ?? []).filter((w) => BOX_WIDGETS.includes(w.name) && !w._wpeHidden);
+  return root?.querySelectorAll("textarea")[shown.indexOf(widget)] ?? null;
+}
 
 /** The text of the list a click lands in: the node's hook, else its first list. */
 function listText(node) {

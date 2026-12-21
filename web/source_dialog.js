@@ -47,7 +47,7 @@ export function sourceRowsHtml(matches, escapeHtml) {
 export function sourceDialogHtml(fileName, escapeHtml) {
   const esc = escapeHtml;
   return (
-    `<form method="dialog" class="cu-dialog-body">` +
+    `<form method="dialog" class="cu-dialog-body" novalidate>` +
     `<p class="cu-dialog-text"><strong>${esc(SOURCE_COPY.title)}</strong><br><span class="cu-src-name">${esc(fileName)}</span></p>` +
     `<p class="cu-dialog-text" data-src-note>${esc(SOURCE_COPY.looking)}</p>` +
     `<div class="cu-src-list" data-src-list></div>` +
