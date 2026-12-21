@@ -479,28 +479,27 @@ class NamingTests(unittest.TestCase):
         _summary, rows = self.dry_run(models, FakeGenerator({AURA: answer}))
         self.assertEqual(self.row(rows, "aura v4")["newStem"], "calm_ridge - aura - v4 expanded (krea2)")
 
-    def _new_base(self, base: str, answer: str) -> tuple:
+    def _new_base(self, base: str, answer: str) -> dict:
         write_entry(self.lora, "x", 600, 6001, "gg")
         models = {600: live_model(600, "Glow", "maker", "LORA", [live_version(6001, "v1", base, [live_file(1, "gg")])])}
         generator = FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1: v1" + answer})
         _summary, rows = self.dry_run(models, generator)
         self.assertEqual(1, len(generator.messages))
         self.assertIsNone(self.base_codes.code(base))  # learned once applied
-        return self.row(rows, "x"), generator.messages[0]
+        return self.row(rows, "x")
 
     def test_a_base_the_table_does_not_know_takes_the_tag_of_its_rule(self) -> None:
         # The tag Get a model gives it too (new_model.tag_of), whatever the AI says.
-        row, message = self._new_base("Krea 5", "\nbase Krea 5: krea5")
+        row = self._new_base("Krea 5", "\nbase Krea 5: krea5")
         self.assertEqual("maker - glow - v1 (krea-5)", row["newStem"])
         self.assertEqual(tag_of(self.base_codes, "Krea 5"), (row["parts"]["base"], True))
         self.assertIn("new-base-code", row["flags"])
-        self.assertNotIn("New base models", message)
 
-    def test_a_new_base_the_rule_gives_no_tag_takes_the_code_of_the_answer(self) -> None:
-        row, message = self._new_base("\u6df7\u5143", "\nbase \u6df7\u5143: hunyuan")
-        self.assertIn("New base models: \u6df7\u5143", message)
-        self.assertEqual("maker - glow - v1 (hunyuan)", row["newStem"])
+    def test_a_new_base_the_rule_gives_no_tag_is_left_to_the_user(self) -> None:
+        row = self._new_base("\u6df7\u5143", "\nbase \u6df7\u5143: hunyuan")
+        self.assertEqual("", row["parts"]["base"])
         self.assertIn("new-base-code", row["flags"])
+        self.assertIn("empty:base", row["flags"])
 
     def test_an_ordinary_word_in_a_version_does_not_move_a_file_to_another_base(self) -> None:
         # "alpha" is a table base word (PixArt a), but this library has only met SDXL.

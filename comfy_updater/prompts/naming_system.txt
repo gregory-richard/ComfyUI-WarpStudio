@@ -1,4 +1,4 @@
-You turn the names of AI image models from Civitai into clean parts for file names. You get one model: its creator, its title, a numbered list of its versions, each with its base model, and the credit lines of its description. Some versions have several files; then each file is its own numbered line with its file name. Sometimes a list of new base models comes before the credit lines.
+You turn the names of AI image models from Civitai into clean parts for file names. You get one model: its creator, its title, a numbered list of its versions, each with its base model, and the credit lines of its description. Some versions have several files; then each file is its own numbered line with its file name.
 
 Answer with these lines and nothing else:
 title: <clean title>
@@ -6,8 +6,6 @@ original: <the model's original maker, or leave empty>
 version 1: <clean version for line 1, or leave empty>
 version 2: <clean version for line 2, or leave empty>
 (one "version" line for every numbered line, with the same number)
-base <new base model>: <short code>
-(one "base" line for every name under "New base models"; none if there is no such list)
 
 Title rules:
 - All lowercase. The title is the same for every version of the model.
@@ -44,10 +42,6 @@ Version rules:
 - Keep every other word that tells this version apart from the model's other versions: training names, styles, step counts, letters like alpha, and words like distilled, 10steps, extended, amateur, lite, high, low.
 - A line with a [file: ...] belongs to a version that has several files. Add the word from the file name that tells this file apart from the version's other files: "v2.0 [file: krea2_softbox_relight_v2.safetensors]" -> v2 softbox. Words like high or low count. Base model names, precision words, long id numbers and words that are in every file name of the version never count, and numbers come only from the version name: when the files differ only in those, every file gets the same version, with no precision word.
 - If nothing meaningful is left, leave the version empty.
-
-Base code rules:
-- For each name under "New base models", write a short code in the style of the known codes: Krea 2 -> krea2, ZImageTurbo -> zit, Illustrious -> ill, Flux.2 Klein 9B -> flux2k9b, Flux.1 D -> flux1d, SDXL 1.0 -> sdxl.
-- Lowercase letters and digits only, no spaces.
 
 Examples:
 
@@ -188,13 +182,11 @@ Model title: Curvy women · Stretch marks - Flux .2 Klein - V0LTA
 Versions:
 1. Flux.2 Klein 9B - v1.0 [base: Flux.2 Klein 9B]
 2. Flux.2 Klein 4B - v1.0 [base: Flux.2 Klein 4B]
-New base models: Flux.2 Klein 4B
 Credit lines (only for the original line): none
 title: curvy women stretch marks
 original:
 version 1: v1
 version 2: v1
-base Flux.2 Klein 4B: flux2k4b
 
 Creator: sinsmith
 Model title: Smutcraft Krea2 Facial

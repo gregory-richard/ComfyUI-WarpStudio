@@ -101,7 +101,7 @@ def model_input(case: dict) -> ModelInput:
     slots = [Slot(**slot) for slot in raw["slots"]]
     return ModelInput(
         model_id=raw["model_id"], creator=raw["creator"], title=raw["title"],
-        description=raw["description"], slots=slots, new_bases=list(raw.get("new_bases") or []),
+        description=raw["description"], slots=slots,
     )
 
 

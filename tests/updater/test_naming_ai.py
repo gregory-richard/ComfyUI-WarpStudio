@@ -38,7 +38,6 @@ def two_slot_model() -> ModelInput:
                 file_name="lumegrid_mellow.safetensors",
             ),
         ],
-        new_bases=["Krea 3"],
     )
 
 
@@ -50,18 +49,9 @@ class NamingAiTests(unittest.TestCase):
             "Versions:\n"
             "1. Krea 2 Zest Preview FIX [base: Krea 2]\n"
             "2. Krea 2 Mellow V1 [base: Krea 3] [file: lumegrid_mellow.safetensors]\n"
-            "New base models: Krea 3\n"
             "Credit lines (only for the original line): none"
         )
         self.assertEqual(build_message(two_slot_model()), expected)
-
-    def test_build_message_omits_new_bases_line_when_empty(self):
-        mi = two_slot_model()
-        mi.new_bases = []
-        self.assertNotIn("New base models", build_message(mi))
-        lines = build_message(mi).split("\n")
-        self.assertTrue(lines[-2].endswith("[file: lumegrid_mellow.safetensors]"))
-        self.assertTrue(lines[-1].startswith("Credit lines"))
 
     def test_build_message_shows_only_the_credit_lines(self):
         mi = two_slot_model()
@@ -218,14 +208,12 @@ class NamingAiTests(unittest.TestCase):
             "Original: fernwick\n"
             "Version 1: zest preview fix\n"
             "VERSION 2: v1 mellow\n"
-            "base Krea 3: krea3\n"
             "Hope this helps!"
         )
         answer = parse_answer(text, two_slot_model())
         self.assertEqual(answer.title, "lumegrid realism")
         self.assertEqual(answer.original, "fernwick")
         self.assertEqual(answer.versions, {"1": "zest preview fix", "2": "v1 mellow"})
-        self.assertEqual(answer.bases, {"Krea 3": "krea3"})
         self.assertFalse(answer.unparsed)
 
     def test_parse_answer_drops_thinking_before_stray_close_tag(self):
@@ -251,12 +239,11 @@ class NamingAiTests(unittest.TestCase):
         self.assertEqual(bullets.original, "")
         self.assertEqual(bullets.versions, {"2": "v1 mellow"})
         fenced = parse_answer(
-            "```text\ntitle: lumegrid realism\nversion 1: zest preview fix\nbase Krea 3: krea3\n```",
+            "```text\ntitle: lumegrid realism\nversion 1: zest preview fix\n```",
             two_slot_model(),
         )
         self.assertEqual(fenced.title, "lumegrid realism")
         self.assertEqual(fenced.versions, {"1": "zest preview fix"})
-        self.assertEqual(fenced.bases, {"Krea 3": "krea3"})
         heading = parse_answer("## Title: `lumegrid realism`", two_slot_model())
         self.assertEqual(heading.title, "lumegrid realism")
 
@@ -270,13 +257,12 @@ class NamingAiTests(unittest.TestCase):
         answer = parse_answer("title: lumegrid realism\nversion 1:\nversion 2: v1", two_slot_model())
         self.assertEqual(answer.versions, {"1": "", "2": "v1"})
 
-    def test_parse_answer_ignores_unknown_slots_and_bases(self):
+    def test_parse_answer_ignores_unknown_slots_and_other_lines(self):
         answer = parse_answer(
-            "title: lumegrid realism\nversion 3: v9\nbase Krea 9: krea9\nbase krea 3: krea3",
+            "title: lumegrid realism\nversion 3: v9\nbase Krea 9: krea9",
             two_slot_model(),
         )
-        self.assertEqual(answer.versions, {})
-        self.assertEqual(answer.bases, {"Krea 3": "krea3"})
+        self.assertEqual((answer.title, answer.versions), ("lumegrid realism", {}))
 
     def test_parse_answer_refusal_is_unparsed(self):
         answer = parse_answer("I can't help with that.", two_slot_model())
@@ -344,7 +330,6 @@ def one_slot_model(model_id: str, title: str) -> ModelInput:
         title=title,
         description="",
         slots=[Slot(key="1", version_id=model_id + "1", file_id="", version_name="v1", base_model="Krea 2")],
-        new_bases=[],
     )
 
 
@@ -380,12 +365,11 @@ class GroupedQuestionTests(unittest.TestCase):
         text = (
             "Model 1:\ntitle: alpha glow\noriginal:\nversion 1: v1\n\n"
             "Model 2:\ntitle: beta fog\noriginal:\nversion 1: v1\n\n"
-            "Model 3:\ntitle: lumegrid realism\noriginal:\nversion 1: zest\nversion 2: mellow v1\nbase Krea 3: krea3\n"
+            "Model 3:\ntitle: lumegrid realism\noriginal:\nversion 1: zest\nversion 2: mellow v1\n"
         )
         answers = parse_group_answer(text, self.inputs)
         self.assertEqual([a.title for a in answers], ["alpha glow", "beta fog", "lumegrid realism"])
         self.assertEqual(answers[2].versions, {"1": "zest", "2": "mellow v1"})
-        self.assertEqual(answers[2].bases, {"Krea 3": "krea3"})
         self.assertFalse(any(a.unparsed for a in answers))
 
     def test_split_sections_are_single_answers(self):

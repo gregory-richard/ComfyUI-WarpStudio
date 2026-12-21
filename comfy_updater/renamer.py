@@ -610,7 +610,7 @@ def _as_dict(value) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _model_input(group: ModelGroup, base_codes: BaseCodeStore) -> Tuple[ModelInput, List[Tuple[Slot, List[Placed]]]]:
+def _model_input(group: ModelGroup) -> Tuple[ModelInput, List[Tuple[Slot, List[Placed]]]]:
     model = group.model
     slot_members: List[Tuple[Slot, List[Placed]]] = []
     for index, (key, members) in enumerate(group.slots_by_key.items(), start=1):
@@ -628,12 +628,6 @@ def _model_input(group: ModelGroup, base_codes: BaseCodeStore) -> Tuple[ModelInp
         )
         slot_members.append((slot, members))
     slots = [slot for slot, _members in slot_members]
-    new_bases: List[str] = []
-    for slot in slots:
-        # The tag rule names a new base, as Get a model does; the AI is asked only where it gives nothing.
-        known = _base_code(base_codes, slot.base_model)
-        if slot.base_model and known is None and slot.base_model not in new_bases:
-            new_bases.append(slot.base_model)
     description = model.get("description")
     model_input = ModelInput(
         model_id=group.model_id,
@@ -641,7 +635,6 @@ def _model_input(group: ModelGroup, base_codes: BaseCodeStore) -> Tuple[ModelInp
         title=_text(model.get("name")),
         description=description if isinstance(description, str) else "",
         slots=slots,
-        new_bases=new_bases,
         official=any(_is_official_file(placed) for placed in group.placed),
     )
     return model_input, slot_members
@@ -666,7 +659,7 @@ def _saved_version(placed: Placed, decisions: Optional[DecisionStore]) -> Option
 def _prepare(
     group: ModelGroup, base_codes: BaseCodeStore, clip_name: str, decisions: Optional[DecisionStore] = None
 ) -> _Pending:
-    model_input, slot_members = _model_input(group, base_codes)
+    model_input, slot_members = _model_input(group)
     message = build_message(model_input)
     slots = model_input.slots
     source = " ".join([model_input.title] + [s.version_name for s in slots] + [s.file_name for s in slots])
@@ -782,10 +775,7 @@ def _answer_problems(pending: _Pending, answer: ModelAnswer) -> List[str]:
     original = _creator_from_answer(pending, answer)
     if original and not maker_in_description(original, pending.credit_text):
         problems.append(f'"{answer.original}" is not named in the credit lines.')
-    for name in pending.model_input.new_bases:
-        if not format_part(answer.bases.get(name, "")):
-            problems.append(f'There is no "base {name}:" line.')
-    vocabulary = base_vocabulary(pending.base_names + list(answer.bases.values()))
+    vocabulary = base_vocabulary(pending.base_names)
     for word in glued_names(pending.model_input.title, answer.title, vocabulary):
         problems.append(f'"{word}" is the model\'s own name; keep it whole in the title.')
     for slot, _members in pending.slot_members:
@@ -797,7 +787,7 @@ def _answer_problems(pending: _Pending, answer: ModelAnswer) -> List[str]:
                 base_model=slot.base_model, xl_base=xl_is_base(slot.base_model),
             ),
             precision="",
-            base=format_part(answer.bases.get(slot.base_model, "")) or "base",
+            base="base",
         )
         codes = _parts_flags(probe) + name_check_flags(
             probe.title, probe.version, vocabulary, xl_base=xl_is_base(slot.base_model), base_model=slot.base_model,
@@ -846,7 +836,7 @@ def _version_clash_problems(pending: _Pending, answer: ModelAnswer) -> List[str]
     vocabulary = base_vocabulary(pending.base_names)
     for slot, members in pending.slot_members:
         code = pending.base_code_of.get(slot.base_model) if slot.base_model else None
-        base = format_part(code if code is not None else answer.bases.get(slot.base_model, ""))
+        base = format_part(code or "")
         for placed in members:
             saved = pending.decided_versions.get(id(placed))
             version = format_part(saved if saved is not None else answer.versions.get(slot.key, ""))
@@ -1031,7 +1021,7 @@ def _group_rows(
 
     decided_keys: Set[str] = set()  # rows whose version the user decided
     model_bases = list(dict.fromkeys(slot.base_model for slot, _members in pending.slot_members if slot.base_model))
-    vocabulary = base_vocabulary(pending.base_names + list(answer.bases.values()))
+    vocabulary = base_vocabulary(pending.base_names)
     # The bases this library has met, never the whole table; with the codes they had before it
     # ("zit"), which version names still use.
     known_bases = base_codes.met()
@@ -1085,7 +1075,7 @@ def _group_rows(
                 code, hint = _tag_of_file(entry.folder.name, entry.stem, current_tags, old_tags)
                 flags.extend([hint] if hint else [])
             elif code is None:
-                code = _base_code(base_codes, row_base) or answer.bases.get(row_base, "")
+                code = _base_code(base_codes, row_base) or ""
                 flags.append("new-base-code")
             parts = NameParts(
                 creator=format_part(row_creator),

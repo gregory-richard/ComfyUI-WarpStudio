@@ -7,7 +7,6 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from comfy_updater.archived_updates import ArchivedUpdateStore
 from comfy_updater.civitai_client import CivitaiRequestError
@@ -284,16 +283,15 @@ class RunNamingTests(unittest.TestCase):
         result = self.run_naming(FakeGenerator({"Fern": FERN_ANSWER}), client=client)
         self.assertEqual((1, 3), (result["named"], result["total"]))
 
-    @mock.patch("comfy_updater.renamer.tag_for_label", return_value="")  # a name the tag rule makes nothing of
-    def test_a_new_base_gets_one_code_across_models(self, _rule) -> None:
+    def test_a_new_base_gets_one_code_across_models(self) -> None:
         glow = three_release_model()
         glow["modelVersions"] = [v for v in glow["modelVersions"] if v["id"] == 202]
         glow["modelVersions"][0]["baseModel"] = "Zork 9"
         client = FakeClient({101: glow, 301: fern_model("Zork 9")})
         generator = FakeGenerator(
             {
-                "Glow": "title: glow\noriginal:\nversion 1: v2\nbase Zork 9: krea2",
-                "Fern": "title: fern\noriginal:\nversion 1: v2\nbase Zork 9: krea9",
+                "Glow": "title: glow\noriginal:\nversion 1: v2",
+                "Fern": "title: fern\noriginal:\nversion 1: v2",
             }
         )
         tasks = [
@@ -301,7 +299,7 @@ class RunNamingTests(unittest.TestCase):
             NamingTask("301", "lora", ["302"], self.reference, None),
         ]
         self.run_naming(generator, tasks=tasks, client=client)
-        self.assertEqual(["(krea2)", "(krea2)"], [self.store.get(v).stem[-7:] for v in ("202", "302")])
+        self.assertEqual(["(zork-9)"] * 2, [self.store.get(v).stem[-8:] for v in ("202", "302")])
         # The table is the user's to change: the phase never writes it.
         self.assertIsNone(self.base_codes.code("Zork 9"))
 
