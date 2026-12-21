@@ -135,6 +135,39 @@ class UpdaterServiceErrorTests(unittest.TestCase):
             self.assertEqual(1, summary["total"])
             self.assertEqual([], items)
 
+    def test_only_a_file_that_asked_civitai_something_is_paced(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            models = (Path(tmpdir) / "models").resolve()
+            models.mkdir()
+            # Three files of model 7, then one of model 8: the answer about a model is asked for once.
+            for name, model_id in (("a", 7), ("b", 7), ("c", 7), ("d", 8)):
+                (models / f"{name}.safetensors").write_bytes(b"weights")
+                (models / f"{name}.preview.png").write_bytes(b"png")
+                write_json(
+                    models / f"{name}.civitai.info",
+                    {"id": 1, "modelId": model_id, "publishedAt": "2026-01-01T00:00:00Z"},
+                )
+            store = ConfigStore(Path(tmpdir) / "data")
+            store.update({
+                "useComfyPaths": False, "useExtraModelPaths": False, "requestDelayMs": 120,
+                "customPaths": {"lora": [str(models)]},
+            })
+            asked, waits = [], []
+
+            class _Reply:
+                ok, status_code, reason, headers = True, 200, "OK", {}
+
+                def json(self):
+                    return {"id": 7, "modelVersions": [], "creator": {"username": "x"}}
+
+            with patch("comfy_updater.updater_service.time.sleep", waits.append), \
+                    patch("requests.Session.get", lambda _self, url, **_: asked.append(url) or _Reply()):
+                _summary, items = UpdaterService(store).run_check_updates({"modelTypes": ["lora"]}, lambda *_: None)
+
+            self.assertEqual(["ok"] * 4, [item["status"] for item in items])
+            self.assertEqual(2, len(asked))
+            self.assertEqual([0.12, 0.12], waits)
+
     def test_model_lookup_failure_returns_error_item(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             model_path = Path(tmpdir) / "example.safetensors"
@@ -284,14 +317,14 @@ class UpdaterServiceErrorTests(unittest.TestCase):
             )
             service = UpdaterService(store)
 
-            self.assertEqual({path_key(str(info_path))}, service.list_current_file_paths())
+            self.assertEqual({path_key(str(info_path))}, service.inspect_current_files()[0])
 
             write_json(info_path, {"modelId": 123})
-            self.assertEqual(set(), service.list_current_file_paths())
+            self.assertEqual(set(), service.inspect_current_files()[0])
 
             write_json(info_path, {"id": 456, "modelId": 123})
             store.update({"treatSidecarsAsInstalled": False})
-            self.assertEqual(set(), service.list_current_file_paths())
+            self.assertEqual(set(), service.inspect_current_files()[0])
 
     def test_current_file_inspection_returns_non_fatal_sidecar_warnings(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

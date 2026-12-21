@@ -5,22 +5,17 @@
 // No DOM and no `app`, so it can be tested under node.
 
 import { fitsBase } from "./model_base.js";
+import { LORA_TAG_SOURCE, bareName, inComment, namesLora, parseLoraTags } from "./prompt_marks.js";
 import { stemOf } from "./text.js";
 import { allNodes } from "./warp_route.js";
 
 export const PROMPT_TYPE = "Warp Lora Prompt";
 const BOOKMARK = /\s*\[(\d+)\]\s*$/;
 
-// The same tag the prompt colours and the backend loads.
-// The weight is optional: <lora:name> loads at 1, as in A1111.
-const TAG_RE = /<lora:([^:>]+)(?::(-?[0-9]*\.?[0-9]+)([^>]*))?>/gi;
-const tagWeight = (match) => (match[2] === undefined ? 1 : parseFloat(match[2]));
-const COMMENT = "//";
+const TAG_RE = new RegExp(LORA_TAG_SOURCE, "gi");
 const TRIGGER_JOIN = ", ";
 // What the server takes; more would only be numbers it throws away.
 const MAX_AVAILABLE = 1000;
-// The extensions ComfyUI gives a model file. Any other dot is part of the name.
-const MODEL_EXT = /\.(?:safetensors|ckpt|pt2?|pth|bin|pkl|sft)$/i;
 
 function price(value) {
   return value == null ? "?" : `$${Number(value).toFixed(2)}`;
@@ -42,19 +37,6 @@ export function modelLabel(m) {
 /** True only for a listed model marked as blind; an unknown model gets its images. */
 export function cannotSeeImages(model) {
   return model != null && model.vision === false;
-}
-
-/** ["0.3 ¢", "8 s", "1,812 → 640 tokens"], leaving out what the reply does not say. */
-export function statusParts(r) {
-  const parts = [];
-  if (r?.cost != null) parts.push(`${Number((r.cost * 100).toFixed(2))} ¢`);
-  if (r?.seconds != null) parts.push(`${Math.round(r.seconds)} s`);
-  const usage = r?.usage ?? {};
-  if (usage.prompt_tokens != null && usage.completion_tokens != null) {
-    const fmt = (n) => Number(n).toLocaleString("en-US");
-    parts.push(`${fmt(usage.prompt_tokens)} → ${fmt(usage.completion_tokens)} tokens`);
-  }
-  return parts;
 }
 
 // --- Listing the targets -------------------------------------------------------
@@ -146,20 +128,17 @@ export function resolveTarget(targets, label, originNode) {
 
 // --- The LoRAs of a target -----------------------------------------------------
 
-function commentedAt(text, index) {
-  const lineStart = text.lastIndexOf("\n", index - 1) + 1;
-  return text.slice(lineStart, index).includes(COMMENT);
+/** The text's tags on one side of a //, as {name, weight}. */
+function tagsWhere(text, off) {
+  const value = String(text ?? "");
+  return parseLoraTags(value)
+    .filter((tag) => inComment(value, tag.start) === off)
+    .map(({ name, weight }) => ({ name, weight }));
 }
 
 /** Every <lora:NAME:WEIGHT> that is not behind a // on its line, as {name, weight}. */
 export function activeLoraTags(text) {
-  const value = String(text ?? "");
-  const found = [];
-  for (const match of value.matchAll(TAG_RE)) {
-    if (commentedAt(value, match.index)) continue;
-    found.push({ name: match[1].trim(), weight: tagWeight(match) });
-  }
-  return found;
+  return tagsWhere(text, false);
 }
 
 /** The tags a target has switched on: its prompt, its list, and list 2 while that is on. */
@@ -172,14 +151,7 @@ export function targetLoraTags(node) {
 
 /** Every <lora:NAME:WEIGHT> that is behind a // on its line, as {name, weight}. */
 export function switchedOffLoraTags(text) {
-  const value = String(text ?? "");
-  const found = [];
-  for (const match of value.matchAll(TAG_RE)) {
-    if (commentedAt(value, match.index)) {
-      found.push({ name: match[1].trim(), weight: tagWeight(match) });
-    }
-  }
-  return found;
+  return tagsWhere(text, true);
 }
 
 /** The tags switched off in a target's LoRA lists. */
@@ -201,16 +173,6 @@ export function loraIndex(entries) {
     }
   }
   return index;
-}
-
-/** What a tag calls a LoRA, without folders or a model file's extension. */
-function bareName(name) {
-  return String(name ?? "")
-    .trim()
-    .replace(/\\/g, "/")
-    .split("/")
-    .pop()
-    .replace(MODEL_EXT, "");
 }
 
 /** The library entry a tag's name means, or null. */
@@ -324,11 +286,6 @@ export function loraScopeCounts(counts) {
 
 // --- Adding a suggestion to a list ---------------------------------------------
 
-// A tag may carry a folder or an extension the bare stem does not have.
-function namesLora(name, tag) {
-  return bareName(name).toLowerCase() === tag.toLowerCase();
-}
-
 /** Is an uncommented tag with this name in the text? */
 export function isLoraListed(text, tag) {
   return activeLoraTags(text).some((found) => namesLora(found.name, tag));
@@ -350,7 +307,7 @@ export function removeLoraTag(text, tag) {
   const kept = [];
   for (const line of String(text ?? "").split("\n")) {
     const left = line.replace(TAG_RE, (raw, name, _weight, _rest, at) =>
-      !line.slice(0, at).includes(COMMENT) && namesLora(name, tag) ? "" : raw
+      !inComment(line, at) && namesLora(name, tag) ? "" : raw
     );
     if (left === line) kept.push(line);
     else if (left.trim()) kept.push(left.trim());

@@ -13,14 +13,14 @@ class ArchivedUpdateStoreTests(unittest.TestCase):
             store = ArchivedUpdateStore(Path(tmpdir))
             archived = store.archive("123", ["456", "789", "456"])
             self.assertEqual(["456", "789"], archived)
-            self.assertEqual({"456", "789"}, store.get_archived_versions("123"))
+            self.assertEqual({"123": {"456", "789"}}, store.snapshot())
 
             reloaded = ArchivedUpdateStore(Path(tmpdir))
-            self.assertEqual({"456", "789"}, reloaded.get_archived_versions("123"))
+            self.assertEqual({"123": {"456", "789"}}, reloaded.snapshot())
 
             remaining = reloaded.restore("123", ["456"])
             self.assertEqual(["789"], remaining)
-            self.assertEqual({"789"}, reloaded.get_archived_versions("123"))
+            self.assertEqual({"123": {"789"}}, reloaded.snapshot())
 
 
 if __name__ == "__main__":

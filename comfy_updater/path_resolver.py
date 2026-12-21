@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from .constants import (
@@ -35,6 +36,9 @@ try:
     from comfy.cli_args import args as comfy_args
 except ModuleNotFoundError:  # pragma: no cover - only happens outside ComfyUI
     comfy_args = None
+
+
+_LISTED_SUFFIXES = (*SUPPORTED_MODEL_EXTENSIONS, INFO_SIDECAR_SUFFIX)
 
 
 def custom_path_problem(path) -> str | None:
@@ -106,9 +110,7 @@ def list_model_files(
         for root in model_roots:
             if not root.is_dir():
                 continue
-            for file_path in sorted(root.rglob("*"), key=_listing_order):
-                if not file_path.is_file():
-                    continue
+            for file_path in _listed_below(root):
                 if file_path.suffix.lower() in SUPPORTED_MODEL_EXTENSIONS:
                     weight_stems.add(_weight_stem_key(file_path))
                     files.append(
@@ -143,6 +145,32 @@ def list_model_files(
             )
 
     return files
+
+
+def _listed_below(root: Path) -> list[Path]:
+    """Every weights and info file at any depth of ``root``, in listing order.
+
+    The files ``rglob`` finds, asking the drive only for each folder's listing:
+    it goes through junctions, but not through symbolic links to folders.
+    """
+    found: list[Path] = []
+    folders = [str(root)]
+    while folders:
+        try:
+            with os.scandir(folders.pop()) as listing:
+                entries = list(listing)
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if entry.is_dir():
+                    if not entry.is_symlink():
+                        folders.append(entry.path)
+                elif entry.name.lower().endswith(_LISTED_SUFFIXES) and entry.is_file():
+                    found.append(Path(entry.path))
+            except OSError:
+                continue
+    return sorted(found, key=_listing_order)
 
 
 def _listing_order(path: Path) -> tuple:

@@ -4,9 +4,11 @@ from comfy_updater.naming_ai import Slot
 from comfy_updater.naming_check import (
     base_named_by,
     invented_words,
+    left_out_words,
     needs_review,
     tidy_version,
     users_own_words,
+    version_base,
     base_numbers, base_vocabulary, creator_in_title, glued_names, name_check_flags, noise_words, title_in_version,
     type_words,
 )
@@ -214,3 +216,47 @@ class UsersOwnWordsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LeftOutWordsTests(unittest.TestCase):
+    VOCABULARY = base_vocabulary(["MiniMax H3", "MOSS Image", "Illustrious"])
+
+    def left_out(self, name: str, version: str, title: str = "best face swap") -> list:
+        return left_out_words(name, version, title, self.VOCABULARY)
+
+    def test_words_that_tell_the_version_apart_are_missed(self) -> None:
+        self.assertEqual(["motion"], self.left_out("H3 Face Motion v1.0", "v1"))
+        self.assertEqual(["heal"], self.left_out("MOSS-heal v1.0", "v1"))
+        self.assertEqual(["premium"], self.left_out("Collector's & Premium", "collector"))
+
+    def test_words_that_belong_elsewhere_or_say_nothing_are_not(self) -> None:
+        self.assertEqual([], self.left_out("H3 Face Motion v1.0", "face motion v1"))
+        self.assertEqual([], self.left_out("H3 Best Face Swap v1.0", "v1"))  # the title says it
+        self.assertEqual([], self.left_out("Illustrious LoRA final version v2 fp16", "v2"))
+        self.assertEqual([], self.left_out("Dirty-MossV3", "v3", "dirty moss"))
+        self.assertEqual([], self.left_out("High Noise v1", "v1 high"))
+        self.assertEqual([], self.left_out("红潮 v1", "v1"))
+
+
+class VersionBaseTests(unittest.TestCase):
+    # As a library has them: one info file from outside Civitai spells its base with underscores.
+    MET = {"FLUX_2_KLEIN_9B_BASE": "flux.2-klein-9b-base", "Flux.1 D": "flux.1", "LTXV 2.3": "ltx-2.3",
+           "Krea 2": "krea-2", "Ideogram 4.0": "ideogram-4.0", "MOSS Image": "moss-image", "MOSS-Image-SFT": "moss-image"}
+
+    def named(self, name: str, listed: str) -> tuple:
+        return version_base(name, listed, self.MET)
+
+    def test_the_family_a_base_shares_names_no_other_base_of_it(self) -> None:
+        for name, listed in (("FLUX v1.0", "Flux.1 D"), ("v1.0 Flux2", "Flux.2 D"), ("Flux.2 Klein 9B - v1.0", "Flux.2 Klein 9B"),
+                             ("LTX-2 V1 Focus", "LTXV2"), ("LTX 2.5 Head v1.1", "LTXV 2.5")):
+            self.assertEqual(("", ""), self.named(name, listed), name)
+
+    def test_another_family_still_does(self) -> None:
+        self.assertEqual(("Krea 2", ""), self.named("krea2 v1.0", "Flux.1 D"))
+        self.assertEqual(("Krea 2", ""), self.named("Krea v1.0", "Flux.1 D"))
+        self.assertEqual(("Ideogram 4.0", ""), self.named("Ideogram v5.0", "Other"))
+        self.assertEqual(("Ideogram 4.6", ""), self.named("v1.0 Ideogram4.6", "Other"))
+        self.assertEqual("Flux.2 Klein 9B", self.named("Flux.2 Klein 9B v1", "Flux.1 D")[0])
+
+    def test_two_names_of_one_type_are_no_other_base(self) -> None:
+        self.assertEqual(("", ""), self.named("MOSS-SFT-Distill-4step", "MOSS Image"))

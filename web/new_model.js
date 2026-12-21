@@ -41,6 +41,9 @@ export const NEW_MODEL_COPY = {
   noKey:
     "No Civitai API key is set. Some models can't be downloaded without one (Settings, Warp Studio, Civitai Network).",
   madeFolder: "new folder",
+  also: (names) => `You also have ${names}`,
+  show: "Show in Updates",
+  showTip: "Its card lists every version you have: delete or archive the ones you don't need",
   hidden: "Mature picture hidden",
   sources: {
     ai: "Named by the naming model.",
@@ -282,6 +285,8 @@ export function nameHints(found, choice) {
     const [kind, word] = [flag.split(":")[0], flag.slice(flag.indexOf(":") + 1)];
     if (kind === "invented")
       return `The naming model added "${word}", which Civitai doesn't say. Please check it.`;
+    if (kind === "other-version")
+      return `"${word}" belongs to another version of this model. Please check it.`;
     if (kind === "unparsed")
       return "The naming model's answer could not be read. Please check the name.";
     return flagInfo(flag, row).text;
@@ -463,6 +468,20 @@ export function hintsHtml(found, choice, { hasKey = true, waits = false } = {}, 
     .join("");
 }
 
+/* "v2 and v1", "v4, v3 and 2 more". */
+function listed(names) {
+  const shown = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : names;
+  if (shown.length < 2) return shown.join("");
+  return `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
+}
+
+/* A download that ended: nothing is replaced, so it names the versions that are still there. */
+function doneText(record) {
+  const also = record.alsoHere?.length ? NEW_MODEL_COPY.also(listed(record.alsoHere)) : "";
+  const parts = ["Downloaded", recordMessage(record), also].filter(Boolean);
+  return parts.map((part) => part.replace(/\.$/, "")).join(". ") + (parts.length > 1 ? "." : "");
+}
+
 /* The new models asked for so far, the latest first: waiting, downloading, done or failed. */
 export function requestsHtml(records, escapeHtml) {
   const esc = escapeHtml;
@@ -481,7 +500,7 @@ export function requestsHtml(records, escapeHtml) {
       const said = {
         waiting: waitingText(record) || "Waiting",
         downloading: pct ? `${pct}%` : "Starting…",
-        done: ["Downloaded", recordMessage(record)].filter(Boolean).join(". "),
+        done: doneText(record),
         error: recordMessage(record) || "It failed.",
       }[record.state];
       return (
@@ -489,6 +508,9 @@ export function requestsHtml(records, escapeHtml) {
         `<span class="cu-nm-req-text"><span>${esc(record.fileName || record.name)}</span><small>${esc(said)}</small></span>` +
         (active
           ? `<button type="button" class="cu-text-btn" data-nm-stop="${esc(record.id)}">${record.state === "waiting" ? "Cancel" : "Stop"}</button>`
+          : "") +
+        (record.state === "done" && record.alsoHere?.length
+          ? `<button type="button" class="cu-text-btn" data-nm-show="${esc(record.modelId)}" title="${esc(NEW_MODEL_COPY.showTip)}">${NEW_MODEL_COPY.show}</button>`
           : "") +
         `</div>`
       );
@@ -501,6 +523,7 @@ export function requestsHtml(records, escapeHtml) {
 /**
  * Open the box over the page. `deps`: postJson(path, payload, signal), queue(payload)
  * (rejects with the server's refusal), stop(id), records() (the download records),
+ * show(modelId) (its card in Updates, once the box is closed),
  * mature(), hasKey(), formatDate(iso), escapeHtml, onClose(), watchQueue(listener)
  * (tells how many jobs ComfyUI's queue holds as it changes; returns how to stop).
  * Returns { paint(), isOpen() }: paint redraws the downloads as they go.
@@ -577,9 +600,16 @@ export function openNewModelBox(root, deps) {
     }
     folder.value = choice.folder;
   };
+  // Compared with the text last drawn: innerHTML reads back quotes in another spelling.
+  let drawn = "";
   const paint = () => {
     const html = requestsHtml(deps.records(), escapeHtml);
-    if (requests.innerHTML !== html) requests.innerHTML = html;
+    if (html === drawn) return;
+    drawn = html;
+    const { nmStop, nmShow } = dialog.ownerDocument.activeElement?.dataset || {};
+    requests.innerHTML = html;
+    if (nmStop) at(`[data-nm-stop="${CSS.escape(nmStop)}"]`)?.focus({ preventScroll: true });
+    if (nmShow) at(`[data-nm-show="${CSS.escape(nmShow)}"]`)?.focus({ preventScroll: true });
   };
 
   /* A name that arrived, put into the fields. Those typed into keep their text and the cursor. */
@@ -756,7 +786,14 @@ export function openNewModelBox(root, deps) {
     const stop = event.target.closest?.("[data-nm-stop]");
     if (stop) {
       stop.disabled = true;
-      deps.stop(stop.dataset.nmStop);
+      // A stop that failed leaves the row as it was: its button can be pressed again.
+      deps.stop(stop.dataset.nmStop).finally(() => (stop.disabled = false));
+    }
+    const show = event.target.closest?.("[data-nm-show]")?.dataset.nmShow;
+    if (show) {
+      dialog.close();
+      deps.show(show);
+      return;
     }
     const act = event.target.closest?.("[data-nm-act]")?.dataset.nmAct;
     if (act === "close") dialog.close();

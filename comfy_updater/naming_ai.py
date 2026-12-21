@@ -36,7 +36,6 @@ class ModelInput:
     title: str
     description: str  # the model's description, HTML as Civitai serves it
     slots: list[Slot]
-    new_bases: list[str]  # base models the code table does not know yet
     # An official file (ComfyUI's own file name) is among the entries: its link owners may name the maker.
     official: bool = False
 
@@ -46,19 +45,11 @@ class ModelAnswer:
     title: str
     original: str
     versions: dict[str, str]  # slot key -> version part
-    bases: dict[str, str]  # new base model name (as in ModelInput.new_bases) -> code
     unparsed: bool
 
 
 _TAG = re.compile(r"<[^>]*>")
 _SPACE = re.compile(r"\s+")
-
-
-def description_excerpt(html_text: str, limit: int = 1500) -> str:
-    text = _TAG.sub(" ", html_text or "")
-    text = html.unescape(text)
-    text = _SPACE.sub(" ", text).strip()
-    return text[:limit].rstrip()
 
 
 # Block-level tags end a line of the description; sentences split after . ! ?
@@ -221,8 +212,6 @@ def build_message(mi: ModelInput) -> str:
         if slot.file_name:
             line += f" [file: {without_precision(_plain(slot.file_name))}]"
         lines.append(line)
-    if mi.new_bases:
-        lines.append("New base models: " + ", ".join(mi.new_bases))
     lines.append(f"Credit lines (only for the original line): {credit_lines(mi.description, official=mi.official) or 'none'}")
     return "\n".join(lines)
 
@@ -302,7 +291,6 @@ _KEY_END = r"[*`]*\s*:"  # "title:", "**title:**", "**title**:"
 _TITLE_LINE = re.compile(r"^title" + _KEY_END + r"(.*)$", re.IGNORECASE)
 _ORIGINAL_LINE = re.compile(r"^original" + _KEY_END + r"(.*)$", re.IGNORECASE)
 _VERSION_LINE = re.compile(r"^version\s+(\S+?)" + _KEY_END + r"(.*)$", re.IGNORECASE)
-_BASE_LINE = re.compile(r"^base\s+(.+?)" + _KEY_END + r"(.*)$", re.IGNORECASE)
 
 
 # "Model 2:", "**Model 2:**", "### Model 2", "Model 2: title: x" (the rest of the line is the answer's).
@@ -348,14 +336,6 @@ def split_group_answer(text: str, count: int) -> list[str]:
     return result
 
 
-def parse_group_answer(text: str, inputs: list[ModelInput]) -> list[ModelAnswer]:
-    """One ``ModelAnswer`` per model of a grouped question, in the group's order."""
-    if len(inputs) == 1:
-        return [parse_answer(text, inputs[0])]
-    sections = split_group_answer(text, len(inputs))
-    return [parse_answer(section, mi) for section, mi in zip(sections, inputs)]
-
-
 def _value(raw: str) -> str:
     return raw.strip(" \t*`")
 
@@ -368,11 +348,9 @@ def parse_answer(text: str, mi: ModelInput) -> ModelAnswer:
     """
     text = _without_thinking(text or "")
     slot_keys = {slot.key for slot in mi.slots}
-    base_names = {name.lower(): name for name in mi.new_bases}
     title = None
     original = None
     versions: dict[str, str] = {}
-    bases: dict[str, str] = {}
     for raw in text.splitlines():
         line = _MARKUP_LEAD.sub("", raw).strip()
         match = _TITLE_LINE.match(line)
@@ -390,12 +368,6 @@ def parse_answer(text: str, mi: ModelInput) -> ModelAnswer:
             key = match.group(1)
             if key in slot_keys and key not in versions:
                 versions[key] = _value(match.group(2))
-            continue
-        match = _BASE_LINE.match(line)
-        if match:
-            name = base_names.get(match.group(1).strip().lower())
-            if name is not None and name not in bases:
-                bases[name] = _value(match.group(2))
     if title is None:
-        return ModelAnswer(title="", original="", versions={}, bases={}, unparsed=True)
-    return ModelAnswer(title=title, original=original or "", versions=versions, bases=bases, unparsed=False)
+        return ModelAnswer(title="", original="", versions={}, unparsed=True)
+    return ModelAnswer(title=title, original=original or "", versions=versions, unparsed=False)

@@ -51,6 +51,8 @@ class JobRecord:
     errors: list[str] = field(default_factory=list)
     control: "JobControl | None" = None
     seededPaths: set = field(default_factory=set)
+    # Where each seeded row is in ``items``, by path; None when it is to be made (again).
+    seedRows: dict | None = None
     # finishedAt of a job brought back from disk after a restart, else None.
     restoredFrom: str | None = None
     # What a running check is doing besides its main pass: "naming" while the AI names new releases.
@@ -186,7 +188,13 @@ class JobManager:
             daemon=True,
             name=f"civitai-updater-{job_type}-{job_id[:8]}",
         )
-        thread.start()
+        try:
+            thread.start()
+        except BaseException:
+            # No thread will ever end this job, and while it counts no other can start.
+            with self._lock:
+                self._jobs.pop(job_id, None)
+            raise
         return record
 
     def get(self, job_id: str) -> JobRecord | None:
@@ -227,6 +235,7 @@ class JobManager:
                     continue
                 kept.append(item)
             job.items = kept
+            job.seedRows = None
             present = {path_key(str(item.get("modelPath") or "")) for item in job.items}
             for seed in added_seeds:
                 key = path_key(str(seed.get("modelPath") or ""))
@@ -250,12 +259,14 @@ class JobManager:
         then_by: str | None = None,
         mature: str = "show",
         collapsed: list[str] | None = None,
+        find: str = "",
     ) -> dict | None:
         """Return one page of result cards plus the outline of every group.
 
         Paging stays over cards so the rendered list is bounded no matter how
         large the library is; a group that runs past the page break is flagged
-        so the panel can repeat its header as a continuation.
+        so the panel can repeat its header as a continuation. With ``find`` (a model
+        id), the page is the one that model's card is on, when any is.
         """
         with self._lock:
             job = self._jobs.get(job_id)
@@ -326,6 +337,12 @@ class JobManager:
         total = len(visible)
         safe_offset = max(0, min(offset, total))
         safe_limit = max(1, min(limit, 500))
+        if find:
+            at = next(
+                (i for i, card in enumerate(visible) if card.get("modelId") == find and not card.get("helperFile")), None
+            )
+            if at is not None:
+                safe_offset = at - at % safe_limit
         page = visible[safe_offset : safe_offset + safe_limit]
 
         starts_mid_primary = False
@@ -372,6 +389,31 @@ class JobManager:
         grouped = _group_items_by_model(items, archived_versions=self._archived_snapshot(), provisional=False)
         return sum(1 for group in grouped if group.get("archived") and group.get("hasUpdate"))
 
+    def versions_beside(self, model_id: str, version_id: str) -> list[str]:
+        """The names of a model's other versions on this drive, the newest first, for a version just downloaded.
+
+        Empty unless the newest check's Updates list keeps the model's card for that
+        download: from the next check on, it no longer does.
+        """
+        with self._lock:
+            jobs = [job for job in self._jobs.values() if job.type == "check-updates"]
+            job = max(jobs, key=lambda job: job.startedAt or job.finishedAt or "", default=None)
+            if job is None or job.status in ("running", "queued", "paused"):
+                return []
+            finished = _parse_iso(job.finishedAt or "")
+            rows = [
+                item for item in job.items
+                if isinstance(item, dict)
+                and str(item.get("modelId") or "") == model_id
+                and not any(item.get(key) for key in ("deleted", "archived", "metadataOnly", "helperFile"))
+            ]
+            if not any(str(r.get("localVersionId") or "") == version_id and _added_after(r, finished) for r in rows):
+                return []
+            others = [r for r in rows if str(r.get("localVersionId") or "") != version_id]
+            others.sort(key=lambda r: r.get("localVersionDate") or "", reverse=True)
+            names = [r.get("localVersionName") or _filename(r.get("modelPath") or "") for r in others]
+        return list(dict.fromkeys(names))
+
     def job_ids(self, job_type: str) -> list[str]:
         """Ids of every job of this type still held, finished or not."""
         with self._lock:
@@ -383,6 +425,7 @@ class JobManager:
             for job in self._jobs.values():
                 if job.type == job_type:
                     edit(job.items)
+                    job.seedRows = None
 
     def get_active(self) -> JobRecord | None:
         with self._lock:
@@ -523,17 +566,16 @@ class JobManager:
         def emit_item(item: dict) -> None:
             with self._lock:
                 key = path_key(str(item.get("modelPath") or ""))
+                row = None
                 if key and key in job.seededPaths:
                     job.seededPaths.discard(key)
-                    job.items = [
-                        existing
-                        for existing in job.items
-                        if not (
-                            existing.get("_seeded")
-                            and path_key(str(existing.get("modelPath") or "")) == key
-                        )
-                    ]
-                job.items.append(item)
+                    if job.seedRows is None:
+                        _find_seed_rows(job)
+                    row = job.seedRows.pop(key, None)
+                if row is None:
+                    job.items.append(item)
+                else:
+                    job.items[row] = item
 
         try:
             summary, items = runner(progress, emit_item, control)
@@ -560,6 +602,7 @@ class JobManager:
             else:
                 job.items = items or job.items
                 job.seededPaths = set()
+                job.seedRows = None
             job.finishedAt = _utc_now()
             job.summary = summary or {}
             job.progress = job.total
@@ -618,6 +661,21 @@ class JobManager:
         if not self.archive_store:
             return {}
         return self.archive_store.snapshot()
+
+
+def _find_seed_rows(job: JobRecord) -> None:
+    """Fill ``job.seedRows``, leaving one seeded row per file: a fresh result takes the place of one."""
+    rows: dict[str, int] = {}
+    kept: list[dict] = []
+    for item in job.items:
+        key = path_key(str(item.get("modelPath") or "")) if item.get("_seeded") else ""
+        if key:
+            if key in rows:
+                continue
+            rows[key] = len(kept)
+        kept.append(item)
+    job.items = kept
+    job.seedRows = rows
 
 
 def _utc_now() -> str:

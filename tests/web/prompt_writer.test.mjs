@@ -10,7 +10,6 @@ const {
   buildLoraLists,
   findLora,
   modelPrice,
-  statusParts,
   isLoraListed,
   listTargets,
   loraIndex,
@@ -56,18 +55,6 @@ test("cannotSeeImages: only a listed model marked blind", () => {
   assert.equal(core.cannotSeeImages(null), false);
   assert.equal(core.cannotSeeImages(undefined), false);
   assert.equal(core.cannotSeeImages({ id: "a" }), false);
-});
-
-test("statusParts: cost, time and tokens, leaving out what the reply does not say", () => {
-  assert.deepEqual(
-    statusParts({
-      cost: 0.003,
-      seconds: 8.2,
-      usage: { prompt_tokens: 1812, completion_tokens: 640 },
-    }),
-    ["0.3 ¢", "8 s", "1,812 → 640 tokens"]
-  );
-  assert.deepEqual(statusParts({ cost: null, seconds: 12.6, usage: {} }), ["13 s"]);
 });
 
 test("modelPrice: input and output per million tokens, or nothing", () => {

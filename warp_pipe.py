@@ -70,22 +70,6 @@ except ModuleNotFoundError as exc:
 
     comfy = _MockComfy()
 
-try:
-    from comfy_api.latest import ComfyExtension, io
-
-    COMFY_API_AVAILABLE = True
-except ImportError:
-    ComfyExtension = None
-    io = None
-    COMFY_API_AVAILABLE = False
-
-# V3 combo outputs currently validate inconsistently in ComfyUI when linked to
-# sampler/scheduler inputs. Keep the stable legacy schema by default, while
-# leaving the V3 implementation available for explicit local testing.
-ENABLE_V3_NODES = COMFY_API_AVAILABLE and (
-    os.environ.get("WARPPIPE_ENABLE_V3") == "1" or os.environ.get("WARPSTUDIO_ENABLE_V3") == "1"
-)
-
 # Patch for RES4LYF compatibility - GLOBAL REGISTRATION
 # We must register beta57 and bong_tangent in the global comfy.samplers lists so *other* nodes (like FaceDetailer)
 # pick them up as valid scheduler options, even if RES4LYF hasn't loaded yet.
@@ -284,30 +268,6 @@ def warp_signal_values(warp: Any, consequence: str) -> dict[str, Any] | None:
     warp_id = warp.get("id") if isinstance(warp, dict) else None
     logger.warning("Warp data not found for ID: %s. %s", warp_id, consequence)
     return None
-
-
-def _fingerprint_inputs(kwargs: dict[str, Any]) -> str:
-    """A cache key for a node's inputs.
-
-    repr() is identity for a MODEL, CLIP or VAE - "<ModelPatcher object at 0x..>"
-    - so those are keyed on which object arrived rather than on its weights.
-    That is the right answer here: ComfyUI hands back the same patcher for as
-    long as a checkpoint stays loaded, and a reload is exactly the change this
-    should notice. Hashing weights instead would cost more than the execution
-    it saves.
-    """
-    h = hashlib.sha256()
-    for key in sorted(kwargs.keys()):
-        if kwargs[key] is not None:
-            h.update(f"{key}:{kwargs[key]!r}".encode())
-    return h.hexdigest()
-
-
-def _get_v3_node_id(cls, fallback_prefix: str) -> str:
-    unique_id = getattr(getattr(cls, "hidden", None), "unique_id", None)
-    if unique_id:
-        return f"v3:{unique_id}"
-    return f"{fallback_prefix}:{uuid.uuid4().hex}"
 
 
 # SD1.5/SDXL latents, which every model accepts. See _create_empty_latent.
@@ -516,10 +476,6 @@ class Warp:
     def __init__(self):
         # Names this node in its signals, for logs; the bundle travels in the signal.
         self._warp_id = uuid.uuid4().hex
-
-    @classmethod
-    def IS_CHANGED(cls, **kwargs) -> str:
-        return _fingerprint_inputs(kwargs)
 
     @classmethod
     def VALIDATE_INPUTS(cls, input_types=None):
@@ -1637,13 +1593,6 @@ def trigger_words_in(payload: dict[str, Any] | None) -> list[str]:
     return words
 
 
-def civitai_trigger_words(file_path: str | None) -> list[str]:
-    """Trigger words for a model, from its .civitai.info sidecar."""
-    if not file_path:
-        return []
-    return trigger_words_in(read_civitai_sidecar(file_path))
-
-
 def available_loras() -> list[str]:
     try:
         import folder_paths
@@ -1808,6 +1757,24 @@ def clean_prompt(text: str | None) -> str:
     return cleaned.strip()
 
 
+_PATCHES_NAMESPACE = uuid.UUID("5b0c5f0e-6f0f-4c53-9a53-0d1f3f6f8a11")
+
+
+def _name_patches(patched: Any | None, base: Any | None, stack: str) -> None:
+    """Give a patched model an id made from its base and its LoRAs.
+
+    ComfyUI's ModelPatcher takes a new random ``patches_uuid`` with every patch,
+    and reloads the weights when the id is not the one it has loaded. Prompt +
+    LoRAs runs again with each edit of the text, so every edit reloaded the whole
+    model for the LoRAs it already had. The same files at the same weights on the
+    same base are the same patches, and now say so.
+    """
+    base_id = getattr(base, "patches_uuid", None)
+    if base_id is None or patched is base or not hasattr(patched, "patches_uuid"):
+        return
+    patched.patches_uuid = uuid.uuid5(_PATCHES_NAMESPACE, f"{base_id}\n{stack}")
+
+
 class WarpLoraPrompt:
     CATEGORY = "Custom/WarpPipe Nodes"
     FUNCTION = "apply"
@@ -1903,21 +1870,10 @@ class WarpLoraPrompt:
     RETURN_TYPES = ("MODEL", "CLIP", "STRING", "MODEL")
     RETURN_NAMES = ("model", "clip", "prompt", "model_2")
 
-    @classmethod
-    def IS_CHANGED(cls, **kwargs) -> str:
-        return _fingerprint_inputs(kwargs)
-
-    def plan(
-        self, text: str, strict: bool = False, loras: str = ""
-    ) -> tuple[list[dict[str, Any]], list[str]]:
-        """Work out which LoRAs a prompt asks for, without loading anything.
-
-        Returns the resolved LoRAs and any trigger words they declare, so the
-        parsing can be tested without a ComfyUI runtime.
-        """
+    def plan(self, text: str, strict: bool = False, loras: str = "") -> list[dict[str, Any]]:
+        """Work out which LoRAs a prompt asks for, without loading or hashing anything."""
         candidates = available_loras()
         resolved: list[dict[str, Any]] = []
-        trigger_words: list[str] = []
         seen: set[str] = set()
         taken: set[str] = set()
 
@@ -1939,21 +1895,9 @@ class WarpLoraPrompt:
                 continue
             taken.add(name)
             path = _resolve_model_path("loras", name)
-            resolved.append(
-                {
-                    "query": query,
-                    "name": name,
-                    "path": path,
-                    "weight": weight,
-                    "display": _lora_display_name(name),
-                    "hash": model_autov2(path),
-                }
-            )
-            for word in civitai_trigger_words(path):
-                if word not in trigger_words:
-                    trigger_words.append(word)
+            resolved.append({"name": name, "path": path, "weight": weight})
 
-        return resolved, trigger_words
+        return resolved
 
     @staticmethod
     def patch(model: Any | None, clip: Any | None, resolved: list[dict[str, Any]]) -> tuple:
@@ -1962,6 +1906,8 @@ class WarpLoraPrompt:
         Passing clip=None patches the model alone and returns None for the clip,
         so the caller keeps the one it had.
         """
+        base_model, base_clip = model, clip
+        applied: list[str] = []
         for entry in resolved:
             if entry["path"] is None:
                 continue
@@ -1988,10 +1934,17 @@ class WarpLoraPrompt:
                 model = patched_model
                 if patched_clip is not None:
                     clip = patched_clip
+                applied.append(f"{_cache_key(entry['path'])}|{entry['weight']!r}")
             except Exception as exc:
                 # A file that will not load (a truncated download) fails the run
                 # like an unresolvable tag: the metadata would still credit it.
                 raise LoraTagError(f"Could not apply LoRA '{entry['name']}': {exc}") from exc
+        if applied:
+            stack = "\n".join(applied)
+            _name_patches(model, base_model, stack)
+            _name_patches(
+                getattr(clip, "patcher", None), getattr(base_clip, "patcher", None), stack
+            )
         return model, clip
 
     def apply(
@@ -2007,7 +1960,7 @@ class WarpLoraPrompt:
     ) -> tuple:
         # A tag that cannot be resolved fails the run: generating without a
         # LoRA the prompt asked for produces a wrong image and wrong metadata.
-        resolved, _ = self.plan(text, strict=True, loras=loras)
+        resolved = self.plan(text, strict=True, loras=loras)
         # The second list stands alone. A two-pass sampler - base then turbo,
         # high noise then low - runs each pass on its own files at its own
         # weights, so an empty list means nothing is applied to model_2 rather
@@ -2016,7 +1969,7 @@ class WarpLoraPrompt:
         # Switched off, it is not read at all. The box is hidden then, and a
         # hidden box that still loaded LoRAs would be the one thing this node
         # exists to prevent.
-        resolved_2, _ = self.plan("", strict=True, loras=loras_2) if loras_2_on else ([], [])
+        resolved_2 = self.plan("", strict=True, loras=loras_2) if loras_2_on else []
 
         # Nothing is added to the prompt. Trigger words are put in by hand, with
         # Tab on a tag or from the strip, where they can be read, placed and
@@ -2329,6 +2282,12 @@ def _sidecar_published(payload: dict[str, Any]) -> str | None:
     return None
 
 
+def _sidecar_nsfw(payload: dict[str, Any]) -> bool:
+    """Whether Civitai marks the model as mature; False when the info file doesn't say."""
+    model = payload.get("model")
+    return bool(payload.get("nsfw")) or (isinstance(model, dict) and bool(model.get("nsfw")))
+
+
 def _added_time(path: str | None) -> str | None:
     """The weights file's modification time as ISO-8601 UTC; None when there is no file."""
     if not path:
@@ -2381,9 +2340,9 @@ def _index_entry(
         "version_id": _int_or_none(payload.get("id")),
         "published": _sidecar_published(payload),
         "added": _added_time(path),
-        # Read from the payload already in hand. Calling
-        # civitai_trigger_words here re-opened and re-parsed the same
-        # sidecar, doubling the file reads for the whole library.
+        # For the panel's Mature content setting.
+        "nsfw": _sidecar_nsfw(payload),
+        # From the payload already in hand, so no sidecar is read twice.
         "triggers": trigger_words_in(payload),
         "has_preview": has_preview,
         # The server owns URL construction; the client just uses it.
@@ -2870,11 +2829,7 @@ class SaveImageCivitai:
         return {"ui": ui}
 
 
-# The node ids this pack registers, with the name each one shows. Both
-# registration paths below are built from this table rather than from their own
-# list: keeping two lists in step by hand is what let V3 mode ship five of these
-# seven nodes, so any workflow using the other two failed to load and nothing
-# said why.
+# The node ids this pack registers, with the name each one shows.
 NODE_DEFINITIONS: dict[str, tuple[str, type]] = {
     "Warp": ("🌀 Warp", Warp),
     "Unwarp": ("🌀 Unwarp", Unwarp),
@@ -2888,522 +2843,15 @@ NODE_DEFINITIONS: dict[str, tuple[str, type]] = {
 }
 
 
-if ENABLE_V3_NODES:
-    WARPPIPE_TYPE = io.Custom("WARPPIPE")
-    ANY_TYPE = getattr(io, "AnyType", io.Custom("*"))
+NODE_CLASS_MAPPINGS = {
+    node_id: node_class for node_id, (_display, node_class) in NODE_DEFINITIONS.items()
+}
 
-    def _io_type(name: str):
-        aliases = {
-            "IMAGE": ("Image",),
-            "MASK": ("Mask",),
-            "LATENT": ("Latent",),
-            "CONDITIONING": ("Conditioning",),
-            "MODEL": ("Model",),
-            "CLIP": ("Clip", "CLIP"),
-            "CLIP_VISION": ("ClipVision",),
-            "VAE": ("Vae", "VAE"),
-        }
-        for attr in aliases.get(name, ()):
-            if hasattr(io, attr):
-                return getattr(io, attr)
-        return io.Custom(name)
-
-    def _combo_input(input_id: str, options: list[str], **kwargs):
-        try:
-            return io.Combo.Input(input_id, options=options, **kwargs)
-        except TypeError:
-            kwargs.pop("force_input", None)
-            return io.Combo.Input(input_id, options=options, **kwargs)
-
-    def _combo_output(output_id: str, options: list[str], display_name: str):
-        return io.Combo.Output(output_id, display_name=display_name, options=options)
-
-    def _hidden(*names: str) -> list:
-        """The hidden inputs this build of the V3 API actually knows about."""
-        return [getattr(io.Hidden, name) for name in names if hasattr(io.Hidden, name)]
-
-    def _hidden_value(cls, name: str):
-        return getattr(getattr(cls, "hidden", None), name, None)
-
-    class WarpV3(io.ComfyNode):
-        @classmethod
-        def define_schema(cls) -> io.Schema:
-            return io.Schema(
-                node_id="Warp",
-                display_name="🌀 Warp",
-                category=Warp.CATEGORY,
-                description=Warp.DESCRIPTION,
-                hidden=[io.Hidden.unique_id],
-                inputs=[
-                    WARPPIPE_TYPE.Input("warp", optional=True),
-                    io.String.Input("prompt_positive", optional=True, force_input=True),
-                    io.String.Input("prompt_negative", optional=True, force_input=True),
-                    _io_type("CONDITIONING").Input("conditioning_positive", optional=True),
-                    _io_type("CONDITIONING").Input("conditioning_negative", optional=True),
-                    _io_type("IMAGE").Input("image", optional=True),
-                    _io_type("MASK").Input("mask", optional=True),
-                    _io_type("MODEL").Input("model_1", optional=True),
-                    _io_type("MODEL").Input("model_2", optional=True),
-                    _io_type("CLIP").Input("clip", optional=True),
-                    _io_type("CLIP_VISION").Input("clip_vision", optional=True),
-                    _io_type("VAE").Input("vae", optional=True),
-                    _io_type("LATENT").Input("latent", optional=True),
-                    io.Int.Input("batch_size", optional=True, force_input=True),
-                    io.Int.Input("seed", optional=True, force_input=True),
-                    io.Int.Input("steps_1", optional=True, force_input=True),
-                    io.Int.Input("steps_2", optional=True, force_input=True),
-                    io.Int.Input("steps_3", optional=True, force_input=True),
-                    io.Float.Input("cfg", optional=True, force_input=True),
-                    _combo_input("sampler_name", SAFE_SAMPLERS, optional=True, force_input=True),
-                    _combo_input("scheduler", SAFE_SCHEDULERS, optional=True, force_input=True),
-                    io.Int.Input("width", optional=True, force_input=True),
-                    io.Int.Input("height", optional=True, force_input=True),
-                ],
-                outputs=[
-                    WARPPIPE_TYPE.Output("warp_out", display_name="warp"),
-                ],
-                not_idempotent=True,
-            )
-
-        @classmethod
-        def fingerprint_inputs(cls, **kwargs):
-            return _fingerprint_inputs(kwargs)
-
-        @classmethod
-        def validate_inputs(cls, input_types=None):
-            return Warp.VALIDATE_INPUTS(input_types)
-
-        @classmethod
-        def execute(cls, **kwargs) -> io.NodeOutput:
-            node = Warp()
-            node._warp_id = _get_v3_node_id(cls, "v3-warp")
-            return io.NodeOutput(*node.warp(**kwargs))
-
-    class UnwarpV3(io.ComfyNode):
-        @classmethod
-        def define_schema(cls) -> io.Schema:
-            return io.Schema(
-                node_id="Unwarp",
-                display_name="🌀 Unwarp",
-                category=Unwarp.CATEGORY,
-                description=Unwarp.DESCRIPTION,
-                inputs=[
-                    WARPPIPE_TYPE.Input("warp", optional=True),
-                ],
-                outputs=[
-                    _io_type("MODEL").Output("model_1", display_name="model_1"),
-                    _io_type("MODEL").Output("model_2", display_name="model_2"),
-                    _io_type("IMAGE").Output("image", display_name="image"),
-                    _io_type("MASK").Output("mask", display_name="mask"),
-                    _io_type("CLIP").Output("clip", display_name="clip"),
-                    _io_type("CLIP_VISION").Output("clip_vision", display_name="clip_vision"),
-                    _io_type("VAE").Output("vae", display_name="vae"),
-                    _io_type("CONDITIONING").Output(
-                        "conditioning_positive", display_name="conditioning_positive"
-                    ),
-                    _io_type("CONDITIONING").Output(
-                        "conditioning_negative", display_name="conditioning_negative"
-                    ),
-                    _io_type("LATENT").Output("latent", display_name="latent"),
-                    io.String.Output("prompt_positive", display_name="prompt_positive"),
-                    io.String.Output("prompt_negative", display_name="prompt_negative"),
-                    io.Int.Output("batch_size", display_name="batch_size"),
-                    io.Int.Output("seed", display_name="seed"),
-                    io.Int.Output("steps_1", display_name="steps_1"),
-                    io.Int.Output("steps_2", display_name="steps_2"),
-                    io.Int.Output("steps_3", display_name="steps_3"),
-                    io.Float.Output("cfg", display_name="cfg"),
-                    _combo_output("sampler_name", SAFE_SAMPLERS, "sampler_name"),
-                    _combo_output("scheduler", SAFE_SCHEDULERS, "scheduler"),
-                    io.Int.Output("width", display_name="width"),
-                    io.Int.Output("height", display_name="height"),
-                ],
-            )
-
-        @classmethod
-        def execute(cls, warp: dict[str, Any] | None = None) -> io.NodeOutput:
-            return io.NodeOutput(*Unwarp().unwarp(warp))
-
-    class WarpProviderV3(io.ComfyNode):
-        @classmethod
-        def define_schema(cls) -> io.Schema:
-            size_presets = list(WarpProvider.INPUT_TYPES()["optional"]["size_preset"][0])
-            return io.Schema(
-                node_id="Warp Provider",
-                display_name="🌀 Warp Provider",
-                category=WarpProvider.CATEGORY,
-                description=WarpProvider.DESCRIPTION,
-                inputs=[
-                    io.Int.Input("batch_size", default=1, min=1, max=64),
-                    io.Int.Input("seed", default=0, min=0, max=0xFFFFFFFFFFFFFFFF),
-                    io.Int.Input("steps_1", default=20, min=1, max=200),
-                    io.Int.Input("steps_2", default=0, min=0, max=200),
-                    io.Int.Input("steps_3", default=0, min=0, max=200),
-                    io.Float.Input("cfg", default=7.0, min=0.0, max=50.0),
-                    _combo_input(
-                        "sampler_name", list(comfy.samplers.KSampler.SAMPLERS), default="euler"
-                    ),
-                    _combo_input(
-                        "scheduler", list(comfy.samplers.KSampler.SCHEDULERS), default="normal"
-                    ),
-                    _combo_input(
-                        "size_preset",
-                        size_presets,
-                        default=DEFAULT_SIZE_PRESET,
-                        tooltip=SIZE_PRESET_TOOLTIP,
-                    ),
-                    io.Int.Input(
-                        "custom_width",
-                        default=1024,
-                        min=64,
-                        max=8192,
-                        step=8,
-                        tooltip=CUSTOM_SIZE_TOOLTIP,
-                    ),
-                    io.Int.Input(
-                        "custom_height",
-                        default=1024,
-                        min=64,
-                        max=8192,
-                        step=8,
-                        tooltip=CUSTOM_SIZE_TOOLTIP,
-                    ),
-                ],
-                outputs=[
-                    _io_type("LATENT").Output("latent", display_name="latent"),
-                    io.Int.Output("batch_size_out", display_name="batch_size"),
-                    io.Int.Output("seed_out", display_name="seed"),
-                    io.Int.Output("steps_1_out", display_name="steps_1"),
-                    io.Int.Output("steps_2_out", display_name="steps_2"),
-                    io.Int.Output("steps_3_out", display_name="steps_3"),
-                    io.Float.Output("cfg_out", display_name="cfg"),
-                    _combo_output("sampler_name_out", SAFE_SAMPLERS, "sampler_name"),
-                    _combo_output("scheduler_out", SAFE_SCHEDULERS, "scheduler"),
-                    io.Int.Output("width", display_name="width"),
-                    io.Int.Output("height", display_name="height"),
-                ],
-            )
-
-        @classmethod
-        def validate_inputs(cls, size_preset=None):
-            return WarpProvider.VALIDATE_INPUTS(size_preset)
-
-        @classmethod
-        def execute(
-            cls,
-            batch_size: int = 1,
-            seed: int = 0,
-            steps_1: int = 20,
-            steps_2: int = 0,
-            steps_3: int = 0,
-            cfg: float = 7.0,
-            sampler_name: str = "euler",
-            scheduler: str = "normal",
-            size_preset: str = DEFAULT_SIZE_PRESET,
-            custom_width: int = 1024,
-            custom_height: int = 1024,
-        ) -> io.NodeOutput:
-            return io.NodeOutput(
-                *WarpProvider().provide(
-                    batch_size,
-                    seed,
-                    steps_1,
-                    steps_2,
-                    steps_3,
-                    cfg,
-                    sampler_name,
-                    scheduler,
-                    size_preset,
-                    custom_width,
-                    custom_height,
-                )
-            )
-
-    class FDSchedulerAdapterV3(io.ComfyNode):
-        @classmethod
-        def define_schema(cls) -> io.Schema:
-            return io.Schema(
-                node_id="FD Scheduler Adapter",
-                display_name="🌀 Scheduler Adapter for FaceDetailer",
-                category=FDSchedulerAdapter.CATEGORY,
-                description=FDSchedulerAdapter.DESCRIPTION,
-                inputs=[
-                    _combo_input("scheduler", SAFE_SCHEDULERS),
-                ],
-                outputs=[
-                    _combo_output("scheduler_out", FD_SCHEDULERS, "scheduler"),
-                ],
-            )
-
-        @classmethod
-        def execute(cls, scheduler: str) -> io.NodeOutput:
-            return io.NodeOutput(*FDSchedulerAdapter().adapt(scheduler))
-
-    class DeadEndV3(io.ComfyNode):
-        @classmethod
-        def define_schema(cls) -> io.Schema:
-            return io.Schema(
-                node_id="Dead End",
-                display_name="🚫 Dead End",
-                category=DeadEnd.CATEGORY,
-                description=DeadEnd.DESCRIPTION,
-                inputs=[
-                    ANY_TYPE.Input("input", optional=True),
-                ],
-                outputs=[],
-            )
-
-        @classmethod
-        def validate_inputs(cls, input_types=None):
-            return True
-
-        @classmethod
-        def execute(cls, input=None) -> io.NodeOutput:
-            return io.NodeOutput()
-
-    class WarpSendV3(io.ComfyNode):
-        @classmethod
-        def define_schema(cls) -> io.Schema:
-            required = WarpSend.INPUT_TYPES()["required"]
-            return io.Schema(
-                node_id="Warp Send",
-                display_name="🌀 Warp Send",
-                category=WarpSend.CATEGORY,
-                description=WarpSend.DESCRIPTION,
-                inputs=[
-                    WARPPIPE_TYPE.Input("warp"),
-                    io.Int.Input(
-                        "index",
-                        default=1,
-                        min=1,
-                        max=99,
-                        tooltip=required["index"][1]["tooltip"],
-                    ),
-                    io.String.Input(
-                        "name",
-                        default="Model",
-                        tooltip=required["name"][1]["tooltip"],
-                    ),
-                ],
-                outputs=[
-                    WARPPIPE_TYPE.Output("warp_out", display_name="warp"),
-                    io.Int.Output("index_out", display_name="index"),
-                ],
-            )
-
-        @classmethod
-        def execute(cls, warp, index: int, name: str = "Model") -> io.NodeOutput:
-            return io.NodeOutput(*WarpSend().passthrough(warp, index, name))
-
-    class WarpCompareV3(io.ComfyNode):
-        @classmethod
-        def define_schema(cls) -> io.Schema:
-            optional = WarpCompare.INPUT_TYPES()["optional"]
-            return io.Schema(
-                node_id="Warp Compare",
-                display_name="🌀 Warp Compare",
-                category=WarpCompare.CATEGORY,
-                description=WarpCompare.DESCRIPTION,
-                is_output_node=True,
-                inputs=[
-                    _io_type("IMAGE").Input(
-                        "before", optional=True, tooltip=optional["before"][1]["tooltip"]
-                    ),
-                    _io_type("IMAGE").Input(
-                        "after", optional=True, tooltip=optional["after"][1]["tooltip"]
-                    ),
-                ],
-                outputs=[],
-            )
-
-        @classmethod
-        def execute(cls, before=None, after=None) -> io.NodeOutput:
-            result = WarpCompare().compare(before=before, after=after)
-            return io.NodeOutput(ui=result["ui"])
-
-    class SaveImageCivitaiV3(io.ComfyNode):
-        @classmethod
-        def define_schema(cls) -> io.Schema:
-            required = SaveImageCivitai.INPUT_TYPES()["required"]
-            return io.Schema(
-                node_id="Save Image Civitai",
-                display_name="🌀 Save Image (Civitai)",
-                category=SaveImageCivitai.CATEGORY,
-                description=SaveImageCivitai.DESCRIPTION,
-                is_output_node=True,
-                hidden=_hidden("prompt", "extra_pnginfo", "unique_id"),
-                inputs=[
-                    io.String.Input(
-                        "filename_prefix",
-                        default="WarpPipe",
-                        tooltip=required["filename_prefix"][1]["tooltip"],
-                    ),
-                    io.Boolean.Input(
-                        "embed_metadata",
-                        default=True,
-                        label_on="generation info",
-                        label_off="no generation info",
-                        tooltip=required["embed_metadata"][1]["tooltip"],
-                    ),
-                    io.Boolean.Input(
-                        "embed_workflow",
-                        default=True,
-                        label_on="workflow",
-                        label_off="no workflow",
-                        tooltip=required["embed_workflow"][1]["tooltip"],
-                    ),
-                    _combo_input(
-                        "file_format",
-                        list(FILE_FORMATS),
-                        default="png",
-                        tooltip=required["file_format"][1]["tooltip"],
-                    ),
-                    io.Boolean.Input(
-                        "preview",
-                        default=True,
-                        label_on="show the images",
-                        label_off="save quietly",
-                        tooltip=required["preview"][1]["tooltip"],
-                    ),
-                    _io_type("IMAGE").Input("images", optional=True),
-                    WARPPIPE_TYPE.Input("warp", optional=True),
-                ],
-                outputs=[],
-            )
-
-        @classmethod
-        def execute(cls, **kwargs) -> io.NodeOutput:
-            result = SaveImageCivitai().save_images(
-                prompt=_hidden_value(cls, "prompt"),
-                extra_pnginfo=_hidden_value(cls, "extra_pnginfo"),
-                unique_id=_hidden_value(cls, "unique_id"),
-                **kwargs,
-            )
-            return io.NodeOutput(ui=result["ui"])
-
-    class WarpLoraPromptV3(io.ComfyNode):
-        @classmethod
-        def define_schema(cls) -> io.Schema:
-            schema = WarpLoraPrompt.INPUT_TYPES()
-            text = schema["required"]["text"][1]
-            loras = schema["optional"]["loras"][1]
-            loras_2 = schema["optional"]["loras_2"][1]
-            loras_2_on = schema["optional"]["loras_2_on"][1]
-            return io.Schema(
-                node_id="Warp Lora Prompt",
-                display_name="🌀 Prompt + LoRAs",
-                category=WarpLoraPrompt.CATEGORY,
-                description=WarpLoraPrompt.DESCRIPTION,
-                inputs=[
-                    io.String.Input(
-                        "text",
-                        multiline=True,
-                        default="",
-                        placeholder=text["placeholder"],
-                        tooltip=text["tooltip"],
-                    ),
-                    io.Boolean.Input(
-                        "apply_to_clip",
-                        default=True,
-                        label_on="model + CLIP",
-                        label_off="model only",
-                    ),
-                    io.String.Input(
-                        "loras",
-                        optional=True,
-                        default="",
-                        multiline=True,
-                        placeholder=loras["placeholder"],
-                        tooltip=loras["tooltip"],
-                    ),
-                    io.Boolean.Input(
-                        "loras_2_on",
-                        optional=True,
-                        default=False,
-                        label_on=loras_2_on["label_on"],
-                        label_off=loras_2_on["label_off"],
-                        tooltip=loras_2_on["tooltip"],
-                    ),
-                    io.String.Input(
-                        "loras_2",
-                        optional=True,
-                        default="",
-                        multiline=True,
-                        placeholder=loras_2["placeholder"],
-                        tooltip=loras_2["tooltip"],
-                    ),
-                    _io_type("MODEL").Input("model", optional=True),
-                    _io_type("MODEL").Input("model_2", optional=True),
-                    _io_type("CLIP").Input("clip", optional=True),
-                ],
-                # Output ids differ from the input ids they mirror because a
-                # schema's field ids share one namespace; the display names are
-                # what the node shows, and those match the legacy node exactly.
-                outputs=[
-                    _io_type("MODEL").Output("model_out", display_name="model"),
-                    _io_type("CLIP").Output("clip_out", display_name="clip"),
-                    io.String.Output("prompt", display_name="prompt"),
-                    _io_type("MODEL").Output("model_2_out", display_name="model_2"),
-                ],
-            )
-
-        @classmethod
-        def fingerprint_inputs(cls, **kwargs):
-            return _fingerprint_inputs(kwargs)
-
-        @classmethod
-        def execute(cls, **kwargs) -> io.NodeOutput:
-            return io.NodeOutput(*WarpLoraPrompt().apply(**kwargs))
-
-    # Keyed by the same node ids as NODE_DEFINITIONS, and checked against it
-    # below, so the two paths cannot drift apart again in silence.
-    V3_NODE_CLASSES: dict[str, type] = {
-        "Warp": WarpV3,
-        "Unwarp": UnwarpV3,
-        "Warp Provider": WarpProviderV3,
-        "FD Scheduler Adapter": FDSchedulerAdapterV3,
-        "Dead End": DeadEndV3,
-        "Warp Send": WarpSendV3,
-        "Warp Compare": WarpCompareV3,
-        "Save Image Civitai": SaveImageCivitaiV3,
-        "Warp Lora Prompt": WarpLoraPromptV3,
-    }
-
-    _unschemad = sorted(set(NODE_DEFINITIONS) - set(V3_NODE_CLASSES))
-    if _unschemad:
-        logger.error(
-            "WARPPIPE_ENABLE_V3 is set but %s ha%s no V3 schema, so %s will not load and "
-            "workflows using %s will fail to open. Unset WARPPIPE_ENABLE_V3 to register "
-            "every node through the legacy path.",
-            ", ".join(_unschemad),
-            "s" if len(_unschemad) == 1 else "ve",
-            "it" if len(_unschemad) == 1 else "they",
-            "it" if len(_unschemad) == 1 else "them",
-        )
-
-    class WarpPipeExtension(ComfyExtension):
-        async def get_node_list(self) -> list[type[io.ComfyNode]]:
-            return list(V3_NODE_CLASSES.values())
-
-    async def comfy_entrypoint() -> WarpPipeExtension:
-        return WarpPipeExtension()
-
-
-# Legacy mappings remain the default registration path. In V3 mode ComfyUI loads
-# the same node IDs exclusively through comfy_entrypoint().
-if not ENABLE_V3_NODES:
-    NODE_CLASS_MAPPINGS = {
-        node_id: node_class for node_id, (_display, node_class) in NODE_DEFINITIONS.items()
-    }
-
-    NODE_DISPLAY_NAME_MAPPINGS = {
-        node_id: display for node_id, (display, _node_class) in NODE_DEFINITIONS.items()
-    }
+NODE_DISPLAY_NAME_MAPPINGS = {
+    node_id: display for node_id, (display, _node_class) in NODE_DEFINITIONS.items()
+}
 
 # Optional: Web directory for custom UI files (if you add them later)
 WEB_DIRECTORY = "./web"
 
-if ENABLE_V3_NODES:
-    __all__ = ["WEB_DIRECTORY", "comfy_entrypoint"]
-else:
-    __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
+__all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]

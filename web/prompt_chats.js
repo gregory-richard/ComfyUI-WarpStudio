@@ -20,6 +20,8 @@ const STORE_VERSION = 1;
 const DEFAULT_TITLE = "New chat";
 const TITLE_WORDS = 6;
 const TITLE_CHARS = 40;
+// The failed requests one chat keeps.
+const MAX_FAILURES = 20;
 
 export function emptyStore() {
   return { version: STORE_VERSION, chats: [], deleted: {} };
@@ -101,6 +103,22 @@ function normalizeFailure(raw, baseId = raw?.baseId) {
     message: raw.message,
     replaceId: idOrNull(raw.replaceId),
   };
+}
+
+/** The failed requests of a chat, the newest first: each keeps the one before it. */
+export function failuresOf(chat) {
+  const found = [];
+  for (let failure = chat.failure; failure; failure = failure.earlier) found.push(failure);
+  return found;
+}
+
+/** Failures, the newest first, as a chat keeps them: a single one looks as it always did. */
+function chainFailures(failures) {
+  return failures.slice(0, MAX_FAILURES).reduceRight((earlier, failure) => {
+    const link = { ...failure, earlier };
+    if (!earlier) delete link.earlier;
+    return link;
+  }, null);
 }
 
 /**
@@ -208,11 +226,11 @@ function normalizeChat(raw) {
   const pending = isPending(raw.pending)
     ? normalizePending(raw.pending, baseOf(raw.pending, `${raw.id}~pending`, updated))
     : null;
-  const failure = isFailure(raw.failure)
-    ? normalizeFailure(raw.failure, baseOf(raw.failure, `${raw.id}~failure`, updated))
-    : null;
+  const failures = failuresOf(raw)
+    .filter(isFailure)
+    .map((step) => normalizeFailure(step, baseOf(step, `${raw.id}~failure`, updated)));
   const known = new Set(versions.map((v) => v.id));
-  for (const step of [pending, failure]) {
+  for (const step of [pending, ...failures]) {
     if (step && !known.has(step.replaceId)) step.replaceId = null;
   }
   return {
@@ -226,7 +244,7 @@ function normalizeChat(raw) {
     targetLabel,
     versions,
     pending,
-    failure,
+    failure: chainFailures(failures),
     folded: Array.isArray(raw.folded) ? [...new Set(raw.folded.filter((id) => known.has(id)))] : [],
     systemPrompts: usedSystemPrompts(raw.systemPrompts, versions),
   };
@@ -544,7 +562,7 @@ export function isUsed(chat, version, writingBaseId = null) {
     version.sentAt != null ||
     writingBaseId === id ||
     chat.pending?.baseId === id ||
-    chat.failure?.baseId === id ||
+    failuresOf(chat).some((failure) => failure.baseId === id) ||
     chat.versions.some((v) => v.baseId === id)
   );
 }
@@ -563,16 +581,6 @@ export function editVersion(chat, version, text, { id, now, writingBaseId = null
   }
   if (sameWords(text, version.text)) return null;
   return { version: addHandVersion(chat, { id, now, baseId: version.id, text }), made: true };
-}
-
-/**
- * The text a new version builds on: "seed" is the seed prompt, a version id
- * that version, and null the newest version, else the seed prompt.
- */
-export function baseText(chat, baseId) {
-  if (baseId === "seed") return chat.seedPrompt ?? null;
-  if (baseId != null) return chat.versions.find((v) => v.id === baseId)?.text ?? null;
-  return chat.versions.at(-1)?.text ?? chat.seedPrompt ?? null;
 }
 
 /**
@@ -595,7 +603,7 @@ export function openQuestion(chat, step, question, now) {
 
 /** Keep a failed request with the chat, so a reload still shows it with its Retry. */
 export function recordFailure(chat, spec, message, now) {
-  chat.failure = normalizeFailure({
+  const failure = normalizeFailure({
     request: spec.request ?? "",
     images: spec.images,
     baseId: spec.baseId,
@@ -604,15 +612,24 @@ export function recordFailure(chat, spec, message, now) {
     message,
     replaceId: spec.replaceId,
   });
+  chat.failure = chainFailures([failure, ...failuresOf(chat)]);
   chat.updated = now;
   return chat.failure;
 }
 
-/** The failed request leaves the chat; says whether there was one. */
+/** The newest failed request leaves the chat; says whether there was one. */
 export function clearFailure(chat) {
   const had = !!chat.failure;
-  chat.failure = null;
+  chat.failure = chat.failure?.earlier ?? null;
   return had;
+}
+
+/**
+ * The failed request to show now, or null. While a question is open, only a
+ * failed answer to it: any other failure waits until the question is settled.
+ */
+export function shownFailure(chat) {
+  return chat.pending && chat.failure?.answer == null ? null : (chat.failure ?? null);
 }
 
 /** The waiting step leaves the chat; returned, or null when there was none. */
@@ -659,17 +676,6 @@ export function startValue(chat, base) {
   if (base === CURRENT_PROMPT || base === NEW_PROMPT) return base;
   if (base != null && chat.versions.some((v) => v.id === base)) return base;
   return chat.versions.at(-1)?.id ?? NEW_PROMPT;
-}
-
-/**
- * How a step that is not a version yet says where it started; a Retry also
- * says which version it writes over.
- */
-export function startLabel(chat, baseId, replaceId = null) {
-  const version = chat.versions.find((v) => v.id === baseId);
-  const from = version ? `edit of v${version.n}` : "new prompt";
-  const over = replaceId ? chat.versions.find((v) => v.id === replaceId) : null;
-  return over ? `${from} · retry of v${over.n}` : from;
 }
 
 /** How a version says where it came from. */

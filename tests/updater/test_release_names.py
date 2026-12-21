@@ -51,6 +51,25 @@ class ReleaseNameStoreTests(unittest.TestCase):
         self.assertEqual(AiName("moss - glow - v2 (ilx)", "ilx", ""), self.store.get("202"))
         self.assertEqual("v2 (ilx)", self.store.labels()["202"]["label"])
 
+    def test_a_name_made_under_older_rules_is_used_until_it_is_named_again(self) -> None:
+        self.base_codes.override("Illustrious", "ill")
+        self.store.put("101", {"202": glow()})
+        path = self.data / RELEASE_NAMES_FILENAME
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        del saved["names"]["202"]["rules"]
+        path.write_text(json.dumps(saved), encoding="utf-8")
+        older = ReleaseNameStore(self.data, self.base_codes)
+        self.assertFalse(older.has("202"))
+        self.assertEqual("moss - glow - v2 (ill)", older.get("202").stem)
+        older.put("101", {"202": glow()})
+        self.assertTrue(ReleaseNameStore(self.data, self.base_codes).has("202"))
+
+    def test_dropped_names_are_gone(self) -> None:
+        self.store.put("101", {"202": glow(), "203": glow()})
+        self.store.drop(["202", "999"])
+        self.assertIsNone(ReleaseNameStore(self.data, self.base_codes).get("202"))
+        self.assertTrue(self.store.has("203"))
+
     def test_an_unknown_release_has_no_name(self) -> None:
         self.assertIsNone(self.store.get("999"))
         self.assertFalse(self.store.has("999"))

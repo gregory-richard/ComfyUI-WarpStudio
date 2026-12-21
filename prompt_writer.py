@@ -119,7 +119,7 @@ def _saved_key(name: str, key_file: Path | None) -> str | None:
     if not name or key_file is None:
         return None
     try:
-        data = json.loads(Path(key_file).read_text(encoding="utf-8"))
+        data = json.loads(Path(key_file).read_bytes())  # bytes: an editor may add a BOM
     except (OSError, ValueError):
         return None
     for saved, key in data.items() if isinstance(data, dict) else ():
@@ -171,6 +171,17 @@ def check_url(url: str) -> None:
         raise PromptWriterError(
             f"Plain http:// is only allowed for localhost; use https:// for {host}"
         )
+
+
+def _is_loopback(host: str) -> bool:
+    """This computer: localhost or a loopback address."""
+    host = (host or "").lower().rstrip(".")
+    if host in LOCAL_HOSTS or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _is_local(host: str) -> bool:
@@ -237,11 +248,20 @@ class _KeySafeRedirect(urllib.request.HTTPRedirectHandler):
         return follow
 
 
+class _ProxyForOthers(urllib.request.ProxyHandler):
+    """The system's proxy, but not for a server on this PC: its key and prompts stay here."""
+
+    def proxy_open(self, req, proxy, type):
+        if _is_loopback(_host(req.full_url)):
+            return None  # not handled here: the plain HTTP(S) handler connects directly
+        return super().proxy_open(req, proxy, type)
+
+
 def _web_opener() -> urllib.request.OpenerDirector:
     """urllib's usual opener without its file:, ftp: and data: handlers: only HTTP(S) is ever opened."""
     opener = urllib.request.OpenerDirector()
     for handler in (
-        urllib.request.ProxyHandler(),
+        _ProxyForOthers(),
         urllib.request.UnknownHandler(),
         urllib.request.HTTPHandler(),
         urllib.request.HTTPSHandler(),
@@ -459,7 +479,7 @@ def save_prompt_folder(folder_file: Path, folder: str) -> dict:
         Path(folder_file).unlink(missing_ok=True)
         return {"folder": ""}
     _folder(folder)
-    _remember_folder(folder_file, folder)
+    _replace_file(Path(folder_file), json.dumps({"folder": folder}))
     return {"folder": folder}
 
 
@@ -485,17 +505,6 @@ def _remembered_folder(folder_file: Path) -> str | None:
         return None
     folder = data.get("folder") if isinstance(data, dict) else None
     return folder if isinstance(folder, str) and folder.strip() else None
-
-
-def _remember_folder(folder_file: Path, folder: str) -> None:
-    folder_file = Path(folder_file)
-    try:
-        folder_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = folder_file.with_name(folder_file.name + ".tmp")
-        tmp.write_text(json.dumps({"folder": folder}), encoding="utf-8")
-        os.replace(tmp, folder_file)
-    except OSError:
-        logger.warning("Prompt Writer: could not remember the system prompt folder", exc_info=True)
 
 
 def system_prompt_names(folder: str | None) -> list:
@@ -821,7 +830,6 @@ def write(
 
 # --- chat titles ------------------------------------------------------------
 
-DEFAULT_TITLE_MODEL = "gemma-4-26b-a4b-it-chimeraxheretic"
 TITLE_MAX_TOKENS = 24
 TITLE_SOURCE_CHARS = 600
 TITLE_MAX_CHARS = 60
@@ -1281,6 +1289,9 @@ def handle_write(
             },
             rotate=True,
         )
+        # Listing the models can take a while; a write stopped by then costs nothing.
+        if stopped is not None and stopped():
+            raise PromptWriterError("Stopped")
         out = write(
             base_url,
             model_id,
@@ -1476,11 +1487,16 @@ def save_key(key_file: Path, base_url: str, key: str) -> dict:
         raise PromptWriterError("An API key cannot contain spaces or line breaks")
     key_file = Path(key_file)
     try:
-        data = json.loads(key_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(key_file.read_bytes())
+    except FileNotFoundError:
         data = {}
+    except ValueError:
+        data = None
     if not isinstance(data, dict):
-        data = {}
+        # Never written over: it holds the keys of every other provider.
+        raise PromptWriterError(
+            f"{key_file} is not valid JSON, so the key was not saved. Repair or delete that file."
+        )
     replaced = names | {_host(base_url)}  # this PC's own address without a port, as up to 1.3.0
     data = {
         k: v for k, v in data.items() if not (isinstance(k, str) and k.strip().lower() in replaced)
@@ -1488,10 +1504,7 @@ def save_key(key_file: Path, base_url: str, key: str) -> dict:
     if key:
         for name in sorted(names):
             data[name] = key
-    key_file.parent.mkdir(parents=True, exist_ok=True)
-    tmp = key_file.with_name(key_file.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(tmp, key_file)
+    _replace_file(key_file, json.dumps(data, indent=2))
     return {"set": bool(key)}
 
 

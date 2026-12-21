@@ -16,104 +16,6 @@ class FakeTensor:
         self.shape = tuple(shape)
 
 
-class _Field:
-    io_type = None
-
-    def __init__(self, field_id=None, display_name=None, options=None, **kwargs):
-        self.id = field_id
-        self.display_name = display_name or field_id
-        self.options = list(options or ())
-        self.metadata = kwargs
-
-
-def _type_factory(io_type):
-    input_type = type("Input", (_Field,), {"io_type": io_type})
-    output_type = type("Output", (_Field,), {"io_type": io_type})
-    return type(
-        "FakeComfyType",
-        (),
-        {"io_type": io_type, "Input": input_type, "Output": output_type},
-    )
-
-
-class _Schema:
-    def __init__(
-        self,
-        node_id,
-        display_name=None,
-        category=None,
-        description=None,
-        inputs=None,
-        outputs=None,
-        hidden=None,
-        **kwargs,
-    ):
-        self.node_id = node_id
-        self.display_name = display_name
-        self.category = category
-        self.description = description
-        self.inputs = list(inputs or ())
-        self.outputs = list(outputs or ())
-        self.hidden = list(hidden or ())
-        self.metadata = kwargs
-
-
-class _ComfyNode:
-    hidden = types.SimpleNamespace(
-        unique_id="test-node",
-        prompt=None,
-        extra_pnginfo=None,
-    )
-
-    @classmethod
-    def GET_SCHEMA(cls):
-        schema = cls.define_schema()
-        field_ids = [field.id for field in schema.inputs + schema.outputs if field.id]
-        if len(field_ids) != len(set(field_ids)):
-            raise ValueError("Schema field IDs must be unique")
-        return schema
-
-
-class _NodeOutput(tuple):
-    def __new__(cls, *values, **kwargs):
-        instance = super().__new__(cls, values)
-        instance.metadata = kwargs
-        return instance
-
-
-class _ComfyExtension:
-    pass
-
-
-def _fake_io_module():
-    io = types.SimpleNamespace()
-    io.ComfyNode = _ComfyNode
-    io.Schema = _Schema
-    io.NodeOutput = _NodeOutput
-    io.Hidden = types.SimpleNamespace(unique_id=object(), prompt=object(), extra_pnginfo=object())
-    io.Custom = _type_factory
-
-    for name, io_type in (
-        ("AnyType", "*"),
-        ("Boolean", "BOOLEAN"),
-        ("Clip", "CLIP"),
-        ("ClipVision", "CLIP_VISION"),
-        ("Combo", "COMBO"),
-        ("Conditioning", "CONDITIONING"),
-        ("Float", "FLOAT"),
-        ("Image", "IMAGE"),
-        ("Int", "INT"),
-        ("Latent", "LATENT"),
-        ("Mask", "MASK"),
-        ("Model", "MODEL"),
-        ("String", "STRING"),
-        ("Vae", "VAE"),
-    ):
-        setattr(io, name, _type_factory(io_type))
-
-    return io
-
-
 def _fake_numpy():
     numpy_module = types.ModuleType("numpy")
     numpy_module.uint8 = "uint8"
@@ -153,22 +55,9 @@ def _install_fake_runtime(monkeypatch):
     monkeypatch.setitem(sys.modules, "comfy", comfy_module)
     monkeypatch.setitem(sys.modules, "comfy.samplers", samplers_module)
 
-    latest_module = types.ModuleType("comfy_api.latest")
-    latest_module.ComfyExtension = _ComfyExtension
-    latest_module.io = _fake_io_module()
-    comfy_api_module = types.ModuleType("comfy_api")
-    comfy_api_module.__path__ = []
-    comfy_api_module.latest = latest_module
-    monkeypatch.setitem(sys.modules, "comfy_api", comfy_api_module)
-    monkeypatch.setitem(sys.modules, "comfy_api.latest", latest_module)
 
-
-def load_warp_pipe(monkeypatch, enable_v3=False):
+def load_warp_pipe(monkeypatch):
     _install_fake_runtime(monkeypatch)
-    if enable_v3:
-        monkeypatch.setenv("WARPPIPE_ENABLE_V3", "1")
-    else:
-        monkeypatch.delenv("WARPPIPE_ENABLE_V3", raising=False)
 
     module_name = "_warppipe_test_" + uuid.uuid4().hex
     spec = importlib.util.spec_from_file_location(module_name, PROJECT_ROOT / "warp_pipe.py")
@@ -178,12 +67,8 @@ def load_warp_pipe(monkeypatch, enable_v3=False):
     return module
 
 
-def load_package(monkeypatch, enable_v3=False):
+def load_package(monkeypatch, data_dir):
     _install_fake_runtime(monkeypatch)
-    if enable_v3:
-        monkeypatch.setenv("WARPPIPE_ENABLE_V3", "1")
-    else:
-        monkeypatch.delenv("WARPPIPE_ENABLE_V3", raising=False)
 
     module_name = "_warppipe_package_test_" + uuid.uuid4().hex
     spec = importlib.util.spec_from_file_location(
@@ -193,6 +78,11 @@ def load_package(monkeypatch, enable_v3=False):
     )
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, module_name, module)
+    if "folder_paths" not in sys.modules:
+        # Outside ComfyUI the updater keeps its data in the package folder, which
+        # here is the working copy.
+        plugin = importlib.import_module(module_name + ".comfy_updater.plugin")
+        monkeypatch.setattr(plugin, "data_dir_for", lambda _root: data_dir)
     spec.loader.exec_module(module)
     return module
 
@@ -203,13 +93,8 @@ def warp_pipe(monkeypatch):
 
 
 @pytest.fixture
-def warp_pipe_loader(monkeypatch):
-    return lambda enable_v3=False: load_warp_pipe(monkeypatch, enable_v3=enable_v3)
-
-
-@pytest.fixture
-def package_loader(monkeypatch):
-    return lambda enable_v3=False: load_package(monkeypatch, enable_v3=enable_v3)
+def package_loader(monkeypatch, tmp_path):
+    return lambda: load_package(monkeypatch, tmp_path)
 
 
 @pytest.fixture(scope="session", autouse=True)

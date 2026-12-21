@@ -321,6 +321,8 @@ test("the naming model's doubts are said until the name is changed", () => {
   assert.equal(nameHints(found, choice).length, 2);
   assert.match(nameHints(found, choice)[0], /golden/);
   assert.doesNotMatch(nameHints(found, choice).join(" "), /ticked/);
+  const slipped = named(found, { ...NAME, flags: ["other-version:dusk"] });
+  assert.deepEqual(nameHints(found, slipped), ['"dusk" belongs to another version of this model. Please check it.']);
   assert.deepEqual(nameHints(found, withTyped(choice, "title", "x")), []);
   assert.match(hintsHtml(found, choiceFor(found, "502"), {}, escapeHtml), /You can download now/);
   const half = hintsHtml(found, withTyped(choiceFor(found, "502"), "title", "x"), {}, escapeHtml);
@@ -383,4 +385,25 @@ test("the downloads of new models are listed, the latest first", () => {
   assert.match(html, /a\.safetensors/);
   assert.match(html, /needs a &lt;key&gt;/);
   assert.doesNotMatch(html, /model 2|model 6/);
+});
+
+test("a finished download names the other versions and leads to their card", () => {
+  const record = (alsoHere, extra = {}) => ({
+    id: "1",
+    source: "new",
+    state: "done",
+    modelId: "500",
+    fileName: "a.safetensors",
+    warnings: [],
+    alsoHere,
+    ...extra,
+  });
+  const html = (...args) => requestsHtml([record(...args)], escapeHtml);
+  assert.match(html(["v1 <b>"]), /Downloaded\. You also have v1 &lt;b&gt;\./);
+  assert.match(html(["v1"]), /<button[^>]*data-nm-show="500"[^>]*>Show in Updates<\/button>/);
+  assert.match(html(["v2", "v1"]), /You also have v2 and v1\./);
+  assert.match(html(["v4", "v3", "v2", "v1"]), /You also have v4, v3 and 2 more\./);
+  assert.match(html(["v1"], { warnings: ["No preview"] }), /Downloaded\. No preview\. You also have v1\./);
+  for (const none of [[], undefined]) assert.doesNotMatch(html(none), /You also have|data-nm-show/);
+  assert.doesNotMatch(html(["v1"], { state: "error" }), /You also have|data-nm-show/);
 });

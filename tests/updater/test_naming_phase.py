@@ -195,6 +195,19 @@ class RunNamingTests(unittest.TestCase):
         self.assertEqual("Naming 0 of 3", self.progress[0][2])
         self.assertEqual((0, 3), self.progress[0][:2])
 
+    def test_a_release_that_gets_no_name_any_more_loses_its_old_one(self) -> None:
+        self.run_naming(FakeGenerator({"Glow": GLOW_ANSWER, "Fern": FERN_ANSWER}))
+        self.cache.drop_model("301")
+        self.run_naming(FakeGenerator({"Glow": GLOW_ANSWER, "Fern": "title: fern\noriginal:\nversion 1: v9"}))
+        self.assertIsNone(self.store.get("302"))  # "v9" is in no version name: it needs a look
+        self.assertEqual("maker - glow - v3 (ill)", self.store.get("203").stem)
+
+    def test_a_model_that_could_not_be_asked_about_keeps_its_old_names(self) -> None:
+        self.run_naming(FakeGenerator({"Glow": GLOW_ANSWER, "Fern": FERN_ANSWER}))
+        self.run_naming(FakeGenerator({}), client=FakeClient({101: CivitaiRequestError("gone"), 301: ValueError("odd")}))
+        self.assertIsNotNone(self.store.get("302"))
+        self.assertIsNotNone(self.store.get("203"))
+
     def test_a_stopped_phase_keeps_the_names_done(self) -> None:
         generator = FakeGenerator({"Glow": GLOW_ANSWER, "Fern": FERN_ANSWER})
         real_generate = generator.generate
@@ -290,8 +303,8 @@ class RunNamingTests(unittest.TestCase):
         client = FakeClient({101: glow, 301: fern_model("Zork 9")})
         generator = FakeGenerator(
             {
-                "Glow": "title: glow\noriginal:\nversion 1: v2\nbase Zork 9: krea2",
-                "Fern": "title: fern\noriginal:\nversion 1: v2\nbase Zork 9: krea9",
+                "Glow": "title: glow\noriginal:\nversion 1: v2",
+                "Fern": "title: fern\noriginal:\nversion 1: v2",
             }
         )
         tasks = [
@@ -299,7 +312,7 @@ class RunNamingTests(unittest.TestCase):
             NamingTask("301", "lora", ["302"], self.reference, None),
         ]
         self.run_naming(generator, tasks=tasks, client=client)
-        self.assertEqual(["(krea2)", "(krea2)"], [self.store.get(v).stem[-7:] for v in ("202", "302")])
+        self.assertEqual(["(zork-9)"] * 2, [self.store.get(v).stem[-8:] for v in ("202", "302")])
         # The table is the user's to change: the phase never writes it.
         self.assertIsNone(self.base_codes.code("Zork 9"))
 

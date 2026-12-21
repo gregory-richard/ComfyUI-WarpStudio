@@ -147,6 +147,7 @@ test("the card's building blocks are exported", () => {
   assert.match(iconButton("pi-x", "Close", ' data-a="1"'), /title="Close" aria-label="Close"/);
   assert.match(downloadRing(40), /aria-valuenow="40"/);
   assert.equal(waitingText({ waitingFor: "scan" }), "Waiting for the metadata fetch");
+  assert.equal(waitingText({ waitingFor: "delete" }), "Waiting for the delete");
   assert.equal(waitingText({}), "");
 });
 

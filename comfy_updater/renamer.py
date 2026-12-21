@@ -15,6 +15,7 @@ import re
 import threading
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
+from .base_types import base_written_in, tag_for_label
 from .civitai_client import CivitaiRequestError
 from .constants import INFO_SIDECAR_SUFFIX, SUPPORTED_MODEL_EXTENSIONS
 from .file_precision import read_precision
@@ -30,20 +31,21 @@ from .naming_ai import (
     parse_answer,
     retry_message,
     split_group_answer,
+    without_precision,
 )
 from .naming_check import (
     needs_review,
     run_together,
     users_own_words,
     tidy_version,
-    base_conflict,
-    base_named_by,
     base_vocabulary,
     glued_names,
     invented_words,
+    left_out_words,
     maker_in_description,
     name_check_flags,
     strip_zeros,
+    version_base,
     xl_is_base,
 )
 from .naming_scheme import (
@@ -65,6 +67,7 @@ from .rename_folders import (
     folder_moves,
     plan_moves,
     recheck_folder_flags,
+    sure_duplicate,
 )
 from .updater_service import _first_preview
 from .rename_store import AnswerCache, BaseCodeStore, DecisionStore
@@ -527,34 +530,6 @@ def _found_model(model_id: str, entries: List[Entry]) -> dict:
     }
 
 
-def classify(
-    entries: List[Entry],
-    client,
-    decisions: DecisionStore,
-    *,
-    progress: Callable[[int, int, str], None],
-    control=None,
-) -> Tuple[List[ModelGroup], List[dict]]:
-    """Fetch each model once and sort its entries into groups to name and finished rows."""
-    by_model = _by_model(entries)
-    groups: List[ModelGroup] = []
-    rows: List[dict] = []
-    total = len(by_model)
-    for index, (model_id, model_entries) in enumerate(by_model.items()):
-        if control is not None:
-            control.wait_if_paused()
-            if control.is_cancelled():
-                break
-        progress(index, total, f"Fetching model {model_id} from Civitai")
-        group, model_rows = _classify_model(model_id, model_entries, client, decisions)
-        rows.extend(model_rows)
-        if group is not None:
-            groups.append(group)
-    else:
-        progress(total, total, f"Fetched {total} models")
-    return groups, rows
-
-
 def _sort_model(
     model_id: str, model: dict, model_entries: List[Entry], decisions: DecisionStore, *, found: bool = False
 ) -> Tuple[Optional[ModelGroup], List[dict]]:
@@ -636,7 +611,7 @@ def _as_dict(value) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _model_input(group: ModelGroup, base_codes: BaseCodeStore) -> Tuple[ModelInput, List[Tuple[Slot, List[Placed]]]]:
+def _model_input(group: ModelGroup) -> Tuple[ModelInput, List[Tuple[Slot, List[Placed]]]]:
     model = group.model
     slot_members: List[Tuple[Slot, List[Placed]]] = []
     for index, (key, members) in enumerate(group.slots_by_key.items(), start=1):
@@ -654,10 +629,6 @@ def _model_input(group: ModelGroup, base_codes: BaseCodeStore) -> Tuple[ModelInp
         )
         slot_members.append((slot, members))
     slots = [slot for slot, _members in slot_members]
-    new_bases: List[str] = []
-    for slot in slots:
-        if slot.base_model and base_codes.code(slot.base_model) is None and slot.base_model not in new_bases:
-            new_bases.append(slot.base_model)
     description = model.get("description")
     model_input = ModelInput(
         model_id=group.model_id,
@@ -665,10 +636,15 @@ def _model_input(group: ModelGroup, base_codes: BaseCodeStore) -> Tuple[ModelInp
         title=_text(model.get("name")),
         description=description if isinstance(description, str) else "",
         slots=slots,
-        new_bases=new_bases,
         official=any(_is_official_file(placed) for placed in group.placed),
     )
     return model_input, slot_members
+
+
+def _base_code(base_codes: BaseCodeStore, base_model: str) -> Optional[str]:
+    """A base's code, or for one with none yet the tag of its name (``tag_for_label``); None without either."""
+    code = base_codes.code(base_model)
+    return code if code is not None else tag_for_label(base_model) or None
 
 
 def _saved_version(placed: Placed, decisions: Optional[DecisionStore]) -> Optional[str]:
@@ -684,7 +660,7 @@ def _saved_version(placed: Placed, decisions: Optional[DecisionStore]) -> Option
 def _prepare(
     group: ModelGroup, base_codes: BaseCodeStore, clip_name: str, decisions: Optional[DecisionStore] = None
 ) -> _Pending:
-    model_input, slot_members = _model_input(group, base_codes)
+    model_input, slot_members = _model_input(group)
     message = build_message(model_input)
     slots = model_input.slots
     source = " ".join([model_input.title] + [s.version_name for s in slots] + [s.file_name for s in slots])
@@ -698,7 +674,7 @@ def _prepare(
     return _Pending(
         precisions=precisions,
         decided_versions=decided_versions,
-        base_code_of={slot.base_model: base_codes.code(slot.base_model) for slot in slots if slot.base_model},
+        base_code_of={slot.base_model: _base_code(base_codes, slot.base_model) for slot in slots if slot.base_model},
         group=group,
         model_input=model_input,
         slot_members=slot_members,
@@ -719,6 +695,8 @@ def _base_names(base_codes: BaseCodeStore, slots: List[Slot]) -> List[str]:
         names.extend((base_model, code))
     names.extend(base_codes.raw_codes().values())
     names.extend(slot.base_model for slot in slots if slot.base_model)
+    # A base only a version's name gives ("v1.0 Ideogram4.6" listed as Other) is no part of the version.
+    names.extend(filter(None, (base_written_in(slot.version_name, slot.base_model) for slot in slots)))
     return names
 
 
@@ -800,13 +778,10 @@ def _answer_problems(pending: _Pending, answer: ModelAnswer) -> List[str]:
     original = _creator_from_answer(pending, answer)
     if original and not maker_in_description(original, pending.credit_text):
         problems.append(f'"{answer.original}" is not named in the credit lines.')
-    for name in pending.model_input.new_bases:
-        if not format_part(answer.bases.get(name, "")):
-            problems.append(f'There is no "base {name}:" line.')
-    vocabulary = base_vocabulary(pending.base_names + list(answer.bases.values()))
+    vocabulary = base_vocabulary(pending.base_names)
     for word in glued_names(pending.model_input.title, answer.title, vocabulary):
         problems.append(f'"{word}" is the model\'s own name; keep it whole in the title.')
-    for slot, _members in pending.slot_members:
+    for slot, members in pending.slot_members:
         probe = NameParts(
             creator=original or "creator",
             title=format_part(answer.title),
@@ -815,7 +790,7 @@ def _answer_problems(pending: _Pending, answer: ModelAnswer) -> List[str]:
                 base_model=slot.base_model, xl_base=xl_is_base(slot.base_model),
             ),
             precision="",
-            base=format_part(answer.bases.get(slot.base_model, "")) or "base",
+            base="base",
         )
         codes = _parts_flags(probe) + name_check_flags(
             probe.title, probe.version, vocabulary, xl_base=xl_is_base(slot.base_model), base_model=slot.base_model,
@@ -823,8 +798,56 @@ def _answer_problems(pending: _Pending, answer: ModelAnswer) -> List[str]:
         )
         problems.extend(_repeat_message(code, answer) if code.startswith("title-in-version:") else _flag_message(code, probe)
                         for code in codes)
+        for word, other in _words_of_others(pending, slot, members, answer.versions.get(slot.key, "")):
+            problems.append(
+                f'"{word}" is in version {other.key} ("{other.version_name}"), '
+                f'not in version {slot.key} ("{slot.version_name}").'
+            )
     problems.extend(_version_clash_problems(pending, answer))
     return list(dict.fromkeys(problems))
+
+
+def _words_of_others(pending: _Pending, slot: Slot, members: List[Placed], version: str) -> List[Tuple[str, Slot]]:
+    """Words of an answered version that only another version's name has: the answer slipped a line.
+
+    Version numbers are left out: they are written in too many ways to tell whose they are.
+    """
+    if len(pending.slot_members) < 2:
+        return []
+    own = " ".join([pending.model_input.title, slot.version_name, slot.file_name, _slot_file_name(members)])
+    found = []
+    for word in invented_words(own, [version]):
+        if re.fullmatch(r"v?[\d.]+", word):
+            continue
+        for other, _members in pending.slot_members:
+            if other.key != slot.key and not invented_words(other.version_name, [word]):
+                found.append((word, other))
+                break
+    return found
+
+
+def _left_out_questions(pending: _Pending, answer: ModelAnswer) -> List[str]:
+    """The versions that lost words of Civitai's version name, as questions: the AI may have its
+    reasons, so it is asked once and its second answer stands. A version the user decided is left alone."""
+    if answer.unparsed:
+        return []
+    vocabulary = base_vocabulary(pending.base_names)
+    questions = []
+    for slot, members in pending.slot_members:
+        if all(pending.decided_versions.get(id(placed)) is not None for placed in members):
+            continue
+        version = format_part(answer.versions.get(slot.key, ""))
+        missed = left_out_words(
+            without_precision(slot.version_name), version, f"{answer.title} {pending.model_input.title}",
+            vocabulary, xl_base=xl_is_base(slot.base_model),
+        )
+        if missed:
+            words = " ".join(missed)
+            questions.append(
+                f'Version {slot.key} is "{slot.version_name}", but your "{version}" leaves out "{words}". Keep every word '
+                "that tells the version apart; leave out only base model names, precisions and words of the title."
+            )
+    return questions
 
 
 def _answer_questions(pending: _Pending, answer: ModelAnswer) -> List[str]:
@@ -864,7 +887,7 @@ def _version_clash_problems(pending: _Pending, answer: ModelAnswer) -> List[str]
     vocabulary = base_vocabulary(pending.base_names)
     for slot, members in pending.slot_members:
         code = pending.base_code_of.get(slot.base_model) if slot.base_model else None
-        base = format_part(code if code is not None else answer.bases.get(slot.base_model, ""))
+        base = format_part(code or "")
         for placed in members:
             saved = pending.decided_versions.get(id(placed))
             version = format_part(saved if saved is not None else answer.versions.get(slot.key, ""))
@@ -1049,9 +1072,9 @@ def _group_rows(
 
     decided_keys: Set[str] = set()  # rows whose version the user decided
     model_bases = list(dict.fromkeys(slot.base_model for slot, _members in pending.slot_members if slot.base_model))
-    vocabulary = base_vocabulary(pending.base_names + list(answer.bases.values()))
-    # The bases this library has met, never the whole table; with the codes they had before it
-    # ("zit"), which version names still use.
+    vocabulary = base_vocabulary(pending.base_names)
+    # The bases this library has met, with the codes they had before the table ("zit"), which
+    # version names still use. From the whole table only a base written out with its number.
     known_bases = base_codes.met()
     old_codes = base_codes.raw_codes()
     # For a file whose info names no base: the tags it may be filed under.
@@ -1080,6 +1103,8 @@ def _group_rows(
                 decided_keys.add(_entry_key(entry))
             if answer.unparsed and (title_from_answer or version_from_answer):
                 flags.append("unparsed")
+            if version_from_answer and not answer.unparsed:
+                flags.extend(f"other-version:{word}" for word, _slot in _words_of_others(pending, slot, members, version))
             invented = list(title_invented)
             if version_from_answer and not answer.unparsed:
                 invented.extend(invented_words(pending.source, [version]))
@@ -1088,13 +1113,10 @@ def _group_rows(
             # Civitai's base field is set by hand: a version whose own name names another base
             # ("krea2 v1.0" listed as Flux.1 D) takes the base its name gives. Info found elsewhere
             # has no such field: its version name is a file's name ("flux-2-klein-9b-fp8").
-            conflict = (
-                ""
+            named_base, conflict = (
+                ("", "")
                 if group.found
-                else base_conflict(_text(version_live.get("name")), slot.base_model, known_bases, aliases=old_codes)
-            )
-            named_base = (
-                base_named_by(conflict, known_bases, exclude=slot.base_model, aliases=old_codes) if conflict else ""
+                else version_base(_text(version_live.get("name")), slot.base_model, known_bases, aliases=old_codes)
             )
             row_base = named_base or slot.base_model
             code = base_codes.code(row_base) if row_base else None
@@ -1103,7 +1125,7 @@ def _group_rows(
                 code, hint = _tag_of_file(entry.folder.name, entry.stem, current_tags, old_tags)
                 flags.extend([hint] if hint else [])
             elif code is None:
-                code = answer.bases.get(row_base, "")
+                code = _base_code(base_codes, row_base) or ""
                 flags.append("new-base-code")
             parts = NameParts(
                 creator=format_part(row_creator),
@@ -1121,7 +1143,7 @@ def _group_rows(
                 parts.title, parts.version, vocabulary, xl_base=xl_is_base(row_base), base_model=row_base,
                 creator=parts.creator,
             ), typed, parts.title, parts.version))
-            if conflict and not named_base:
+            if conflict:
                 # It names another base, but not one the table knows: the user decides.
                 flags.append(f"base-conflict:{conflict}")
             if _is_official_file(placed) and not maker_found:
@@ -1571,7 +1593,8 @@ class _Namer:
         named = self._named.get(model_id)
         if named is None or named.text is None or named.cached or self._partners(model_id):
             return
-        self.cache.put(named.pending.cache_key, {"text": named.text})
+        # "asked": the AI has had its second look, so what this answer leaves out it means to.
+        self.cache.put(named.pending.cache_key, {"text": named.text, **({"asked": True} if named.pending.retried else {})})
         named.cached = True
 
     def _clash(self, model_id: str, partners: Set[str]) -> None:
@@ -1611,7 +1634,10 @@ class _Namer:
     # --- asking ----------------------------------------------------------------
 
     def add(self, group: ModelGroup) -> None:
-        """A cached answer that still passes the checks names the group now; else it waits for the AI."""
+        """A cached answer that still passes the checks names the group now; else it waits for the AI.
+
+        One that lost words of a version name, and was never asked about them, is asked now.
+        """
         try:
             pending = _prepare(group, self.base_codes, self.clip_name, self.decisions)
             cached = self.cache.get(pending.cache_key)
@@ -1620,6 +1646,11 @@ class _Namer:
                 answer = parse_answer(cached["text"], pending.model_input)
                 if _answer_problems(pending, answer):
                     answer = None  # the checks changed since it was cached: ask again
+                elif not cached.get("asked") and (questions := _left_out_questions(pending, answer)):
+                    pending.retried = True
+                    pending.first_clean = (answer, cached["text"])
+                    self._retries.append((pending, retry_message(pending.model_input, questions)))
+                    return
         except Exception as exc:  # noqa: BLE001
             self._emit_rows(_error_rows(group, exc))
             return
@@ -1662,8 +1693,9 @@ class _Namer:
         try:
             answer = parse_answer(text, pending.model_input)
             problems = _answer_problems(pending, answer)
-            asked = pending.retried or "title" in self.decisions.model(model_id)
-            questions = [] if asked else _answer_questions(pending, answer)
+            title_decided = "title" in self.decisions.model(model_id)
+            questions = [] if title_decided else _answer_questions(pending, answer)
+            questions += _left_out_questions(pending, answer)
         except Exception as exc:  # noqa: BLE001
             if model_id in self._named:
                 return  # a re-ask after a title clash: its earlier rows stay
@@ -1958,11 +1990,12 @@ def run_dry_run(
                     break
                 group, model_rows = _classify_model(model_id, model_entries, client, decisions)
                 renamed = {id(placed.entry) for placed in group.placed} if group is not None else set()
+                extra = {row["key"] for row in model_rows if sure_duplicate(row)}
                 with lock:
                     if stop.is_set():
                         break
                     for entry in model_entries:
-                        if id(entry) not in renamed:
+                        if id(entry) not in renamed and _entry_key(entry) not in extra:
                             folders.stays(entry)
                     for row in model_rows:
                         keep(row)

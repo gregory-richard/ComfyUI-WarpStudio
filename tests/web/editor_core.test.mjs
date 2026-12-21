@@ -13,6 +13,8 @@ import {
   sameKeys,
   sectionAtLine,
   sectionFoldRange,
+  slashOpensSearch,
+  takesSuggestion,
 } from "../../web/editor_core.js";
 import { parseSections } from "../../web/fold.js";
 import {
@@ -26,6 +28,37 @@ import {
   redo,
   undo,
 } from "../../web/vendor/codemirror.js";
+
+// --- the / search ---------------------------------------------------------------
+
+test("a slash opens the search at the start of a word only", () => {
+  for (const [text, at] of [
+    ["/", 0],
+    ["a cat /", 6],
+    ["a cat,/", 6],
+    ["line\n/", 5],
+    ["(/", 1],
+  ]) {
+    assert.equal(slashOpensSearch(text, at), true, JSON.stringify(text));
+  }
+});
+
+test("a slash after a slash or a word character opens nothing", () => {
+  // Comments, sections, "black/white", "1/2", "é/", "snake_/".
+  for (const text of ["//", "////", "black/", "1/", "\u00e9/", "snake_/"]) {
+    assert.equal(slashOpensSearch(text, text.length - 1), false, text);
+  }
+  assert.equal(slashOpensSearch("abc", 1), false);
+  assert.equal(slashOpensSearch("", -1), false);
+});
+
+test("Tab takes a suggestion, Enter only once the list was moved in", () => {
+  assert.equal(takesSuggestion("Tab", false), true);
+  assert.equal(takesSuggestion("Tab", true), true);
+  assert.equal(takesSuggestion("Enter", false), false);
+  assert.equal(takesSuggestion("Enter", true), true);
+  assert.equal(takesSuggestion("a", true), false);
+});
 
 // --- diffText ----------------------------------------------------------------
 

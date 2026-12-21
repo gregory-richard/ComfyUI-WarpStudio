@@ -9,6 +9,7 @@ import re
 import sys
 import time
 import types
+import uuid
 
 import pytest
 
@@ -295,17 +296,6 @@ def test_validation_refuses_a_preset_nobody_ever_offered(warp_pipe):
     assert warp_pipe.upgrade_size_preset("Poster | 2:1") == "Poster | 2:1"
 
 
-def test_v3_provider_validates_like_the_legacy_one(warp_pipe_loader):
-    warp_pipe = warp_pipe_loader(enable_v3=True)
-    old = "Portrait (classic)          |  3:4   |   768 ×  1024  |  0.79 MP"
-
-    assert warp_pipe.WarpProviderV3.validate_inputs(old) is True
-    assert "unknown" in warp_pipe.WarpProviderV3.validate_inputs("nonsense")
-    latent = warp_pipe.WarpProviderV3.execute(size_preset=old)[0]
-    assert latent["downscale_ratio_spacial"] == 8
-    assert latent["samples"].shape == (1, 4, 128, 96)
-
-
 @pytest.mark.parametrize(
     ("width", "height", "batch_size", "exception"),
     [
@@ -331,57 +321,6 @@ def test_scheduler_fallbacks_are_registered_and_coerced(warp_pipe):
     assert warp_pipe.coerce_scheduler("unknown") == "karras"
     assert warp_pipe.coerce_sampler("unknown") == "euler"
     assert warp_pipe.coerce_scheduler_fd("AYS SDXL") == "AYS SDXL"
-
-
-def test_v3_entrypoint_schemas_and_execution(warp_pipe_loader):
-    warp_pipe = warp_pipe_loader(enable_v3=True)
-
-    assert hasattr(warp_pipe, "comfy_entrypoint")
-    assert not hasattr(warp_pipe, "NODE_CLASS_MAPPINGS")
-
-    extension = asyncio.run(warp_pipe.comfy_entrypoint())
-    nodes = asyncio.run(extension.get_node_list())
-    schemas = [node.GET_SCHEMA() for node in nodes]
-
-    # Every node, not a subset: registering only some of them under V3 means a
-    # saved workflow using one of the others silently fails to open.
-    assert {schema.node_id for schema in schemas} == NODE_IDS
-    combo_outputs = [
-        output for schema in schemas for output in schema.outputs if output.io_type == "COMBO"
-    ]
-    assert combo_outputs
-    assert all(output.options for output in combo_outputs)
-
-    signal = warp_pipe.WarpV3.execute(prompt_positive="hello")[0]
-    values = warp_pipe.UnwarpV3.execute(signal)
-    assert values[10] == "hello"
-
-    # The V3 copy carries the bundle in the signal just as the V1 node does.
-    chained = warp_pipe.WarpV3.execute(warp=signal, seed=5)[0]
-    values = dict(zip(warp_pipe.Unwarp.RETURN_NAMES, warp_pipe.UnwarpV3.execute(chained)))
-    assert (values["prompt_positive"], values["seed"]) == ("hello", 5)
-    assert "seed" not in signal[warp_pipe.WARP_VALUES_KEY]
-
-
-@pytest.mark.parametrize("enable_v3", [False, True])
-def test_package_exports_only_one_registration_path(package_loader, enable_v3):
-    package = package_loader(enable_v3=enable_v3)
-
-    # __all__ ordering carries no meaning, so compare membership rather than
-    # sequence; the point of this test is which path is exported, not its order.
-    if enable_v3:
-        assert set(package.__all__) == {"comfy_entrypoint", "WEB_DIRECTORY"}
-        assert not hasattr(package, "NODE_CLASS_MAPPINGS")
-    else:
-        assert set(package.NODE_CLASS_MAPPINGS) == NODE_IDS | {
-            "CivitaiUpdaterStatus",
-            "WarpStudioNamingAI",
-        }
-        assert set(package.__all__) == {
-            "NODE_CLASS_MAPPINGS",
-            "NODE_DISPLAY_NAME_MAPPINGS",
-            "WEB_DIRECTORY",
-        }
 
 
 # ---------------------------------------------------------------------------
@@ -1046,19 +985,19 @@ def test_strip_lora_tags_removes_only_the_tags(warp_pipe):
 
 
 def test_trigger_words_are_split_out_of_the_sidecar(warp_pipe, lora_folder):
-    assert warp_pipe.civitai_trigger_words(str(lora_folder)) == ["detail tweaker", "sharp focus"]
-    assert warp_pipe.civitai_trigger_words(None) == []
+    payload = warp_pipe.read_civitai_sidecar(str(lora_folder))
+
+    assert warp_pipe.trigger_words_in(payload) == ["detail tweaker", "sharp focus"]
 
 
-def test_plan_resolves_hash_and_trigger_words(warp_pipe, lora_folder):
-    resolved, words = warp_pipe.WarpLoraPrompt().plan("a portrait <lora:detail tweaker:0.8>")
+def test_plan_resolves_the_file_and_never_hashes_it(warp_pipe, lora_folder, monkeypatch):
+    # Applying a LoRA needs its path and weight. Hashing it here read whole
+    # files before the first image; Save Image (Civitai) does that when it saves.
+    monkeypatch.setattr(warp_pipe, "model_autov2", lambda path: pytest.fail("hashed"))
 
-    assert len(resolved) == 1
-    assert resolved[0]["name"] == LORA_ON_DISK
-    assert resolved[0]["weight"] == 0.8
-    # Read from the sidecar rather than hashing the file again.
-    assert resolved[0]["hash"] == "abcdef0123"
-    assert words == ["detail tweaker", "sharp focus"]
+    resolved = warp_pipe.WarpLoraPrompt().plan("a portrait <lora:detail tweaker:0.8>")
+
+    assert resolved == [{"name": LORA_ON_DISK, "path": str(lora_folder), "weight": 0.8}]
 
 
 def test_the_node_adds_nothing_to_the_prompt(warp_pipe, lora_folder):
@@ -1080,7 +1019,7 @@ def test_trigger_words_already_written_are_left_alone(warp_pipe, lora_folder):
 
 
 def test_a_switched_off_lora_is_not_applied(warp_pipe, lora_folder):
-    resolved, _ = warp_pipe.WarpLoraPrompt().plan("a portrait\n// <lora:detail tweaker:0.8>")
+    resolved = warp_pipe.WarpLoraPrompt().plan("a portrait\n// <lora:detail tweaker:0.8>")
 
     assert resolved == []
 
@@ -1521,7 +1460,7 @@ def test_deliberate_line_breaks_survive(warp_pipe):
 
 def test_a_tag_inside_a_note_is_not_loaded(warp_pipe, lora_folder):
     # Commenting a LoRA out should stop it applying, not just hide it.
-    resolved, _ = warp_pipe.WarpLoraPrompt().plan(
+    resolved = warp_pipe.WarpLoraPrompt().plan(
         warp_pipe.strip_comments("a portrait // <lora:detail tweaker:0.8>")
     )
 
@@ -1699,7 +1638,7 @@ def test_index_says_whether_a_name_was_structured(warp_pipe, monkeypatch, tmp_pa
 def test_loras_input_is_applied_alongside_the_prompt(warp_pipe, lora_folder):
     node = warp_pipe.WarpLoraPrompt()
 
-    resolved, _ = node.plan("a portrait", loras="<lora:detail tweaker:0.8>")
+    resolved = node.plan("a portrait", loras="<lora:detail tweaker:0.8>")
 
     assert len(resolved) == 1
     assert resolved[0]["weight"] == 0.8
@@ -1715,7 +1654,7 @@ def test_the_prompt_is_unchanged_by_the_loras_input(warp_pipe, lora_folder):
 
 
 def test_a_lora_is_not_applied_twice_if_it_is_in_both(warp_pipe, lora_folder):
-    resolved, _ = warp_pipe.WarpLoraPrompt().plan(
+    resolved = warp_pipe.WarpLoraPrompt().plan(
         "a portrait <lora:detail tweaker:0.5>", loras="<lora:detail tweaker:0.8>"
     )
 
@@ -1729,14 +1668,14 @@ def test_a_switched_off_lora_is_a_commented_line(warp_pipe, lora_folder):
     # backend already treats as absent - so there is one rule, not two.
     listing = "// <lora:detail tweaker:0.8>\n<lora:detail tweaker:0.4>"
 
-    resolved, _ = warp_pipe.WarpLoraPrompt().plan("a portrait", loras=listing)
+    resolved = warp_pipe.WarpLoraPrompt().plan("a portrait", loras=listing)
 
     assert len(resolved) == 1
     assert resolved[0]["weight"] == 0.4
 
 
 def test_every_line_of_the_list_is_read(warp_pipe, lora_folder):
-    resolved, _ = warp_pipe.WarpLoraPrompt().plan(
+    resolved = warp_pipe.WarpLoraPrompt().plan(
         "a portrait", loras="<lora:detail tweaker:0.8>\n<lora:ghost:1.0>"
     )
 
@@ -1785,6 +1724,67 @@ def test_each_list_patches_its_own_model(warp_pipe, lora_folder, lora_calls):
     assert [(c["model"], c["strength"]) for c in lora_calls] == [("zib", 1.0), ("zit", 0.4)]
     assert model == "zib+lora"
     assert model_2 == "zit+lora"
+
+
+class _Patcher:
+    """The part of ComfyUI's ModelPatcher that says whether weights are the same."""
+
+    def __init__(self):
+        self.patches_uuid = uuid.uuid4()
+
+
+class _Clip:
+    def __init__(self):
+        self.patcher = _Patcher()
+
+
+@pytest.fixture
+def patchers(lora_calls, monkeypatch):
+    """ComfyUI's behaviour: every patched clone gets a new random patches_uuid."""
+
+    def fake_load(model, clip, lora, s_model, s_clip, lora_metadata=None):
+        return None if model is None else _Patcher(), None if clip is None else _Clip()
+
+    monkeypatch.setattr(sys.modules["comfy.sd"], "load_lora_for_models", fake_load)
+
+
+def test_editing_the_prompt_keeps_the_patched_weights(warp_pipe, lora_folder, patchers):
+    # ComfyUI reloads a model whose patches_uuid is not the one it has loaded.
+    # Every edit of the text runs this node again, so without a lasting id each
+    # one reloaded the whole model for the LoRAs it already had.
+    base, base_2, clip = _Patcher(), _Patcher(), _Clip()
+
+    def run(text, weight="0.8"):
+        model, new_clip, _, model_2 = warp_pipe.WarpLoraPrompt().apply(
+            text=text,
+            loras=f"<lora:detail tweaker:{weight}>",
+            loras_2_on=True,
+            loras_2=f"<lora:detail tweaker:{weight}>",
+            model=base,
+            model_2=base_2,
+            clip=clip,
+        )
+        return model.patches_uuid, new_clip.patcher.patches_uuid, model_2.patches_uuid
+
+    first = run("a portrait")
+
+    assert run("a landscape") == first
+    assert len({*first, base.patches_uuid, base_2.patches_uuid, clip.patcher.patches_uuid}) == 6
+    assert not set(run("a portrait", weight="0.7")) & set(first)
+
+
+def test_a_changed_file_or_base_model_is_patched_anew(warp_pipe, lora_folder, patchers):
+    base = _Patcher()
+
+    def run(model):
+        text = "x <lora:detail tweaker:0.8>"
+        return warp_pipe.WarpLoraPrompt().apply(text=text, model=model)[0].patches_uuid
+
+    first = run(base)
+    assert run(_Patcher()) != first
+
+    lora_folder.write_bytes(b"a new version of the file")
+    assert run(base) != first
 
 
 def test_only_the_first_list_patches_the_clip(warp_pipe, lora_folder, lora_calls):
@@ -1878,41 +1878,6 @@ def test_a_file_with_no_sidecar_has_no_title_or_link(warp_pipe, lora_folder):
 # --- regressions ------------------------------------------------------------
 
 
-def test_both_registration_paths_cover_every_node(warp_pipe_loader):
-    """V3 mode once registered five of the seven nodes.
-
-    Nothing said so: a workflow using Save Image (Civitai) simply failed to
-    open. Both paths are built from NODE_DEFINITIONS now, and this is what
-    holds them there.
-    """
-    legacy = warp_pipe_loader(enable_v3=False)
-    assert set(legacy.NODE_CLASS_MAPPINGS) == set(legacy.NODE_DEFINITIONS)
-    assert set(legacy.NODE_DISPLAY_NAME_MAPPINGS) == set(legacy.NODE_DEFINITIONS)
-
-    v3 = warp_pipe_loader(enable_v3=True)
-    nodes = asyncio.run(asyncio.run(v3.comfy_entrypoint()).get_node_list())
-    assert {node.GET_SCHEMA().node_id for node in nodes} == set(v3.NODE_DEFINITIONS)
-
-
-def test_the_v3_save_node_writes_the_same_ui_payload(warp_pipe_loader):
-    warp_pipe = warp_pipe_loader(enable_v3=True)
-
-    # No images is the bypassed-branch case, which reports rather than fails.
-    output = warp_pipe.SaveImageCivitaiV3.execute(images=None, filename_prefix="x")
-
-    assert output.metadata["ui"]["images"] == []
-    assert "warppipe_note" in output.metadata["ui"]
-
-
-def test_the_v3_prompt_node_strips_tags_and_notes_like_the_legacy_one(warp_pipe_loader):
-    warp_pipe = warp_pipe_loader(enable_v3=True)
-
-    text = "a portrait // try 0.6\n<lora:nothing here:0.8>\ndramatic lighting"
-    assert tuple(warp_pipe.WarpLoraPromptV3.execute(text=text)) == tuple(
-        warp_pipe.WarpLoraPrompt().apply(text=text)
-    )
-
-
 def test_the_nearest_model_wins_and_ties_keep_graph_order(warp_pipe):
     """min() over whole tuples broke ties on the filename, not on the graph.
 
@@ -1954,7 +1919,7 @@ def test_the_safe_lists_do_not_track_later_additions_by_other_packs(warp_pipe):
 
 def test_trigger_words_come_from_a_sidecar_already_read(warp_pipe):
     """Indexing a library read every sidecar twice: once for the payload and
-    once more inside civitai_trigger_words."""
+    once more for its trigger words."""
     payload = {"trainedWords": ["one, two", "three", 4]}
 
     assert warp_pipe.trigger_words_in(payload) == ["one", "two", "three"]
@@ -2105,18 +2070,6 @@ def test_save_temp_previews_writes_one_temp_file_per_image(warp_pipe, monkeypatc
     assert len(written) == 3
 
 
-def test_the_v3_send_and_compare_nodes_match_the_legacy_ones(warp_pipe_loader, monkeypatch):
-    warp_pipe = warp_pipe_loader(enable_v3=True)
-    _fake_previews(monkeypatch, warp_pipe)
-
-    warp = object()
-    assert tuple(warp_pipe.WarpSendV3.execute(warp=warp, index=3, name="x")) == (warp, 3)
-    output = warp_pipe.WarpCompareV3.execute(after=FakeTensor((1, 8, 8, 3)))
-    assert output.metadata["ui"]["before"] == []
-    assert len(output.metadata["ui"]["after"]) == 1
-    assert warp_pipe.WarpCompareV3.GET_SCHEMA().metadata["is_output_node"] is True
-
-
 def test_the_hash_cache_is_written_into_the_warp_studio_folder(warp_pipe, tmp_path, monkeypatch):
     import types
 
@@ -2156,6 +2109,26 @@ def test_index_entry_carries_civitai_ids_and_dates(warp_pipe, monkeypatch, tmp_p
     none = entries["plain.safetensors"]
     assert (none["model_id"], none["version_id"], none["published"]) == (None, None, None)
     assert none["added"].endswith("+00:00")
+
+
+def test_index_entry_says_whether_the_model_is_mature(warp_pipe, monkeypatch, tmp_path):
+    infos = {
+        "mature.safetensors": {"model": {"nsfw": True}},
+        "older.safetensors": {"nsfw": True},  # where some info files keep it
+        "tame.safetensors": {"model": {"nsfw": False}},
+        "odd.safetensors": {"model": "not an object"},
+        "bare.safetensors": None,
+    }
+    for name, info in infos.items():
+        (tmp_path / name).write_bytes(b"w")
+        if info is not None:
+            sidecar = tmp_path / name.replace(".safetensors", ".civitai.info")
+            sidecar.write_text(json.dumps(info), encoding="utf-8")
+    _index_folder(monkeypatch, {"loras": {name: str(tmp_path / name) for name in infos}})
+
+    mature = {entry["id"] for entry in warp_pipe.lora_index() if entry["nsfw"]}
+
+    assert mature == {"mature.safetensors", "older.safetensors"}
 
 
 def test_published_falls_back_to_created(warp_pipe, monkeypatch, tmp_path):
@@ -2325,7 +2298,7 @@ def test_without_comfy_a_lora_is_skipped_not_fatal(warp_pipe, lora_folder):
 
 def test_two_spellings_of_one_lora_apply_it_once(warp_pipe, lora_folder):
     # Both tags resolve to the same file; applying both doubled its strength.
-    resolved, _ = warp_pipe.WarpLoraPrompt().plan(
+    resolved = warp_pipe.WarpLoraPrompt().plan(
         "a portrait <lora:sdxl/detail tweaker:0.5>", loras="<lora:detail tweaker:0.8>"
     )
 

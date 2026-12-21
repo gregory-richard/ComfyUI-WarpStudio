@@ -9,9 +9,10 @@ from comfy_updater import path_identity
 from comfy_updater import download_target
 from comfy_updater.download_target import (
     Target,
+    _home_beside,
+    _homes,
     ai_stem,
     ai_stems,
-    base_folder,
     choose_target,
     inside_roots,
     stem_taken,
@@ -162,16 +163,16 @@ class DownloadTargetTests(unittest.TestCase):
             should_stop=stop,
         )
 
-    # --- base_folder ---------------------------------------------------------
+    # --- a base's home -------------------------------------------------------
 
-    def test_base_folder_is_the_home_beside_the_reference_folder(self) -> None:
-        self.assertEqual(base_folder([self.root], self.pony, "ill"), self.ill)
+    def test_the_home_beside_the_reference_folder(self) -> None:
+        self.assertEqual(_home_beside(_homes([self.root]), self.pony, "ill"), self.ill)
 
-    def test_base_folder_below_a_root_reference(self) -> None:
-        self.assertEqual(base_folder([self.root], self.root, "ill"), self.ill)
+    def test_the_home_below_a_root_reference(self) -> None:
+        self.assertEqual(_home_beside(_homes([self.root]), self.root, "ill"), self.ill)
 
     def test_a_base_without_a_home_has_no_folder(self) -> None:
-        self.assertIsNone(base_folder([self.root], self.pony, "zit"))
+        self.assertIsNone(_home_beside(_homes([self.root]), self.pony, "zit"))
 
     def test_a_weights_file_and_its_info_count_once(self) -> None:
         # Two pony files, each with its info: not the three files a home needs.
@@ -179,13 +180,13 @@ class DownloadTargetTests(unittest.TestCase):
         for i in range(2):
             touch(folder / f"maker - d{i} - v1 (pony).safetensors")
             touch(folder / f"maker - d{i} - v1 (pony).civitai.info")
-        self.assertIsNone(base_folder([self.tmp / "ckpt"], folder, "pony"))
+        self.assertIsNone(_home_beside(_homes([self.tmp / "ckpt"]), folder, "pony"))
 
     def test_nested_roots_count_a_folder_once(self) -> None:
         folder = self.tmp / "ckpt" / "pony"
         for i in range(2):
             touch(folder / f"maker - d{i} - v1 (pony).safetensors")
-        self.assertIsNone(base_folder([self.tmp / "ckpt", folder], folder, "pony"))
+        self.assertIsNone(_home_beside(_homes([self.tmp / "ckpt", folder]), folder, "pony"))
 
     # --- stem_taken and inside_roots -----------------------------------------
 
@@ -294,14 +295,15 @@ class DownloadTargetTests(unittest.TestCase):
         self.assertEqual(len(generator.calls), 1)
 
     @mock.patch("comfy_updater.rename_store.type_of", return_value=None)
-    def test_ai_stem_names_a_new_base_with_the_ais_code(self, _type_of) -> None:
+    def test_ai_stem_names_a_new_base_with_the_tag_of_its_rule(self, _type_of) -> None:
         generator = FakeGenerator(ANSWER + "\nbase Illustrious: illx")
-        self.assertEqual(self.name(generator), ("maker - glow - v2 (illx)", "illx", "Illustrious"))
+        self.assertEqual(self.name(generator), ("maker - glow - v2 (illustrious)", "illustrious", "Illustrious"))
         # Saved only once the download uses the name.
         self.assertIsNone(self.base_codes.code("Illustrious"))
 
+    @mock.patch("comfy_updater.renamer.tag_for_label", return_value="")
     @mock.patch("comfy_updater.rename_store.type_of", return_value=None)
-    def test_ai_stem_gives_none_for_a_new_base_without_a_code(self, _type_of) -> None:
+    def test_ai_stem_gives_none_for_a_new_base_without_a_code(self, _type_of, _rule) -> None:
         self.assertIsNone(self.name(FakeGenerator(ANSWER)))
 
     def test_ai_stem_gives_none_when_the_name_needs_review(self) -> None:
@@ -356,10 +358,9 @@ class DownloadTargetTests(unittest.TestCase):
         self.assertEqual(("ill", "Illustrious", ""), (names["202"].parts.base, names["202"].base_model, names["202"].new_base))
 
     @mock.patch("comfy_updater.rename_store.type_of", return_value=None)
-    def test_ai_stems_marks_a_new_bases_code_as_the_ais(self, _type_of) -> None:
-        generator = FakeGenerator(ANSWER + "\nbase Illustrious: illx")
-        names = self.name_many(generator, ["202"])
-        self.assertEqual("maker - glow - v2 (illx)", names["202"].stem)
+    def test_ai_stems_marks_a_new_bases_code_as_new(self, _type_of) -> None:
+        names = self.name_many(FakeGenerator(ANSWER), ["202"])
+        self.assertEqual("maker - glow - v2 (illustrious)", names["202"].stem)
         self.assertEqual("Illustrious", names["202"].new_base)
 
     def test_ai_stems_keeps_the_users_creator_and_title(self) -> None:

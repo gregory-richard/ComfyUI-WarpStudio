@@ -93,11 +93,6 @@ class ArchivedUpdateStore:
         with self._lock:
             return {model_id: set(version_ids) for model_id, version_ids in self._data.items()}
 
-    def get_archived_versions(self, model_id: str | int) -> set[str]:
-        model_key = str(model_id or "").strip()
-        with self._lock:
-            return set(self._data.get(model_key, set()))
-
 
 def _normalize_version_ids(version_ids: list[str | int] | None) -> list[str]:
     if not isinstance(version_ids, list):

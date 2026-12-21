@@ -68,6 +68,9 @@ export const WAITING_FOR = {
   "rename-dry-run": "the dry run",
   "rename-apply": "the rename",
   "naming-model-download": "the naming model download",
+  "rename-recovery": "the rename",
+  delete: "the delete",
+  "link-source": "the source link",
 };
 
 export const waitingText = (record) =>

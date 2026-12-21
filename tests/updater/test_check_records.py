@@ -217,6 +217,24 @@ class CheckRecordsTests(unittest.TestCase):
         self.assertEqual(payload["summary"]["withUpdates"], 0)
         self.assertEqual(payload["summary"]["total"], 1)
 
+    def test_saved_results_are_written_on_one_line(self) -> None:
+        # Indented, the results of a large library take seconds to write at every delete.
+        saved = self.save_check([v1_item(self.v1)])
+        archived = {**v1_item(self.v2), "archived": True}
+        update_check_records(
+            self.manager, self.data, remove=[str(self.v1)], add=[archived], archive_folder=str(self.tmp / "Z")
+        )
+        results = self.data / ARCHIVE_RESULTS_FILENAME
+        self.assertNotIn(b"\n", saved.read_bytes())
+        self.assertNotIn(b"\n", results.read_bytes())
+
+        update_check_records(
+            self.manager, self.data, remove=[str(self.v2)], add=[], archive_folder=str(self.tmp / "Z")
+        )
+        self.assertIn(b'"deleted":true', results.read_bytes())
+        check_records.save_last_check(self.data, {"items": [v1_item(self.v1)]})
+        self.assertNotIn(b"\n", saved.read_bytes())
+
     def test_two_concurrent_updates_both_land(self) -> None:
         other = self.root / "pony" / "maker - glow - other (pony).safetensors"
         self.save_check([v1_item(self.v1), v1_item(other)])

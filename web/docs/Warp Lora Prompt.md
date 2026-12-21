@@ -164,7 +164,8 @@ text-encoder weights at all.
 
 Type **/** in the LoRAs box followed by a few letters. The best match appears in
 grey at the end of that line - press **Tab** to take it, or **arrow up/down** to
-walk the other matches. **Escape**, or clicking elsewhere, drops the suggestion.
+walk the other matches; **Enter** takes one you walked to, and is a line break
+otherwise. **Escape**, or clicking elsewhere, drops the suggestion.
 The same **/** works in the prompt, where an embedding belongs: it is written
 where you typed it, as `embedding:name`.
 
@@ -187,8 +188,8 @@ the library says that instead.
 The grey text is only drawn, never typed. Until you press Tab the prompt holds
 exactly what you typed, so a suggestion can never be typed over, never lands in
 the undo history, and never marks the workflow changed just because you were
-looking. Slashes in ordinary text - `1/2`, `and/or` - suggest nothing, because a
-bare slash is a slash until you type something after it.
+looking. Slashes in ordinary text - `1/2`, `and/or`, a `// note` - suggest
+nothing: only a single slash at the start of a word does.
 
 The **Browse LoRAs** button opens the Gallery in the **Warp Studio** sidebar panel
 instead, with previews, search and filters, and this node as the target. A click on a card adds its tag to this node's LoRA list, on a line of its own.

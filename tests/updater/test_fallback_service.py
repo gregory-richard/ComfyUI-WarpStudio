@@ -185,6 +185,23 @@ class FallbackServiceTests(unittest.TestCase):
         self.assertEqual((sha_of("b.safetensors"), False), (call["sha256"], call["refetch"]))
         self.http.assert_called_once_with(timeout_seconds=17, should_stop=control.is_cancelled)
 
+    def test_a_file_that_asked_only_another_source_is_paced_too(self) -> None:
+        self.model("a.safetensors", preview=PNG)
+        self.model("b.safetensors")
+        self.store.update({"requestDelayMs": 120})
+        http = self.http.return_value
+        http.request_count = 0
+
+        class Asking(FakeFallbacks):
+            def run(fallbacks, **kwargs):  # noqa: N805
+                http.request_count += 1
+                return super().run(**kwargs)
+
+        waits: list = []
+        with patch("comfy_updater.updater_service.time.sleep", waits.append):
+            self.run_job(fallbacks=Asking())
+        self.assertEqual([0.12], waits)
+
     def test_refetch_never_asks_the_fallback_about_a_file_with_a_preview(self) -> None:
         a = self.model("a.safetensors", preview=PNG)
         fallbacks = FakeFallbacks(answers={

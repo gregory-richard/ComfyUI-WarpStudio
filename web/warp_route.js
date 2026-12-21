@@ -110,6 +110,17 @@ export function resultKey(workflow, name) {
   return JSON.stringify([workflow, name]);
 }
 
+/**
+ * The key of a node: its workflow, its graph and its id. An undo or a reload
+ * builds every node anew, and the new one has the same key. Ids repeat across
+ * subgraphs; the workflow already names the root graph.
+ */
+export function nodeKey(workflow, rootGraph, node) {
+  const graph = node.graph;
+  const inner = graph && graph !== rootGraph && !graph.isRootGraph;
+  return JSON.stringify([workflow, inner ? String(graph.id) : "", String(node.id)]);
+}
+
 /** Set `key` as the newest entry of `map` and drop the oldest past `max`. */
 export function remember(map, key, value, max) {
   map.delete(key);
@@ -151,21 +162,30 @@ export function resultRole(node) {
 }
 
 /**
- * What each node's `executed` output is for a run, by execution id: "final"
- * or "before". Inside subgraphs the id is a path ("12:3:7"). A subgraph used
- * by two subgraph nodes runs under two paths, so each use is walked.
+ * Every node by the id its `executed` output comes back under. Inside subgraphs
+ * the id is a path ("12:3:7"). A subgraph used by two subgraph nodes runs under
+ * two paths, so each use is walked.
  */
-export function resultRoles(graph, prefix = "", out = new Map(), path = new Set()) {
+export function executionNodes(graph, prefix = "", out = new Map(), path = new Set()) {
   if (!graph || path.has(graph)) return out;
   path.add(graph);
   for (const node of graph._nodes ?? []) {
     const id = `${prefix}${node.id}`;
-    const role = resultRole(node);
-    if (role) out.set(id, role);
-    if (node.subgraph) resultRoles(node.subgraph, `${id}:`, out, path);
+    out.set(id, node);
+    if (node.subgraph) executionNodes(node.subgraph, `${id}:`, out, path);
   }
   path.delete(graph);
   return out;
+}
+
+/** What each node's `executed` output is for a run, by execution id: "final" or "before". */
+export function resultRoles(graph) {
+  const roles = new Map();
+  for (const [id, node] of executionNodes(graph)) {
+    const role = resultRole(node);
+    if (role) roles.set(id, role);
+  }
+  return roles;
 }
 
 function isRefList(value) {
@@ -182,27 +202,6 @@ export function outputImages(output) {
   if (isRefList(output.images)) return output.images;
   for (const value of Object.values(output)) if (isRefList(value)) return value;
   return [];
-}
-
-function nodeIn(graph, id) {
-  return (graph?._nodes ?? []).find((node) => String(node.id) === id) ?? null;
-}
-
-/**
- * The node an execution id names. Inside subgraphs the id is a path,
- * "outer:inner:node", one subgraph node id per level.
- */
-export function nodeByExecutionId(rootGraph, id) {
-  if (id == null || id === "") return null;
-  const parts = String(id).split(":");
-  let graph = rootGraph;
-  let node = null;
-  for (const part of parts) {
-    node = nodeIn(graph, part);
-    if (!node) return null;
-    graph = node.subgraph;
-  }
-  return node;
 }
 
 /** Every node in the graph and in the subgraphs inside it. */

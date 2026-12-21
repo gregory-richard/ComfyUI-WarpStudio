@@ -358,7 +358,7 @@ class CorruptStoreTests(unittest.TestCase):
 
             backups = list(data_dir.glob("archived_updates.json.corrupt-*"))
             self.assertEqual(1, len(backups))
-            self.assertEqual(set(), store.get_archived_versions("1"))
+            self.assertEqual({}, store.snapshot())
 
     def test_unreadable_config_is_never_written_back(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

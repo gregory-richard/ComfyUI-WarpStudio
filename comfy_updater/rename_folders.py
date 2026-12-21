@@ -107,15 +107,48 @@ def _root_keys(roots: Iterable) -> Set[str]:
     return {path_key(_norm(str(root))) for root in roots if str(root)}
 
 
-def _may_leave(folder: str, target: str, roots: Set[str]) -> bool:
-    """Whether a tag folder's files may go from ``folder`` to the new ``target`` folder: never out of a
-    model root itself, never to a folder outside every root. Anything goes when no roots are known."""
-    if not roots:
-        return True
-    if path_key(_norm(folder)) in roots:
-        return False
-    here = path_key(_norm(target))
-    return any(here == top or here.startswith(top.rstrip(os.sep) + os.sep) for top in roots)
+def _drive(folder: str) -> Optional[int]:
+    """The drive a folder is on (a link counts for the folder it opens), or that of the nearest folder
+    above it that exists. None when it cannot be read."""
+    path = os.path.abspath(folder)
+    while True:
+        try:
+            return os.stat(path).st_dev
+        except FileNotFoundError:
+            above = os.path.dirname(path)
+            if above == path:
+                return None
+            path = above
+        except OSError:
+            return None
+
+
+class _Reach:
+    """Where a folder's files may go."""
+
+    def __init__(self, roots: Iterable) -> None:
+        self._roots = _root_keys(roots)
+        self._drives: Dict[str, Optional[int]] = {}
+
+    def same_drive(self, folder: str, target: str) -> bool:
+        """No file can be renamed from one drive to another (a folder may be a link to one)."""
+        for path in (folder, target):
+            if _norm(path) not in self._drives:
+                self._drives[_norm(path)] = _drive(path)
+        here, there = self._drives[_norm(folder)], self._drives[_norm(target)]
+        return here is None or there is None or here == there
+
+    def allows(self, folder: str, target: str) -> bool:
+        """Whether a tag folder's files may go from ``folder`` to the new ``target`` folder: never out of a
+        model root itself, never to a folder outside every root (anything goes when no roots are known),
+        never to another drive."""
+        if self._roots:
+            here = path_key(_norm(target))
+            if path_key(_norm(folder)) in self._roots:
+                return False
+            if not any(here == top or here.startswith(top.rstrip(os.sep) + os.sep) for top in self._roots):
+                return False
+        return self.same_drive(folder, target)
 
 
 def _code(row: dict) -> str:
@@ -195,8 +228,8 @@ class _Layout(NamedTuple):
     libraries: Set[str]  # tag_libraries
     home_keys: Set[str]  # the home folders, normalised
     live_keys: Set[str]  # the home folders holding a named row of their tag (see _live), normalised
-    moving: Dict[str, str]  # tag_folder_moves
-    roots: Set[str]  # the model roots, by _root_keys
+    moving: Dict[str, str]  # _folder_moves
+    reach: _Reach
     learned: Dict[str, str]  # {base model: its learned code}, the code its files had before the table
     following: Dict[str, str]  # {normalised folder named after an old tag: where its files go} (see _following)
     paths: Dict[str, str]  # {normalised folder: the folder as the rows spell it}, of the files the dry run covers
@@ -247,8 +280,8 @@ def _layout(
     libraries = tag_libraries(_with_old_code_homes(homes, tracked, olds), tracked, old_names)
     live = _live(homes, tracked)
     home_keys = {_norm(home) for home in homes.values()}
-    tops = _root_keys(roots)
-    moving = _folder_moves(homes, libraries, home_keys, live, tops)
+    reach = _Reach(roots)
+    moving = _folder_moves(homes, libraries, home_keys, live, reach)
     paths: Dict[str, str] = {}
     for row in tracked:  # a folder of files without Civitai info alone follows no tag
         folder = str(row.get("folder") or "")
@@ -256,7 +289,7 @@ def _layout(
             paths.setdefault(_norm(folder), folder)
     named = {_norm(str(row.get("folder") or "")) for row in tracked if row.get("status") in NAMED and row.get("folder")}
     layout = _Layout(
-        homes, libraries, home_keys, {key for key, _tag in live}, moving, tops, dict(learned or {}), {}, paths,
+        homes, libraries, home_keys, {key for key, _tag in live}, moving, reach, dict(learned or {}), {}, paths,
         olds, current - set(olds), named,
     )
     return layout._replace(following=_following(tracked, layout))
@@ -368,19 +401,19 @@ def _tag_target(folder: str, code: str, layout: _Layout) -> str:
     home = _home_of(layout, parent, code)
     if home:
         target = layout.moving.get(_norm(home), home)
-        if _norm(target) == _norm(folder) or not _may_leave(folder, target, layout.roots):
+        if _norm(target) == _norm(folder) or not layout.reach.allows(folder, target):
             return ""
         return target
     if not bare_name(code):
         return ""
     target = os.path.join(os.path.dirname(os.path.normpath(folder)), code)
-    return target if _free_target(folder, target, layout.home_keys, layout.roots) else ""
+    return target if _free_target(folder, target, layout.home_keys, layout.reach) else ""
 
 
 def _following(rows: List[dict], layout: _Layout) -> Dict[str, str]:
     """{normalised folder: where it goes} for the folders in a tag library named after an old tag that
     became one new tag there, and that are no live home (``_live``): what the renamer does not name in
-    them goes where that tag's files go. A folder that moves anyway (``tag_folder_moves``) is not listed."""
+    them goes where that tag's files go. A folder that moves anyway (``_folder_moves``) is not listed."""
     renamed = _renamed_tags(rows, layout.learned)
     following: Dict[str, str] = {}
     for key, folder in layout.paths.items():
@@ -394,15 +427,24 @@ def _following(rows: List[dict], layout: _Layout) -> Dict[str, str]:
     return following
 
 
-def _free_target(folder: str, target: str, home_keys: Set[str], roots: Set[str]) -> bool:
+def _free_target(folder: str, target: str, home_keys: Set[str], reach: _Reach) -> bool:
     """Whether files may go from ``folder`` to a new tag folder ``target``: never into a home (every
-    folder that moves is one), never out of a model root, never outside them all."""
-    return _norm(target) not in home_keys and _may_leave(folder, target, roots)
+    folder that moves is one), nor where ``_Reach.allows`` says no."""
+    return _norm(target) not in home_keys and reach.allows(folder, target)
 
 
 def _folder_moves(
-    homes: dict, libraries: Set[str], home_keys: Set[str], live: Set[Tuple[str, str]], roots: Set[str]
+    homes: dict, libraries: Set[str], home_keys: Set[str], live: Set[Tuple[str, str]], reach: _Reach
 ) -> Dict[str, str]:
+    """{normalised home folder: the folder it moves to} for the homes in a tag library not named after their tag.
+
+    The new folder is the one named after the tag beside the home. Nothing
+    moves for a home already named after a type's tag (``pony`` that is mostly
+    NoobAI files: those split out of it), for a tag that is no plain folder
+    name (``bare_name``), for a tag no named row in the home carries (only the
+    renamer's unnamed files still end in it), onto another home, or where
+    ``_Reach.allows`` says no (a home that is a model root, a link to another drive).
+    """
     codes: Dict[str, List[str]] = {}
     paths: Dict[str, str] = {}
     for (parent, code), home in homes.items():
@@ -420,23 +462,9 @@ def _folder_moves(
             continue  # already named after a type's tag: the other type's files split out of it instead
         home = os.path.normpath(paths[key])
         target = os.path.join(os.path.dirname(home), code)
-        if _free_target(home, target, home_keys, roots):
+        if _free_target(home, target, home_keys, reach):
             moves[key] = target
     return moves
-
-
-def tag_folder_moves(rows: List[dict], *, roots: Iterable = ()) -> Dict[str, str]:
-    """{normalised home folder: the folder it moves to} for the homes in a tag library not named after their tag.
-
-    The new folder is the one named after the tag beside the home. Nothing
-    moves for a home already named after a type's tag (``pony`` that is mostly
-    NoobAI files: those split out of it), for a tag that is no plain folder
-    name (``bare_name``), for a tag no named row in the home carries (only the
-    renamer's unnamed files still end in it), or onto another home. With the
-    model ``roots`` given, a home that is a
-    root itself, or whose new folder would be outside every root, moves nothing.
-    """
-    return _layout(rows, roots).moving
 
 
 def folder_moves(
@@ -448,7 +476,7 @@ def folder_moves(
 ) -> Dict[str, str]:
     """{folder, as the rows spell it: where it goes} for every folder whose files go along as a whole.
 
-    The homes that move (``tag_folder_moves``), and the folders named after an
+    The homes that move (``_folder_moves``), and the folders named after an
     old tag whose files follow their new tag (see ``plan_moves``). ``learned``
     and ``old_codes`` are as for ``plan_moves``.
     """
@@ -490,11 +518,12 @@ def _named_target(row: dict, folder: str, layout: _Layout, code: str = "") -> st
     parent = _norm(os.path.dirname(folder))
     home = _home_of(layout, parent, code)
     if home:
-        return layout.moving.get(_norm(home), home)
+        target = layout.moving.get(_norm(home), home)
+        return target if layout.reach.same_drive(folder, target) else ""
     live = _norm(folder) in layout.live_keys
     if parent in layout.libraries and live and bare_name(code):
         target = os.path.join(os.path.dirname(os.path.normpath(folder)), code)
-        return target if _free_target(folder, target, layout.home_keys, layout.roots) else ""
+        return target if _free_target(folder, target, layout.home_keys, layout.reach) else ""
     return ""
 
 
@@ -710,7 +739,8 @@ def plan_moves(
     row whose base Civitai may have wrong (a ``base-conflict`` flag) stays where
     it is. With the model ``roots`` given, no file leaves a root for a tag folder
     (a root is never a home that moves, nor split) and no tag folder is outside
-    every root. Planning again first restores the unnamed rows an earlier plan
+    every root. No file moves to another drive: it takes its new name where it
+    is. Planning again first restores the unnamed rows an earlier plan
     moved (``restore_moved_rows``; ``earlier`` is its result when the caller
     restored them already).
 
@@ -785,20 +815,29 @@ def target_folder(row: dict) -> str:
     return str(row.get("newFolder") or row.get("folder") or "")
 
 
+def sure_duplicate(row: dict) -> bool:
+    """Whether a row is an extra copy known to be the same file as the one kept (``sameFileBy``): marked for
+    the Recycle Bin from the start, so its name counts as free, like that of a file being renamed. Apply
+    leaves the row that takes the name alone while the copy is still there."""
+    return row.get("status") == "duplicate" and bool(row.get("survivorPath")) and row.get("sameFileBy") in ("file", "hash")
+
+
 def recheck_folder_flags(rows: List[dict], folders: Set[str], listing: Dict[str, Set[str]]) -> None:
     """Recompute "exists" and "collision" for the named rows that come from or go to these folders.
 
     ``folders`` and ``listing`` key folders by ``path_key``; ``listing`` holds the
     stems on disk per folder, by ``path_key`` too. A stem on disk counts as free
-    when a named row of this dry run takes its file away (renamed or moved).
+    when a named row of this dry run takes its file away (renamed or moved), or it
+    is a copy marked for the Recycle Bin (``sure_duplicate``).
     """
     named = [row for row in rows if row.get("status") in NAMED]
     leaving: Dict[str, Set[str]] = {}
     by_new: Dict[Tuple[str, str], List[dict]] = {}
-    for row in named:
-        source = path_key(str(row.get("folder") or ""))
-        if row.get("status") == "change":
+    for row in rows:
+        if row.get("status") == "change" or sure_duplicate(row):
+            source = path_key(str(row.get("folder") or ""))
             leaving.setdefault(source, set()).add(path_key(str(row.get("oldStem") or "")))
+    for row in named:
         by_new.setdefault((path_key(target_folder(row)), path_key(str(row.get("newStem") or ""))), []).append(row)
     for row in named:
         target = path_key(target_folder(row))
@@ -807,17 +846,9 @@ def recheck_folder_flags(rows: List[dict], folders: Set[str], listing: Dict[str,
         new = path_key(str(row.get("newStem") or ""))
         flags = [flag for flag in row.get("flags") or [] if flag not in FOLDER_FLAGS]
         if row.get("status") == "change":
-            on_disk = set(listing.get(target) or ()) - leaving.get(target, set())
-            if new in on_disk:
+            if new in (listing.get(target) or ()) and new not in leaving.get(target, ()):
                 flags.append("exists")
             if len(by_new[(target, new)]) > 1:
                 flags.append("collision")
         row["flags"] = flags
         row["selected"] = row.get("status") == "change" and not needs_review(flags)
-
-
-def move_target_folders(rows: Iterable[dict]) -> Set[str]:
-    """The folders the rows' files move into, by ``path_key``."""
-    return {path_key(str(row["newFolder"])) for row in rows if row.get("newFolder")}
-
-

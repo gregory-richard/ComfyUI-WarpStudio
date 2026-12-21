@@ -12,9 +12,9 @@ name left in the title or version is flagged, and so is a version written
 from __future__ import annotations
 
 import re
-from typing import FrozenSet, Iterable, List, Optional, Set
+from typing import FrozenSet, Iterable, List, Optional, Set, Tuple
 
-from .base_types import is_sdxl_based
+from .base_types import base_written_in, is_sdxl_based, type_of
 
 GREEK = {"α": "alpha", "β": "beta", "γ": "gamma", "δ": "delta", "ω": "omega"}
 
@@ -215,6 +215,18 @@ def _base_words(name: str, known_bases: dict, aliases: Optional[dict]) -> Set[st
     return _words_of(name, str(known_bases.get(name) or ""), str(alias or ""))
 
 
+def _stems(words: Set[str]) -> Set[str]:
+    """Base words without a number glued on: "illustrious2" -> "illustrious", "flux1d" -> "flux"."""
+    return {stem for stem in (re.sub(r"v?\d+[a-z]?\d*$", "", word) for word in words) if _vocab_word(stem)}
+
+
+def _family_words(base_model: str) -> Set[str]:
+    """Every word the table has for a base's type, with and without numbers: "flux" for Flux.1 D."""
+    listed = type_of(base_model)
+    words = _words_of(base_model, *((listed.label, listed.tag, *listed.bases) if listed else ()))
+    return words | _stems(words)
+
+
 def base_named_by(word: str, known_bases: dict, *, exclude: str = "", aliases: Optional[dict] = None) -> str:
     """The known base model a word names ("krea2" -> "Krea 2"), or "" when it names none or several.
 
@@ -238,25 +250,47 @@ def base_conflict(version_name: str, base_model: str, known_bases: dict, *, alia
     "krea2 v1.0" listed as Flux.1 D. ``known_bases`` maps base-model names to
     codes (the base-code table). A word counts when it belongs to another base
     and not to this one, and the version name has no word of its own base that
-    the other lacks ("ZIT and ZIB v2" listed as ZImageBase is fine). ``aliases``
+    the other lacks ("ZIT and ZIB v2" listed as ZImageBase is fine). Nor does the
+    name of a family both belong to ("FLUX v1.0" is no Flux.2 Klein). ``aliases``
     maps known bases to another code whose words are theirs too (``base_named_by``).
     """
     if not version_name or not base_model:
         return ""
     written = _words_of(version_name)
     # A base word with a number glued on is still that base: "illustrious2", "pony6".
-    words = written | {stem for stem in (re.sub(r"v?\d+[a-z]?\d*$", "", word) for word in written) if _vocab_word(stem)}
+    words = written | _stems(written)
     if not words:
         return ""
     own = _base_words(base_model, known_bases, aliases)
+    family = own | _family_words(base_model)
     for other in known_bases:
         if not isinstance(other, str) or other == base_model:
             continue
         theirs = _base_words(other, known_bases, aliases)
-        clash = sorted((word for word in words if word in theirs and word not in own), key=lambda w: (w not in written, w))
+        clash = sorted((word for word in words if word in theirs and word not in family), key=lambda w: (w not in written, w))
         if clash and not (words & (own - theirs)):
             return clash[0]  # as the name writes it, when it does
     return ""
+
+
+def version_base(
+    version_name: str, base_model: str, known_bases: dict, *, aliases: Optional[dict] = None
+) -> Tuple[str, str]:
+    """(the base a version's own name gives instead of Civitai's, or ""; a word that names another
+    base without saying which, or "").
+
+    A base written out with its number ("Ideogram4.6") is looked up in the whole table; any
+    other word only among the bases this library has met (``base_conflict``).
+    """
+    written = base_written_in(version_name, base_model)
+    if written:
+        return written, ""
+    conflict = base_conflict(version_name, base_model, known_bases, aliases=aliases)
+    named = base_named_by(conflict, known_bases, exclude=base_model, aliases=aliases) if conflict else ""
+    listed = type_of(base_model)
+    if named and known_bases[named] == (known_bases.get(base_model) or (listed.tag if listed else "")):
+        return "", ""  # the same type under another name ("MOSS-Image-SFT")
+    return named, "" if named else conflict
 
 
 def base_vocabulary(names: Iterable[str]) -> FrozenSet[str]:
@@ -266,22 +300,7 @@ def base_vocabulary(names: Iterable[str]) -> FrozenSet[str]:
     CamelCase piece also gives its distinctive parts (``NoobAI`` -> ``noob``). Words
     are compacted to [a-z0-9]; generic words, numbers and words under 3 letters are left out.
     """
-    words: Set[str] = set()
-
-    def add(text: str) -> None:
-        for piece in _PIECE_SPLIT.split(text or ""):
-            compact = _compact(piece)
-            if _vocab_word(compact):
-                words.add(compact)
-            if re.search(r"[a-z][A-Z]", piece):
-                for part in _CAMEL.findall(piece):
-                    part = part.lower()
-                    if len(part) >= 4 and _vocab_word(part):
-                        words.add(part)
-
-    for name in names:
-        if isinstance(name, str):
-            add(name)
+    words = _words_of(*(name for name in names if isinstance(name, str)))
     for text in _KNOWN_BASE_WORDS:
         compact = _compact(text)
         if _vocab_word(compact):
@@ -443,6 +462,36 @@ def tidy_version(version: str, vocabulary: FrozenSet[str], *, base_model: str = 
     if tidied and all(token in GENERIC_BASE_WORDS or base_words(token, vocabulary, xl_base=xl_base) for token in tidied):
         return ""
     return " ".join(tidied)
+
+
+# Words of a version name that say nothing about which version it is.
+_FILLER_WORDS = frozenset(
+    "lora lycoris locon loha dora checkpoint version concept style with from this that only "
+    "final update updated release test noise trained training step steps epoch epochs".split()
+)
+_LETTERS = re.compile(r"[^\W\d_]+")
+
+
+def left_out_words(
+    version_name: str, version: str, title: str, vocabulary: FrozenSet[str], *, xl_base: bool = False
+) -> List[str]:
+    """The words of Civitai's version name that neither the version nor the title kept.
+
+    "H3 Face Motion v1.0" named "v1" of "best face swap" lost "motion". Base names, fillers,
+    words under four letters and words outside a-z are never missed.
+    """
+    kept = _compact(f"{version} {title}")
+    missed: List[str] = []
+    for match in _LETTERS.finditer(version_name or ""):
+        word = match.group(0).lower()
+        if word.endswith("v") and version_name[match.end() : match.end() + 1].isdigit():
+            word = word[:-1]  # "MossV3"
+        if len(word) < 4 or not word.isascii() or word in _FILLER_WORDS or word in GENERIC_BASE_WORDS:
+            continue
+        if word in kept or word.rstrip("s") in kept or base_words(word, vocabulary, xl_base=xl_base):
+            continue
+        missed.append(word)
+    return list(dict.fromkeys(missed))
 
 
 def creator_in_title(title: str, creator: str) -> List[str]:

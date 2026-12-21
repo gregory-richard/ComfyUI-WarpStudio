@@ -5,10 +5,13 @@ import hashlib
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from comfy_updater import source_links
 from comfy_updater.fallback_types import SourceUnavailable
-from comfy_updater.sidecar import info_sidecar_path, read_json, write_json
+from comfy_updater.hashing import HashingCancelled
+from comfy_updater.sidecar import info_sidecar_path, preview_sidecar_path, read_json, write_json
+from comfy_updater.source_links import _swap_preview, hf_file_url
 from comfy_updater.updater_service import UpdaterService
 
 
@@ -96,6 +99,9 @@ class ParseLinks(unittest.TestCase):
                 {"source": "huggingface", "repo": "Comfy-Org/Qwen-Image-2.1", "path": ""},
             "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/blob/main/vae/a b.safetensors":
                 {"source": "huggingface", "repo": "Comfy-Org/Qwen-Image-2.1", "path": "vae/a b.safetensors"},
+            # As a browser copies it, and as the dialog's own matches link it.
+            hf_file_url("Comfy-Org/Qwen-Image-2.1", "vae/ä b (1)+.safetensors"):
+                {"source": "huggingface", "repo": "Comfy-Org/Qwen-Image-2.1", "path": "vae/ä b (1)+.safetensors"},
         }
         for url, expected in cases.items():
             self.assertEqual(expected, source_links.parse_source_url(url), url)
@@ -272,6 +278,47 @@ class SourceRoutes(unittest.TestCase):
         self.assertEqual(400, status)
         self.assertIn("not your file", body["error"])
         self.assertEqual(10, read_json(info_sidecar_path(self.model))["id"])
+
+
+    def test_a_preview_that_is_open_elsewhere_keeps_the_link(self) -> None:
+        # Windows refuses to replace a file another program shows.
+        preview = preview_sidecar_path(self.model)
+        preview.write_bytes(b"old picture")
+        tmp = preview.with_suffix(".tmp.png")
+        tmp.write_bytes(b"new picture")
+        with mock.patch.object(Path, "replace", side_effect=PermissionError(5, "in use")):
+            with self.assertLogs("comfy_updater.source_links", "WARNING"):
+                _swap_preview(tmp, preview)
+        self.assertEqual(b"old picture", preview.read_bytes())
+        self.assertFalse(tmp.exists())
+
+    def test_an_info_file_that_cannot_be_written_says_so(self) -> None:
+        target = {"name": self.model.name, "kind": "diffusion_models", "url": "https://civitai.red/models/2?modelVersionId=20"}
+        with mock.patch("comfy_updater.source_links.write_json", side_effect=PermissionError(13, "denied")):
+            status, body = self.call("/warp-studio/updater/sources/link", target)
+        self.assertEqual(500, status)
+        self.assertIn("could not be saved", body["error"])
+        self.assertIsNone(self.jobs.get_active())
+
+    def test_a_file_the_check_hashed_is_not_read_again(self) -> None:
+        from comfy_updater import routes as routes_module
+        from comfy_updater.hashing import HashCache
+
+        hashes = HashCache(self.config.data_dir)
+        hashes.sha256(self.model, lambda: "ab" * 32)
+        hashes.save()
+        with mock.patch.object(routes_module, "sha256_file", side_effect=AssertionError("read again")):
+            status, body = self.call("/warp-studio/updater/sources/find", {"name": self.model.name, "kind": "diffusion_models"})
+        self.assertEqual((200, "ab" * 32), (status, body["sha256"]))
+
+    def test_a_closed_dialog_stops_the_hashing(self) -> None:
+        from comfy_updater import routes as routes_module
+
+        with mock.patch.object(routes_module, "sha256_file", side_effect=HashingCancelled("x")) as hashed:
+            status, _body = self.call("/warp-studio/updater/sources/find", {"name": self.model.name, "kind": "diffusion_models"})
+        self.assertEqual(409, status)
+        # The handler has returned, so whatever still runs is told to stop.
+        self.assertTrue(hashed.call_args.kwargs["should_stop"]())
 
 
 class HfBaseFromTheRepo(unittest.TestCase):

@@ -5,6 +5,21 @@
 // what a key means and which section is which lives here, where it can be
 // tested. The DOM side is prompt_editor.js.
 
+// --- the / search ------------------------------------------------------------
+
+export const WORD_CHAR = /[\p{L}\p{N}_]/u;
+
+/** Does the slash at `at` start a search? Not inside a word (black/white) or a // note. */
+export function slashOpensSearch(text, at) {
+  const before = text[at - 1] ?? "";
+  return text[at] === "/" && before !== "/" && !WORD_CHAR.test(before);
+}
+
+/** Tab takes a suggestion; Enter only once its list was moved in, so it stays a line break. */
+export function takesSuggestion(key, moved) {
+  return key === "Tab" || (key === "Enter" && moved);
+}
+
 // --- the textarea and the editor --------------------------------------------
 
 const isHighSurrogate = (code) => code >= 0xd800 && code <= 0xdbff;

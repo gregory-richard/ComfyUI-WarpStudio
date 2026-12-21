@@ -26,7 +26,7 @@ from .sidecar import (
     stored_sha256,
     write_json,
 )
-from .hashing import HashingCancelled, sha256_file
+from .hashing import HashCache, HashingCancelled, sha256_file
 
 ProgressCallback = Callable[[int, int, str], None]
 ItemCallback = Callable[[dict], None]
@@ -78,11 +78,6 @@ class UpdaterService:
         roots = resolve_model_roots(config, normalized, include_custom_paths=include_custom_paths)
         return {model_type: [str(path) for path in paths] for model_type, paths in roots.items()}
 
-    def list_current_file_paths(self) -> set[str]:
-        """Fast filesystem scan — just returns the set of model file paths (no hashing)."""
-        paths, _warnings = self.inspect_current_files()
-        return paths
-
     def inspect_current_files(self) -> tuple[set[str], list[dict]]:
         """Return current model paths and non-fatal sidecar discovery warnings."""
         config = self.config_store.get()
@@ -106,6 +101,26 @@ class UpdaterService:
         files_callback: FilesCallback | None = None,
         client=None,
     ) -> tuple[dict, list[dict]]:
+        hashes = HashCache(self.config_store.data_dir)
+        try:
+            return self._run_files(
+                payload, progress, mode, hashes, item_callback=item_callback, control=control,
+                files_callback=files_callback, client=client,
+            )
+        finally:
+            hashes.save()
+
+    def _run_files(
+        self,
+        payload: dict,
+        progress: ProgressCallback,
+        mode: str,
+        hashes: HashCache,
+        item_callback: ItemCallback | None = None,
+        control=None,
+        files_callback: FilesCallback | None = None,
+        client=None,
+    ) -> tuple[dict, list[dict]]:
         config = self.config_store.get()
         model_types = normalize_model_types(payload.get("modelTypes"))
         include_custom = bool(payload.get("includeCustomPaths", True))
@@ -121,6 +136,9 @@ class UpdaterService:
                 include_sidecar_only=bool(config.get("treatSidecarsAsInstalled", True)),
                 sidecar_warnings=sidecar_warnings,
             )
+        )
+        hashes.prune(
+            [root for type_roots in roots.values() for root in type_roots], [entry["path"] for entry in files]
         )
         total = len(files)
         if files_callback:
@@ -161,6 +179,7 @@ class UpdaterService:
             preview_path = model_entry.get("previewPath")
             metadata_only = bool(model_entry.get("metadataOnly"))
             progress(index - 1, total, f"{mode}: {model_path.name}")
+            sent = _requests_sent(client, fallback)
 
             try:
                 item = self._process_one(
@@ -174,6 +193,7 @@ class UpdaterService:
                     preview_path=preview_path,
                     metadata_only=metadata_only,
                     should_stop=should_stop,
+                    hashes=hashes,
                 )
             except HashingCancelled:
                 break
@@ -245,7 +265,11 @@ class UpdaterService:
             if item_callback:
                 item_callback(item)
             progress(index, total, f"Processed {index}/{total}")
-            if request_delay_seconds > 0 and item.get("status") != "skipped":
+            if (
+                request_delay_seconds > 0
+                and item.get("status") != "skipped"
+                and _requests_sent(client, fallback) != sent
+            ):
                 time.sleep(request_delay_seconds)
 
         if mode == "scan":
@@ -302,6 +326,7 @@ class UpdaterService:
         should_stop=None,
         read_only: bool = False,
         existing_info: dict | None = None,
+        hashes: HashCache | None = None,
     ) -> dict:
         # read_only is for the archive: nothing next to its files may be
         # written, so no info file rewrite and no preview download.
@@ -372,7 +397,11 @@ class UpdaterService:
             # instead of re-hashing gigabytes. Force rehash bypasses this.
             if stored_hash and not force_rehash:
                 return stored_hash
-            return sha256_file(model_path, should_stop=should_stop)
+
+            def read_file() -> str:
+                return sha256_file(model_path, should_stop=should_stop)
+
+            return hashes.sha256(model_path, read_file, fresh=force_rehash) if hashes else read_file()
 
         def identify_by_hash(file_hash: str | None = None) -> tuple[str, dict | None]:
             file_hash = file_hash or hash_now()
@@ -715,6 +744,7 @@ class UpdaterService:
 
             info_path = entry["infoPath"]
             progress(index - 1, total, f"archive: {info_path.name}")
+            sent = _requests_sent(client)
             try:
                 item = self._process_one(
                     client=client,
@@ -766,7 +796,7 @@ class UpdaterService:
             if item_callback:
                 item_callback(item)
             progress(index, total, f"Processed {index}/{total}")
-            if request_delay_seconds > 0:
+            if request_delay_seconds > 0 and _requests_sent(client) != sent:
                 time.sleep(request_delay_seconds)
 
         summary = {
@@ -779,6 +809,11 @@ class UpdaterService:
             "withoutInfo": counts["withoutInfo"],
         }
         return summary, items
+
+
+def _requests_sent(*askers) -> tuple:
+    """How many requests each client has sent; the same again when nothing was asked in between."""
+    return tuple(getattr(asker, "request_count", 0) for asker in askers)
 
 
 def _dedupe_model_files(files: list[dict]) -> list[dict]:
@@ -1058,7 +1093,12 @@ class _ScanFallback:
         self._config = config
         self._data_dir = Path(data_dir)
         self._should_stop = should_stop
+        self._http: FallbackHttp | None = None
         self._fallback: PreviewFallback | None = None
+
+    @property
+    def request_count(self) -> int:
+        return self._http.request_count if self._http is not None else 0
 
     def run(
         self,
@@ -1072,12 +1112,12 @@ class _ScanFallback:
     ) -> FallbackOutcome | None:
         try:
             if self._fallback is None:
-                http = FallbackHttp(
+                self._http = FallbackHttp(
                     timeout_seconds=int(self._config.get("requestTimeoutSeconds", 30)),
                     should_stop=self._should_stop,
                 )
                 base_codes = _read_base_codes(self._data_dir)
-                self._fallback = PreviewFallback(self._config, self._data_dir, http, base_codes)
+                self._fallback = PreviewFallback(self._config, self._data_dir, self._http, base_codes)
             return self._fallback.run(
                 model_path=model_path,
                 info_path=info_path,

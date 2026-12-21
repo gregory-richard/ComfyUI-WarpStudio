@@ -23,13 +23,14 @@ import {
   civitaiVersionUrl,
   fileMenuHtml,
   openMenuHtml,
+  paidChip,
   pickRowKey,
   rowActionsHtml,
   shownAsking,
   sizedImage,
   updatesCardHtml,
 } from "./updates_card.js";
-import { CATEGORY_LABELS, NO_CATEGORY, galleryOnlyBases } from "./gallery_core.js";
+import { CATEGORY_LABELS, NO_CATEGORY, galleryOnlyBases, matureNotice } from "./gallery_core.js";
 import { archiveResult, checkDoneStatus } from "./check_results.js";
 import { infoHtml, menuHtml, moreMenuItems, savedArchiveFolder, toolbarHtml, updateToolbar, wireToolbar } from "./panel_toolbar.js";
 import { noteUsed, promptNodesOf } from "./prompt_target.js";
@@ -44,10 +45,31 @@ const EXTENSION_NAME = "warpstudio.updater";
 const TAB_ICON_CLASS = "cu-tab-icon";
 const TAB_ICON = `pi pi-refresh ${TAB_ICON_CLASS}`;
 const TAB_ICON_URL = new URL("./icon-monochrome.svg", import.meta.url).href;
+/* The panel's two fonts come with the pack (web/fonts/), so opening it asks no other server. */
+const FONT_RANGES = {
+  "latin-ext":
+    "U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF",
+  latin:
+    "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD",
+};
+const FONT_FACES = [
+  ["IBM Plex Mono", "ibm-plex-mono", 400],
+  ["IBM Plex Mono", "ibm-plex-mono", 500],
+  ["Space Grotesk", "space-grotesk", 500],
+  ["Space Grotesk", "space-grotesk", 700],
+]
+  .flatMap(([family, file, weight]) =>
+    Object.entries(FONT_RANGES).map(([subset, range]) => {
+      const url = new URL(`./fonts/${file}-${subset}-${weight}-normal.woff2`, import.meta.url).href;
+      return `@font-face { font-family: "${family}"; font-style: normal; font-weight: ${weight}; font-display: swap; src: url("${url}") format("woff2"); unicode-range: ${range}; }`;
+    })
+  )
+  .join("\n    ");
 const MODEL_TYPES = ["checkpoint", "lora", "vae", "unet", "embedding"];
 const PAGE_SIZES = [25, 50, 100];
 const POLL_MS = 800;
 const QUIET_RELOAD_MS = 3000;
+const RETRY_MS = 5000;
 const ETA_SMOOTHING = 0.25;
 
 const SETTINGS = {
@@ -228,7 +250,6 @@ const state = {
   scopeTypes: [...MODEL_TYPES],
   forceRehash: false,
   refetchMetadata: false,
-  statusText: "",
   // Errors stay on screen under the job bar; routine text is the job bar's label while a job runs.
   errorText: "",
   jobText: "",
@@ -549,6 +570,7 @@ async function renderTab(el) {
     stats: () => state.modelStats,
     categories: () => state.filterCategories,
     includeDownloadable: () => state.includeDownloadable,
+    matureMode: () => state.matureMode,
     downloads: () => state.downloads,
     canTrash: () => state.canTrash,
     onDownload: (name) => startDownload({ source: "gallery", name }, galleryKey(name)),
@@ -659,8 +681,6 @@ async function loadCachedResults() {
       : null;
     renderCacheInfo();
     state.pageOffset = 0;
-    state.checkFacets = { modelTypes: [], baseModels: [] };
-    applyFacets(mergedFacets());
     await loadResultPage(true);
   } catch {
     // cache load is best-effort
@@ -954,7 +974,7 @@ function bindEvents(root) {
         if (!slot.modelId || !slot.versionId) return;
         await toggleArchivedUpdate(slot.modelId, slot.versionId, hideAction === "show");
       } else if (rowAction === "delete") {
-        await onRowDelete(slot.path || "");
+        await onRowDelete(slot.path || "", ev.detail);
       } else if (rowAction === "archive" || rowAction === "unarchive") {
         if (!slot.path) return;
         await startMove({ jobId: state.checkJobId, path: slot.path, to: rowAction === "archive" ? "archive" : "drive" }, slot.dlKey);
@@ -1040,6 +1060,7 @@ function openNewModel() {
       takeRequest(data, `version:${payload.versionId}`, "Downloading\u2026");
     },
     stop: stopDownload,
+    show: showInUpdates,
     records: () => [...state.downloads.values()],
     mature: () => state.matureMode,
     hasKey: () => Boolean(String(getSetting(SETTINGS.apiKey, "") || "").trim()),
@@ -1072,6 +1093,47 @@ function tellNewModels() {
     if (was === "error" || record.state !== "error" || was === undefined) continue;
     setStatus(`Could not download ${record.fileName || record.name}: ${record.error}`, "error");
   }
+}
+
+/* Show in Updates, from the new-model box: a model's card, on whichever page it is. A folded
+   band or a filter that hides it gives way, in that order. */
+async function showInUpdates(modelId) {
+  const find = String(modelId);
+  state.resultMode = "updates";
+  applyResultMode();
+  const found = () => state.resultItems.find((item) => String(item.modelId) === find && !item.helperFile);
+  // A refresh may take the first answer's place.
+  if (!(await loadResultPage(true, { find })) && !(await loadResultPage(true, { find }))) return;
+  if (!found() && state.collapsed.size) {
+    state.collapsed.clear();
+    await loadResultPage(true, { find });
+  }
+  // Nothing ticked sends no filter either, so the ticks are asked, not filterParams().
+  const allTicked = selectsAll(state.filterTypes, state.facets.modelTypes) && selectsAll(state.filterBases, state.facets.baseModels);
+  if (!found() && !allTicked) {
+    state.filterTypes = [...state.facets.modelTypes];
+    state.filterBases = [...state.facets.baseModels];
+    await onFiltersChanged({ find });
+  }
+  if (state.resultMode !== "updates") return;
+  const item = found();
+  if (!item) {
+    setStatus(state.matureMode === "hide"
+      ? "Its card is hidden: Mature content is set to Hide."
+      : "It has no card in Updates since the last check.", "error");
+    return;
+  }
+  requestAnimationFrame(() => {
+    const card = [...state.resultsEl.querySelectorAll(".cu-u-card")].find((el) => el.dataset.cardKey === cardKey(item));
+    const scroller = card && findScroller(card, getComputedStyle);
+    if (!scroller) return;
+    const box = card.getBoundingClientRect();
+    scroller.scrollTop += box.top - scroller.getBoundingClientRect().top - Math.max(0, (scroller.clientHeight - box.height) / 2);
+    card.tabIndex = -1;
+    card.focus({ preventScroll: true });
+    card.classList.add("cu-found");
+    card.addEventListener("animationend", () => card.classList.remove("cu-found"), { once: true });
+  });
 }
 
 /* Check for Updates while the saved results are fresh asks first, in a box over
@@ -1320,7 +1382,7 @@ function infoPopoverHtml() {
 
 /* Fills one menu of one toolbar. A menu whose content did not change is left
    alone, so a poll tick never replaces the control the reader is on; when it
-   did change, focus goes back to the same place in it. */
+   did change, focus and scroll go back to the same place in it. */
 function fillToolbarMenu(tab, name) {
   const slot = state.toolbarEls[tab]?.querySelector(`[data-tb-menu="${name}"]`);
   if (!slot) return;
@@ -1330,9 +1392,12 @@ function fillToolbarMenu(tab, name) {
   if (slot.dataset.sig === signature) return;
   const controls = () => [...slot.querySelectorAll("input, button")];
   const at = slot.contains(document.activeElement) ? controls().indexOf(document.activeElement) : -1;
+  const scrolled = () => [...slot.querySelectorAll(".cu-filter-panel, .cu-filter-options")];
+  const tops = scrolled().map((list) => list.scrollTop);
   slot.innerHTML = html;
   slot.dataset.sig = signature;
   if (at >= 0) controls()[at]?.focus({ preventScroll: true });
+  scrolled().forEach((list, i) => { list.scrollTop = tops[i] || 0; });
 }
 
 function refreshOpenMenus() {
@@ -1460,9 +1525,6 @@ async function startJobNow(endpoint, type, { includeArchive = false } = {}) {
       // Fresh results, and the box said keep them: show them without a check.
       state.checkJobId = state.cachedJobId;
       state.pageOffset = 0;
-      state.checkFacets = { modelTypes: [], baseModels: [] };
-      state.facets = mergedFacets();
-      renderFilters();
       await loadResultPage(true);
       renderCacheInfo();
       clearError();
@@ -1497,9 +1559,7 @@ async function startJobNow(endpoint, type, { includeArchive = false } = {}) {
       state.resultItems = [];
       state.resultTotal = 0;
       state.resultOffset = 0;
-      state.checkFacets = { modelTypes: [], baseModels: [] };
-      state.facets = mergedFacets();
-      renderFilters();
+      // The filter options stay until the new check brings its own: without options the ticks are lost.
     }
     renderResults();
     updateProgress(0, 0, true);
@@ -1554,11 +1614,12 @@ function pollJob(jobId) {
   // Download records seen as done, so the list reloads once per finished download.
   let seenDone = null;
   let consecutiveFailures = 0;
+  let retryAt = 0;
   // A slow tick must not overlap the next one: two ticks can both see the
   // job finish and run the completion path twice.
   let tickInFlight = false;
   state.pollTimer = setInterval(async () => {
-    if (tickInFlight) return;
+    if (tickInFlight || Date.now() < retryAt) return;
     tickInFlight = true;
     try {
       const job = await getJson(`/warp-studio/updater/jobs/${jobId}`);
@@ -1704,6 +1765,7 @@ function pollJob(jobId) {
         }
       }
     } catch (error) {
+      if (state.currentJobId && state.currentJobId !== jobId) return; // as above: a new job owns the state
       if (isLostJobError(error)) {
         // A 404 for the job means the server came back without it.
         await recoverFromLostJob();
@@ -1714,24 +1776,32 @@ function pollJob(jobId) {
         setStatus(`Reconnecting... (Attempt ${consecutiveFailures}/5)`, "error");
         return;
       }
+      if (state.rootEl?.isConnected) {
+        // The job may well be running: this same timer keeps asking, less often.
+        retryAt = Date.now() + RETRY_MS;
+        setStatus(`Lost contact with the server (${error.message}). Trying again every ${RETRY_MS / 1000} seconds.`, "error");
+        return;
+      }
+      // The panel is closed: stop asking.
       clearInterval(state.pollTimer);
       state.pollTimer = null;
       clearCurrentJob();
-      // Forget the result ids too, so reopening the tab reloads from the
-      // cache instead of asking a restarted server for a job it never had.
+      // Forget the result ids too, so reopening the tab asks the server for its running
+      // job and the last check instead of a job a restarted server never had.
       state.checkJobId = null;
       state.cachedJobId = null;
       resetEta();
       updateProgress(0, 0, false);
       updateControlButtons();
-      setStatus(`Lost contact with the server (${error.message}). Reopen the panel to reload results.`, "error");
+      clearError();
     } finally {
       tickInFlight = false;
     }
   }, POLL_MS);
 }
 
-async function loadResultPage(force, { quiet = false } = {}) {
+/* `find`: a model id, for the page its card is on. True once a page is drawn. */
+async function loadResultPage(force, { quiet = false, find = "" } = {}) {
   const requestSeq = ++state.resultRequestSeq;
   // The Rename and Gallery views have no result pages; switching back loads
   // them. The Updates and Issues counts (and their filter options) still load.
@@ -1749,10 +1819,11 @@ async function loadResultPage(force, { quiet = false } = {}) {
     state.resultTotal = 0;
     state.resultOffset = 0;
     renderResults();
-    return;
+    return true;
   }
   // A refresh during a check is quiet: the thin bar stays off, so nothing twitches.
   if (!quiet) setLoading("results", true);
+  const jobId = state.checkJobId;
   try {
     const query = new URLSearchParams({
       offset: String(state.pageOffset),
@@ -1767,7 +1838,8 @@ async function loadResultPage(force, { quiet = false } = {}) {
     const filters = filterParams();
     for (const [key, value] of filters) query.append(key, value);
     for (const key of state.collapsed) query.append("collapsed", key);
-    const data = await getJson(`/warp-studio/updater/jobs/${state.checkJobId}/items?${query.toString()}`);
+    if (find) query.append("find", find);
+    const data = await getJson(`/warp-studio/updater/jobs/${jobId}/items?${query.toString()}`);
     if (requestSeq !== state.resultRequestSeq) return;
     state.resultItems = Array.isArray(data.items) ? data.items : [];
     state.resultTotal = Number(data.totalItems || 0);
@@ -1789,16 +1861,17 @@ async function loadResultPage(force, { quiet = false } = {}) {
     // so fetch it again under the one the menus now show.
     if (JSON.stringify(filterParams()) !== JSON.stringify(filters)) {
       state.pageOffset = 0;
-      await loadResultPage(true, { quiet });
-      return;
+      return await loadResultPage(true, { quiet, find });
     }
     if (state.resultTotal > 0 && state.resultOffset >= state.resultTotal) {
       state.pageOffset = Math.max(0, Math.floor((state.resultTotal - 1) / state.pageSize) * state.pageSize);
-      await loadResultPage(true, { quiet });
-      return;
+      return await loadResultPage(true, { quiet, find });
     }
     renderResults();
+    return true;
   } catch (error) {
+    // Asked about an old check: its loss says nothing of the one shown now.
+    if (requestSeq !== state.resultRequestSeq || jobId !== state.checkJobId) return;
     if (isLostJobError(error)) {
       await recoverFromLostJob();
       return;
@@ -2227,7 +2300,8 @@ function setRowAsking(path, ask) {
   }
 }
 
-async function onRowDelete(path) {
+/* `presses` is the click event's detail: 2 or more for a double-click, 0 for a key. */
+async function onRowDelete(path, presses) {
   const ask = rowAsking.get(path);
   if (!path || ask === "deleting") return;
   if (ask !== "confirming") {
@@ -2238,6 +2312,8 @@ async function onRowDelete(path) {
     );
     return;
   }
+  // The second half of a double-click came before the question could be read: it is no answer.
+  if (presses > 1) return;
   setRowAsking(path, "deleting");
   let failure = "";
   try {
@@ -2534,8 +2610,15 @@ function renderViewSwitch() {
   // Rename counts the models with a new name to apply, under the same filters.
   const renameCount = state.renameView?.count?.();
   counts.rename = renameCount;
-  state.viewSwitchEl.innerHTML = galleryTab + checkTabs
+  const html = galleryTab + checkTabs
     + tab("rename", "Rename", "Rename your model files after their Civitai releases", renameCount != null);
+  // Drawn only when it changed, and focus goes back to the tab that had it.
+  const el = state.viewSwitchEl;
+  if (el.dataset.sig === html) return;
+  const held = el.contains(document.activeElement) ? document.activeElement.dataset.view : "";
+  el.innerHTML = html;
+  el.dataset.sig = html;
+  if (held) el.querySelector(`[data-view="${held}"]`)?.focus({ preventScroll: true });
 }
 
 /* Show the selected view's pane; the Rename view loads its state when shown.
@@ -2832,12 +2915,13 @@ async function onReleaseDownload(acts, slot) {
     await startDownload(payload, slot.dlKey);
     return;
   }
-  // The row may have been redrawn meanwhile: its slot is found again by its key. A row
-  // gone from the page (another page, a new check) picks nothing: Download asks again.
+  // The row may have been redrawn meanwhile: its slot is found again by its key. A row gone
+  // from the page (another page, a new check) or hidden (another tab, the panel closed) picks
+  // nothing: Download asks again.
   const now = acts.isConnected
     ? acts
     : state.resultsEl?.querySelector(`.cu-u-acts[data-dl-key="${CSS.escape(slot.dlKey)}"]`);
-  if (!now) return;
+  if (!now?.getClientRects().length) return;
   openFileMenu(now.querySelector('[data-dl-action="download"]') || now, listing, (fileId) =>
     startDownload({ ...payload, fileId }, slot.dlKey),
   );
@@ -3015,9 +3099,7 @@ function renderSubgroupHead(sub, collapsed, continued) {
 }
 
 function matureNoticeText() {
-  if (state.matureMode !== "hide" || !state.matureHidden) return "";
-  const word = state.matureHidden === 1 ? "model" : "models";
-  return `${state.matureHidden} mature ${word} hidden — change this in Settings → Warp Studio → Civitai General.`;
+  return state.matureMode === "hide" ? matureNotice(state.matureHidden) : "";
 }
 
 function renderMatureNotice(text) {
@@ -3039,6 +3121,7 @@ function onMatureModeChanged() {
   state.pageOffset = 0;
   loadResultPage(true);
   state.renameView?.render();
+  if (state.galleryLoaded) state.galleryView?.rerender();
 }
 
 /* A thin moving bar under the tabs while results load (Updates, Issues or Rename). */
@@ -3093,14 +3176,14 @@ function sharedFilter() {
   return { types: pick(state.filterTypes, state.facets.modelTypes), bases: pick(state.filterBases, state.facets.baseModels) };
 }
 
-async function onFiltersChanged() {
+async function onFiltersChanged({ find = "" } = {}) {
   state.pageOffset = 0;
   renderFilters();
   // The Rename list (and so its tab count) follows the filters even while hidden.
   state.renameView?.render();
   if (state.galleryLoaded) state.galleryView?.render();
   if (state.resultMode === "rename" || state.resultMode === "gallery") await loadModeCounts();
-  else await loadResultPage(true);
+  else await loadResultPage(true, { find });
 }
 
 /* The Updates and Issues counts under the filters, while Rename is shown. */
@@ -3161,17 +3244,8 @@ function carryAllSelectionForward(selectionKey, previousOptions, nextOptions) {
    date (dashed badge); a permanent paywall has none (solid badge). Civitai's
    public API gives no price. */
 function renderPaidBadge(version) {
-  if (version.paid === "permanent") {
-    return `<span class="cu-buzz" data-paid="permanent" title="Costs Buzz to download, with no free date.">Buzz \u00b7 always</span>`;
-  }
-  if (version.paid !== "early") return "";
-  const ends = version.paidUntil ? new Date(version.paidUntil) : null;
-  if (!ends || Number.isNaN(ends.getTime())) {
-    return `<span class="cu-buzz" data-paid="early" title="Early access: costs Buzz to download for now. Civitai gives no end date.">Buzz \u00b7 early</span>`;
-  }
-  const days = Math.max(1, Math.ceil((ends.getTime() - Date.now()) / 86400000));
-  const title = `Early access: costs Buzz to download until ${shortDate(version.paidUntil)}, free after that.`;
-  return `<span class="cu-buzz" data-paid="early" title="${escapeHtml(title)}">Buzz \u00b7 ${days}d left</span>`;
+  const chip = paidChip(version, { formatDate: shortDate });
+  return chip ? `<span class="cu-buzz" data-paid="${chip.kind}" title="${escapeHtml(chip.title)}">${escapeHtml(chip.short)}</span>` : "";
 }
 
 function filterParams() {
@@ -3362,7 +3436,6 @@ function updateProgress(current, total, visible) {
    result for a few seconds. An error stays, in the error colour, until the next
    job starts or it is dismissed. The last check's facts are behind the ⓘ. */
 function setStatus(message, level = "info") {
-  state.statusText = message;
   if (level === "error") state.errorText = message;
   else state.jobText = message;
   paintStatus();
@@ -3866,7 +3939,7 @@ function injectStyles() {
   const style = document.createElement("style");
   style.id = "ws-updater-styles";
   style.textContent = `
-    @import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Space+Grotesk:wght@500;700&display=swap");
+    ${FONT_FACES}
 
     ${fieldStyles(WIDE_SETTINGS, MEDIUM_SETTINGS)}
 
@@ -4094,18 +4167,6 @@ function injectStyles() {
       background: var(--cu-raise);
       border-color: var(--cu-seam-strong);
       color: var(--cu-bone);
-    }
-
-    .cu-btn-danger {
-      background: transparent;
-      border-color: rgba(255, 75, 62, 0.35);
-      color: var(--cu-red-soft);
-    }
-
-    .cu-btn-danger:hover {
-      background: var(--cu-red-dim);
-      border-color: var(--cu-red);
-      color: var(--cu-red-soft);
     }
 
     .cu-btn-sm {
@@ -5295,23 +5356,11 @@ function injectStyles() {
       gap: 6px;
     }
 
-    /* A new version's row is one line: label, date, base, the name, then the download slot and Hide.
-       --lead holds the columns before the name. The actions get what is left after the name's
-       90px; below the width where that is too little, they move under the name, right-aligned. */
-    .cu-versions .cu-ver-row.cu-ver-row-acts {
-      --lead: 76px 60px minmax(0, 72px);
-      grid-template-columns: var(--lead) minmax(0, 1fr) fit-content(max(0px, calc(100cqw - 322px)));
-    }
-
     /* The sidebar is not the viewport: adapt columns to the panel width. */
 
     @container cu-root (max-width: 430px) {
       .cu-versions .cu-ver-row {
         grid-template-columns: 76px 60px minmax(0, 1fr);
-      }
-
-      .cu-versions .cu-ver-row.cu-ver-row-acts {
-        --lead: 76px 60px;
       }
 
       .cu-versions .cu-ver-base {
@@ -5324,26 +5373,8 @@ function injectStyles() {
         grid-template-columns: 76px minmax(0, 1fr);
       }
 
-      .cu-versions .cu-ver-row.cu-ver-row-acts {
-        --lead: 76px;
-      }
-
       .cu-versions .cu-ver-date {
         display: none;
-      }
-    }
-
-    @container cu-vers (max-width: 467px) {
-      .cu-versions .cu-ver-row.cu-ver-row-acts {
-        grid-template-columns: var(--lead) minmax(0, 1fr);
-        row-gap: 3px;
-      }
-
-      .cu-versions .cu-ver-row-acts .cu-ver-acts {
-        grid-column: 1 / -1;
-        grid-row: 2;
-        justify-self: end;
-        max-width: 100%;
       }
     }
 
@@ -5543,21 +5574,6 @@ function injectStyles() {
       border-bottom-color: var(--cu-dust);
     }
 
-    .cu-access-badge {
-      font-family: var(--cu-mono);
-      font-size: 8.5px;
-      font-weight: 500;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--cu-amber);
-      background: rgba(210, 162, 76, 0.08);
-      border: 1px solid rgba(210, 162, 76, 0.3);
-      border-radius: 3px;
-      padding: 1px 5px;
-      white-space: nowrap;
-      flex: 0 0 auto;
-    }
-
     /* Self-contained (no panel tokens) so it also renders in the lightbox. */
 
     .cu-buzz {
@@ -5599,34 +5615,12 @@ function injectStyles() {
       transition: color 0.15s ease, border-color 0.15s ease;
     }
 
-    /* Download/Replace and Hide sit at the right end of the row; the name gives way to them. */
-    .cu-ver-acts {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 6px;
-      height: 22px;
-      min-width: 0;
-      flex: 0 1 auto;
-    }
-
-    /* The actions never take more than 46% of the row (fit-content above): a long
-       note gives way with an ellipsis, so the version name keeps some characters. */
+    /* One slot, one width: every state fits two icon buttons, or the percentage and a button. */
     .cu-dl {
       display: block;
       width: 72px;
       height: 22px;
       flex: 0 0 72px;
-    }
-
-    /* One slot, one width: every state fits two icon buttons, or the percentage and a button. */
-    .cu-slot {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 4px;
-      width: 100%;
-      height: 22px;
     }
 
     .cu-icon-btn {
@@ -5756,41 +5750,6 @@ function injectStyles() {
       position: relative;
     }
 
-    .cu-ver-fail {
-      position: absolute;
-      inset: 0;
-      display: none;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      line-height: 22px;
-      color: var(--cu-red-soft);
-    }
-
-    .cu-ver-row[data-dl-warn="1"] .cu-ver-main > :not(.cu-ver-fail),
-    .cu-ver-row[data-dl-state="error"] .cu-ver-main > :not(.cu-ver-fail) {
-      visibility: hidden;
-    }
-
-    .cu-ver-row[data-dl-warn="1"] .cu-ver-fail {
-      display: block;
-      color: var(--cu-amber);
-    }
-
-    .cu-ver-row[data-dl-state="error"] .cu-ver-fail {
-      display: block;
-    }
-
-    .cu-dl-note {
-      font-family: var(--cu-mono);
-      font-size: 9.5px;
-      color: var(--cu-dust);
-      white-space: nowrap;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
     .cu-inline-btn:hover {
       border-color: var(--cu-dust);
       color: var(--cu-bone);
@@ -5872,14 +5831,6 @@ function injectStyles() {
       font-size: 11.5px;
       cursor: pointer;
       margin: 4px 0;
-    }
-
-    .cu-option-hint {
-      margin: -2px 0 4px 0;
-      padding-left: 22px;
-      font-size: 10.5px;
-      color: var(--cu-dust);
-      line-height: 1.3;
     }
 
     .cu-settings-body {
@@ -6065,9 +6016,6 @@ function injectStyles() {
     .cu-g .cu-g-band-head:hover .cu-group-name { color: #ffffff; }
     .cu-g-band:not([data-workflow="true"]) .cu-g-fit { visibility: hidden; }
     .cu-g-band[data-folded] .cu-g-grid { display: none; }
-    .cu-g-mark { position: absolute; top: 52px; right: 6px; box-sizing: border-box; display: none; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 10px; border: 1px solid rgba(147, 181, 120, 0.55); background: rgba(19, 19, 22, 0.88); color: var(--cu-moss); font-size: 11px; line-height: 1; pointer-events: none; }
-    .cu-g-mark[data-mark] { display: flex; }
-    .cu-g-mark[data-mark="parked"] { border-color: var(--cu-seam-strong); color: var(--cu-dust); }
     .cu-g-card[data-mark="on"] .cu-g-pick { border-color: rgba(147, 181, 120, 0.55); }
     .cu-g-layer { position: absolute; inset: 0 0 auto 0; aspect-ratio: 3 / 4; pointer-events: none; }
     /* The versions pill matches the type pill; its list is the panel's own menu. */
@@ -6174,6 +6122,8 @@ function injectStyles() {
       font: inherit;
       text-align: left;
       overflow: hidden;
+      /* Off screen it is not drawn: a search over thousands of cards stays quick. */
+      content-visibility: auto;
       transition: border-color 0.15s ease;
     }
 
@@ -6199,6 +6149,12 @@ function injectStyles() {
       width: 100%;
       height: 100%;
       object-fit: cover;
+    }
+
+    /* Mature: the picture only; what lies over it stays readable. */
+    .cu-g-card[data-mature="blur"] .cu-g-thumb img {
+      filter: blur(16px) saturate(0.6);
+      transform: scale(1.12);
     }
 
     .cu-g-noimg {
@@ -6535,8 +6491,9 @@ function injectStyles() {
     }
 
     /* ---- Motion ----
-       Three moments only: results arriving, a card settling from provisional
-       to checked, and a caret turning. Nothing else moves. */
+       Four moments only: results arriving, a card settling from provisional
+       to checked, the card Show in Updates leads to, and a caret turning.
+       Nothing else moves. */
 
     @keyframes cu-rise {
       from { opacity: 0; transform: translateY(6px); }
@@ -6562,6 +6519,14 @@ function injectStyles() {
     .cu-item.cu-settled {
       animation: cu-rise 220ms cubic-bezier(0.2, 0.7, 0.3, 1) backwards,
                  cu-settle 900ms ease-out 220ms backwards;
+    }
+
+    @keyframes cu-found {
+      0%, 40% { border-color: var(--cu-red); background: rgba(255, 75, 62, 0.07); }
+    }
+
+    .cu-results .cu-item.cu-u-card.cu-found {
+      animation: cu-found 1800ms ease-out;
     }
 
     @keyframes cu-ignite {

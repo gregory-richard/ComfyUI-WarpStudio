@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -276,7 +277,7 @@ class RenameStoreTests(unittest.TestCase):
                     {"kind": "trash", "from": "c.safetensors", "to": None, "entry": "e2"},
                 ]
             )
-            journal.mark_done(0)
+            journal.mark_done_many([0])
 
             pending = RenameJournal(data_dir).pending()
             self.assertIsNotNone(pending)
@@ -285,26 +286,114 @@ class RenameStoreTests(unittest.TestCase):
             self.assertIs(True, pending["steps"][0]["done"])
             self.assertIs(False, pending["steps"][1]["done"])
 
-            journal.mark_done(1)
+            journal.mark_done_many([1])
             self.assertIsNone(journal.pending())
             journal.clear()
             self.assertIsNone(journal.pending())
             self.assertIsNone(RenameJournal(data_dir).pending())
+            self.assertEqual([], list(data_dir.iterdir()))
 
-    def test_journal_mark_done_many_writes_once(self) -> None:
+    def test_journal_marks_are_appended_and_never_rewrite_the_plan(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             data_dir = Path(tmpdir)
             journal = RenameJournal(data_dir)
             journal.begin([{"kind": "rename", "from": f"a{n}", "to": f"b{n}", "entry": "e"} for n in range(3)])
-            writes = []
-            real_write = journal._write
-            journal._write = lambda payload, **kwargs: (writes.append(1), real_write(payload, **kwargs))
-            journal.mark_done_many([0, 2])
-            self.assertEqual(1, len(writes))
+            plan = (data_dir / "rename_journal.json").read_bytes()
+            journal.mark_done_many([0, 2], applied=True)
+            marks = data_dir / "rename_journal.done.jsonl"
+            self.assertEqual(1, len(marks.read_text(encoding="utf-8").split()))
             pending = RenameJournal(data_dir).pending()
             self.assertEqual([True, False, True], [step["done"] for step in pending["steps"]])
+            self.assertEqual([True, None, True], [step.get("applied") for step in pending["steps"]])
             journal.mark_done_many([1])
+            self.assertEqual(2, len(marks.read_text(encoding="utf-8").split()))
+            self.assertEqual(plan, (data_dir / "rename_journal.json").read_bytes())
             self.assertIsNone(RenameJournal(data_dir).pending())
+
+    def _marked(self, data_dir: Path) -> list:
+        return [step["done"] for step in RenameJournal(data_dir).pending()["steps"]]
+
+    def test_a_mark_cut_short_is_ignored_and_the_next_one_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            journal = RenameJournal(data_dir)
+            journal.begin([{"kind": "rename", "from": f"a{n}", "to": f"b{n}", "entry": f"e{n}"} for n in range(4)])
+            journal.mark_done_many([0])
+            journal.mark_done_many([1])
+            marks = data_dir / "rename_journal.done.jsonl"
+            whole = marks.read_bytes()
+            first = whole.rindex(b"\n", 0, -1) + 1
+            for cut in range(first, len(whole) - 1, 5):
+                marks.write_bytes(whole[:cut])
+                self.assertEqual([True, False, False, False], self._marked(data_dir), cut)
+            RenameJournal(data_dir).mark_done_many([2])
+            self.assertEqual([True, False, True, False], self._marked(data_dir))
+            # What a power loss can leave at the end of a file.
+            with open(marks, "ab") as handle:
+                handle.write(b"\0" * 40)
+            RenameJournal(data_dir).mark_done_many([3])
+            self.assertEqual([True, False, True, True], self._marked(data_dir))
+
+    def test_marks_of_another_run_or_an_older_plan_do_not_count(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            steps = [{"kind": "rename", "from": f"a{n}", "to": f"b{n}", "entry": f"e{n}"} for n in range(3)]
+            marks = data_dir / "rename_journal.done.jsonl"
+            journal = RenameJournal(data_dir)
+            journal.begin(steps)
+            journal.mark_done_many([0, 1])
+            old = marks.read_bytes()
+            journal.keep_only([1, 2])
+            self.assertFalse(marks.exists())
+            marks.write_bytes(old)  # stopped before that file went
+            self.assertEqual([False, False], self._marked(data_dir))
+            journal.clear()
+            marks.write_bytes(old)
+            self.assertIsNone(RenameJournal(data_dir).pending())
+            with mock.patch("os.unlink", side_effect=OSError("held")):
+                journal.begin(steps)
+            self.assertEqual([False] * 3, self._marked(data_dir))
+
+    def test_a_journal_whose_marks_cannot_be_read_is_unavailable(self) -> None:
+        # Without its marks, a run half done would look not started.
+        with tempfile.TemporaryDirectory() as tmpdir, redirect_stdout(StringIO()) as printed:
+            data_dir = Path(tmpdir)
+            RenameJournal(data_dir).begin([{"kind": "rename", "from": "a", "to": "b", "entry": "a"}])
+            (data_dir / "rename_journal.done.jsonl").mkdir()
+            with mock.patch("time.sleep"):
+                journal = RenameJournal(data_dir)
+            self.assertIn("rename_journal.done.jsonl", printed.getvalue())
+            self.assertIsNone(journal.pending())
+            with self.assertRaises(OSError):
+                journal.begin([])
+            journal.clear()
+            self.assertTrue((data_dir / "rename_journal.json").exists())
+
+    def test_a_journal_another_program_holds_for_a_moment_is_written_all_the_same(self) -> None:
+        def held(real, times=2):
+            left = [times]
+
+            def call(*args, **kwargs):
+                if left[0]:
+                    left[0] -= 1
+                    raise PermissionError(13, "in use")
+                return real(*args, **kwargs)
+
+            return call
+
+        with tempfile.TemporaryDirectory() as tmpdir, mock.patch("time.sleep"):
+            data_dir = Path(tmpdir)
+            journal = RenameJournal(data_dir)
+            with mock.patch("os.replace", side_effect=held(os.replace)):
+                journal.begin([{"kind": "rename", "from": f"a{n}", "to": f"b{n}", "entry": f"e{n}"} for n in range(2)])
+            with mock.patch("comfy_updater.rename_store.open", held(open), create=True):
+                journal.mark_done_many([0])
+            self.assertEqual([True, False], self._marked(data_dir))
+            with mock.patch("os.unlink", side_effect=held(os.unlink)):
+                journal.clear()
+            self.assertEqual([], list(data_dir.iterdir()))
+            with mock.patch("os.replace", side_effect=held(os.replace, 1000)), self.assertRaises(PermissionError):
+                journal.begin([])
 
     def test_journal_keep_only_keeps_the_run_id(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -327,8 +416,6 @@ class RenameStoreTests(unittest.TestCase):
             text = (data_dir / "rename_journal.json").read_text(encoding="utf-8")
             self.assertNotIn("\n", text)
             self.assertNotIn(": ", text)
-            journal.mark_done(0)
-            self.assertNotIn("\n", (data_dir / "rename_journal.json").read_text(encoding="utf-8"))
 
     def test_journal_keeps_delete_and_suffix(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -364,7 +451,7 @@ class RenameStoreTests(unittest.TestCase):
             journal = RenameJournal(Path(tmpdir))
             journal.begin([{"kind": "rename", "from": f"a{n}", "to": f"b{n}", "entry": f"e{n}"} for n in range(3)])
             with mock.patch("os.fsync") as fsync:
-                journal.mark_done(0)
+                journal.mark_done_many([0])
             self.assertEqual(1, fsync.call_count)
             with mock.patch("os.fsync") as fsync:
                 journal.mark_done_many([1, 2])

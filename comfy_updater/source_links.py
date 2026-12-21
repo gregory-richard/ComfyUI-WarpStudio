@@ -9,11 +9,12 @@ the very file before it is written into the info file. Later scans keep it
 """
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from .base_types import type_of
 from .civitai_client import CivitaiRequestError
@@ -21,7 +22,9 @@ from .fallback_hf import HF_BASE_NAMES, pick_repo_image
 from .fallback_http import save_preview_png
 from .fallback_types import SourceUnavailable
 from .preview_fallback import MAX_DOWNLOAD_IMAGE_BYTES, SOURCE_TAG
-from .sidecar import stored_sha256, write_json
+from .sidecar import write_json
+
+logger = logging.getLogger(__name__)
 
 HF_SITE = "https://huggingface.co"
 # ComfyUI's own repackaging of official models: looked in for every file.
@@ -84,7 +87,7 @@ def parse_source_url(url: str) -> dict | None:
         path = ""
         # /owner/repo/blob|resolve/<revision>/<path>
         if len(segments) >= 5 and segments[2] in ("blob", "resolve"):
-            path = "/".join(segments[4:])
+            path = unquote("/".join(segments[4:]))  # the repo lists its files unquoted
         return {"source": "huggingface", "repo": f"{owner}/{name}", "path": path}
     return None
 
@@ -455,6 +458,15 @@ def hf_info(http, target: dict, sha: str, file_name: str) -> tuple[dict, str]:
     return info, image_url
 
 
+def _swap_preview(tmp: Path, preview_path: Path) -> None:
+    """Put the new picture in place; the old one stays while another program has it open."""
+    try:
+        tmp.replace(preview_path)
+    except OSError as exc:
+        logger.warning("Could not replace %s: %s", preview_path, exc)
+        tmp.unlink(missing_ok=True)
+
+
 def write_link(
     *, client, http, target: dict, sha: str, url: str, info_path: Path, preview_path: Path, file_name: str
 ) -> dict:
@@ -475,7 +487,7 @@ def write_link(
                 else client.download_image_as_png(first["url"], tmp)
             )
             if ok and tmp.exists():
-                tmp.replace(preview_path)
+                _swap_preview(tmp, preview_path)
             else:
                 tmp.unlink(missing_ok=True)
         return info
@@ -489,13 +501,9 @@ def write_link(
         if data:
             tmp = preview_path.with_suffix(".tmp.png")
             if save_preview_png(data, tmp):
-                tmp.replace(preview_path)
+                _swap_preview(tmp, preview_path)
             tmp.unlink(missing_ok=True)
     return info
-
-
-def known_sha(info: dict | None) -> str:
-    return stored_sha256(info)
 
 
 def as_payload(entries: list[dict]) -> list[dict[str, Any]]:

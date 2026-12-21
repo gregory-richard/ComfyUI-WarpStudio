@@ -438,7 +438,7 @@ class ModelActionsTests(_Library):
         )
 
     @mock.patch("comfy_updater.rename_store.type_of", return_value=None)
-    def test_a_new_base_takes_the_ais_code_its_own_folder_and_says_so(self, _type_of) -> None:
+    def test_a_new_base_takes_the_tag_of_its_rule_its_own_folder_and_says_so(self, _type_of) -> None:
         other = self.tmp / "other-data"
         other.mkdir()
         base_codes = BaseCodeStore(other)
@@ -447,12 +447,12 @@ class ModelActionsTests(_Library):
 
         request = self.run_one(self.updates_request(), base_codes=base_codes)
 
-        weights = self.root / "illx" / "maker - glow - v2 (illx).safetensors"
+        weights = self.root / "illustrious" / "maker - glow - v2 (illustrious).safetensors"
         self.assertEqual(weights.read_bytes(), BODY)
-        self.assertTrue((self.root / "illx" / "maker - glow - v2 (illx).civitai.info").is_file())
+        self.assertTrue((self.root / "illustrious" / "maker - glow - v2 (illustrious).civitai.info").is_file())
         self.assertEqual(request.file_name, weights.name)
-        self.assertEqual(request.warnings, ["New base model Illustrious: its files get the code illx."])
-        self.assertEqual(base_codes.code("Illustrious"), "illx")
+        self.assertEqual(request.warnings, ["New base model Illustrious: its files get the code illustrious."])
+        self.assertEqual(base_codes.code("Illustrious"), "illustrious")
         self.assertEqual([item["modelPath"] for item in self.job.items], [str(self.v1), str(weights)])
 
     @mock.patch("comfy_updater.rename_store.type_of", return_value=None)
@@ -467,7 +467,7 @@ class ModelActionsTests(_Library):
         with self.assertRaises(DownloadError):
             self.run_one(self.updates_request(), base_codes=base_codes)
 
-        self.assertFalse((self.root / "illx").exists())
+        self.assertFalse((self.root / "illustrious").exists())
         self.assertIsNone(base_codes.code("Illustrious"))
 
     def test_a_stored_name_names_the_download_without_the_ai(self) -> None:
@@ -506,6 +506,12 @@ class ModelActionsTests(_Library):
 
         self.assertEqual(request.file_name, "glowV2.safetensors")
         self.assertTrue((self.ill / "glowV2.safetensors").is_file())
+
+    def test_without_a_name_the_base_the_versions_own_name_writes_out_gives_the_folder(self) -> None:
+        self.client.versions["202"] = version_202(name="v2.0 Ideogram4.6", baseModel="Other")
+        self.run_one(self.updates_request())
+        self.assertTrue((self.root / "ideogram-4.6" / "glowV2.safetensors").is_file())
+        self.assertFalse((self.root / "other").exists())
 
     def test_a_release_without_a_stored_name_is_named_by_the_ai(self) -> None:
         self.generator = FakeGenerator(ANSWER)
@@ -1039,6 +1045,14 @@ class ModelActionsTests(_Library):
         self.assertEqual(str(caught.exception), "Civitai no longer has this file.")
         self.assertEqual(self.session.calls, [])
 
+    def test_a_gallery_file_civitais_scan_flagged_is_refused(self) -> None:
+        self.make_info_only()
+        self.client.versions["201"] = version_201(files=[dict(v1_file(), virusScanResult="Danger")])
+        with self.assertRaises(DownloadError) as caught:
+            self.run_one(self.gallery_request())
+        self.assertEqual("Civitai's scan flagged this file.", str(caught.exception))
+        self.assertEqual(self.session.calls, [])
+
     def test_a_gallery_download_whose_weights_are_back_is_refused(self) -> None:
         with self.assertRaises(DownloadError) as caught:
             self.run_one(self.gallery_request())
@@ -1144,6 +1158,15 @@ class NewModelDownloadTests(_Library):
         self.client.versions["202"] = version
         self.client.models["101"]["modelVersions"][0] = version
         self.run_one(self.new_request(new_name={**self.name, "baseModel": "Illustrious"}))
+        self.assertIsNone(self.base_codes.code("Demo Base 9"))
+
+    def test_a_tag_the_versions_name_gave_is_not_learned_for_the_listings(self) -> None:
+        # Started before the box had a name: only the tag it showed, and that came from the version's name.
+        version = version_202(name="v2 Ideogram4.6", baseModel="Demo Base 9")
+        self.client.versions["202"] = version
+        self.client.models["101"]["modelVersions"][0] = version
+        self.run_one(self.new_request(new_name={"tag": "ideogram-4.6", "own": None}))
+        self.assertTrue((self.ill / "maker - glow - v2 ideogram4.6 (ideogram-4.6).safetensors").is_file())
         self.assertIsNone(self.base_codes.code("Demo Base 9"))
 
     def test_a_folder_renamed_while_it_waited_is_not_made_again(self) -> None:

@@ -27,6 +27,8 @@ _WILDCARD_HOSTS = {"0.0.0.0", "::"}
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 _HEADER_LIMIT = 100 * 1024 * 1024
 _REQUEST_TIMEOUT = 30
+# In a row, before a naming job is given up and taken out of the queue.
+_MAX_FAILED_POLLS = 3
 
 # A tensor name that only the language models Generate Text can run carry.
 _QWEN35_KEY = re.compile(r"^model\.language_model\.layers\.0\.linear_attn\.A_log$")  # Qwen3.5 and 3.8
@@ -69,19 +71,21 @@ def comfy_base_url(listen: Optional[str] = None, port: Optional[int] = None, tls
 
 
 def _default_opener(base_url: str):
-    """urlopen, or for https on a loopback address one that skips certificate checks.
+    """An opener that never goes through a proxy: the server is this ComfyUI itself.
 
-    The loopback server is this ComfyUI process itself, whose --tls-certfile is
-    usually self-signed or names another host; any other https host keeps
-    normal verification.
+    With HTTP_PROXY set, the proxy got the whole naming prompt and could not reach
+    127.0.0.1 anyway. For https on a loopback address certificate checks are
+    skipped too: the --tls-certfile is usually self-signed or names another host.
+    Any other https host keeps normal verification.
     """
+    handlers: list = [urllib.request.ProxyHandler({})]
     parts = urlsplit(base_url)
     if parts.scheme == "https" and (parts.hostname or "").lower() in _LOOPBACK_HOSTS:
         context = ssl.create_default_context()
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
-        return urllib.request.build_opener(urllib.request.HTTPSHandler(context=context)).open
-    return urllib.request.urlopen
+        handlers.append(urllib.request.HTTPSHandler(context=context))
+    return urllib.request.build_opener(*handlers).open
 
 
 def build_graph(
@@ -182,6 +186,7 @@ class ComfyTextGenerator:
         deadline: Optional[float] = None
         seen_queued = False
         missing_polls = 0
+        failed_polls = 0
         url = f"{self.base_url}/history/{prompt_id}"
         while True:
             if self.should_stop is not None and self.should_stop():
@@ -191,7 +196,14 @@ class ComfyTextGenerator:
                 with self.opener(url, timeout=_REQUEST_TIMEOUT) as response:
                     history = json.loads(response.read())
             except (urllib.error.URLError, OSError, ValueError) as exc:
-                raise NamingModelError(f"ComfyUI history could not be read: {exc}") from exc
+                # One slow answer is no failed job: ComfyUI may be loading a model.
+                failed_polls += 1
+                if failed_polls >= _MAX_FAILED_POLLS:
+                    self._withdraw(prompt_id)  # or it would hold up the user's own jobs
+                    raise NamingModelError(f"ComfyUI history could not be read: {exc}") from exc
+                time.sleep(self.poll_seconds)
+                continue
+            failed_polls = 0
             entry = history.get(prompt_id) if isinstance(history, dict) else None
             status = (entry or {}).get("status") or {}
             if status.get("completed") is not None:

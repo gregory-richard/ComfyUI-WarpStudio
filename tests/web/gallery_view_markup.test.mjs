@@ -29,6 +29,7 @@ const ui = (fields) => ({ mark: null, versions: 1, versionLabel: "v1", ...fields
 
 const model = (fields) => ({
   key: "pony/maker - glow - v1 (pony).safetensors",
+  card: "loras:pony/maker - glow - v1 (pony).safetensors",
   title: "Glow",
   creator: "maker",
   detail: "v1 · Pony",
@@ -46,11 +47,19 @@ test("cardHtml escapes an HTML title", () => {
   assert.ok(!html.includes("<img"));
 });
 
+test("cardHtml blurs only when asked to", () => {
+  const blurred = (options) =>
+    cardHtml(model(), ui(options), escapeHtml).includes('data-mature="blur"');
+  assert.equal(blurred({ blur: true }), true);
+  assert.equal(blurred({ blur: false }), false);
+  assert.equal(blurred({}), false);
+});
+
 test("cardHtml escapes every other field too", () => {
   const evil = '"><script>x</script>';
   const html = cardHtml(
     model({
-      key: evil,
+      card: evil,
       creator: evil,
       detail: evil,
       stem: evil,
@@ -157,7 +166,7 @@ test("cardHtml marks the card, and its Add slot is there either way", () => {
   const on = cardHtml(model(), ui({ mark: "on" }), escapeHtml);
   assert.ok(
     on.includes(
-      'class="cu-g-card" data-g-key="pony/maker - glow - v1 (pony).safetensors" data-mark="on"'
+      'class="cu-g-card" data-g-key="loras:pony/maker - glow - v1 (pony).safetensors" data-mark="on"'
     )
   );
   const none = cardHtml(model(), ui(), escapeHtml);

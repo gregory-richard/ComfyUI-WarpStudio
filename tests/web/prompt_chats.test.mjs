@@ -31,10 +31,10 @@ import {
   recordFailure,
   dropQuestion,
   openQuestion,
-  startLabel,
   startOptions,
   startValue,
-  baseText,
+  failuresOf,
+  shownFailure,
   createChat,
   deleteChat,
   emptyStore,
@@ -330,35 +330,12 @@ test("titleFrom never ends on half an emoji", () => {
   assert.equal(titleFrom("x".repeat(39) + "🦊"), "x".repeat(39));
 });
 
-test("baseText: seed", () => {
-  const chat = createChat(emptyStore(), { id: "c", now: 1, seedPrompt: "SEED" });
-  addVersion(chat, version("v1", 2));
-  assert.equal(baseText(chat, "seed"), "SEED");
-  assert.equal(baseText(chatWith("v1"), "seed"), null);
-});
-
-test("baseText: a version id, including an older one", () => {
-  const chat = chatWith("v1", "v2", "v3");
-  assert.equal(baseText(chat, "v1"), "text v1");
-  assert.equal(baseText(chat, "v2"), "text v2");
-  assert.equal(baseText(chat, "nope"), null);
-});
-
-test("baseText: null means newest, else seed, else nothing", () => {
-  assert.equal(baseText(chatWith("v1", "v2"), null), "text v2");
-  assert.equal(baseText(chatWith("v1", "v2"), undefined), "text v2");
-  const seeded = createChat(emptyStore(), { id: "c", now: 1, seedPrompt: "SEED" });
-  assert.equal(baseText(seeded, null), "SEED");
-  assert.equal(baseText(chatWith(), null), null);
-});
-
 test("a version based on an older one becomes the newest", () => {
   const chat = chatWith("v1", "v2");
   const v3 = addVersion(chat, version("v3", 20, { baseId: "v1" }));
   assert.equal(v3.baseId, "v1");
   assert.equal(v3.n, 3);
-  assert.equal(baseText(chat, null), "text v3");
-  assert.equal(baseText(chat, v3.baseId), "text v1");
+  assert.equal(chat.versions.at(-1), v3);
 });
 
 test("renameChat", () => {
@@ -727,15 +704,6 @@ test("startValue: a draft's choice while it exists, else the newest version, els
   assert.equal(startValue(chat, NEW_PROMPT), NEW_PROMPT);
 });
 
-test("startLabel says where a step started", () => {
-  const chat = createChat(emptyStore(), { id: "c", now: 1 });
-  addVersion(chat, version("v1", 2));
-  assert.equal(startLabel(chat, "v1"), "edit of v1");
-  assert.equal(startLabel(chat, CURRENT_PROMPT), "new prompt");
-  assert.equal(startLabel(chat, null), "new prompt");
-  assert.equal(startLabel(chat, "gone"), "new prompt");
-});
-
 test("a version keeps what the model thought, and an old one has nothing", () => {
   const chat = createChat(emptyStore(), { id: "c", now: 1 });
   assert.equal(addVersion(chat, version("v1", 2, { reasoning: "why" })).reasoning, "why");
@@ -782,6 +750,57 @@ test("clearFailure says whether there was one to clear", () => {
   recordFailure(chat, FAILED, "x", 2);
   assert.equal(clearFailure(chat), true);
   assert.equal(chat.failure, null);
+});
+
+test("a second failure keeps the first behind it, and each leaves on its own", () => {
+  const store = emptyStore();
+  const chat = createChat(store, { id: "c", now: 1 });
+  const requests = () => failuresOf(chat).map((f) => f.request);
+  recordFailure(chat, { request: "one" }, "Timed out", 2);
+  recordFailure(chat, { request: "two" }, "Timed out", 3);
+  recordFailure(chat, { request: "three" }, "Timed out", 4);
+  assert.equal(chat.failure.request, "three");
+  assert.deepEqual(requests(), ["three", "two", "one"]);
+  assert.deepEqual(normalizeStore(JSON.parse(JSON.stringify(store))), store);
+  assert.equal(clearFailure(chat), true);
+  assert.deepEqual(requests(), ["two", "one"]);
+  clearFailure(chat);
+  clearFailure(chat);
+  assert.equal(chat.failure, null);
+  assert.equal(clearFailure(chat), false);
+});
+
+test("the failures a chat keeps are bounded", () => {
+  const chat = createChat(emptyStore(), { id: "c", now: 1 });
+  for (let i = 0; i < 100; i++) recordFailure(chat, { request: `r${i}` }, "x", i);
+  assert.equal(failuresOf(chat).length, 20);
+  assert.equal(chat.failure.request, "r99");
+});
+
+test("an earlier failure still counts as using its version, and forgets one that is gone", () => {
+  const store = emptyStore();
+  const chat = createChat(store, { id: "c", now: 1 });
+  addVersion(chat, version("v1", 2));
+  addVersion(chat, version("v2", 3));
+  recordFailure(chat, { request: "one", baseId: "v1", replaceId: "v2" }, "x", 4);
+  recordFailure(chat, { request: "two", baseId: null }, "x", 5);
+  assert.equal(isUsed(chat, chat.versions[0]), true);
+  chat.versions = [];
+  const [saved] = normalizeStore(JSON.parse(JSON.stringify(store))).chats;
+  assert.equal(failuresOf(saved)[1].baseId, null);
+  assert.equal(failuresOf(saved)[1].replaceId, null);
+});
+
+test("shownFailure: a question comes before a failure it has nothing to do with", () => {
+  const chat = createChat(emptyStore(), { id: "c", now: 1 });
+  assert.equal(shownFailure(chat), null);
+  recordFailure(chat, { request: "one" }, "x", 2);
+  assert.equal(shownFailure(chat), chat.failure);
+  openQuestion(chat, { request: "two" }, "Which one?", 3);
+  assert.equal(shownFailure(chat), null);
+  // The failed answer to that question is what you retry.
+  recordFailure(chat, { request: "two", answer: "this one" }, "x", 4);
+  assert.equal(shownFailure(chat).answer, "this one");
 });
 
 test("normalizeStore keeps a saved failure, and drops a broken one", () => {
@@ -1537,14 +1556,6 @@ test("a Retry's question and failure remember the version they write over", () =
   const [gone] = normalizeStore(JSON.parse(JSON.stringify({ version: 1, chats: [chat] }))).chats;
   assert.equal(gone.pending.replaceId, null);
   assert.equal(gone.failure.replaceId, null);
-});
-
-test("startLabel says which version a Retry writes over", () => {
-  const chat = chatWith("v1", "v2");
-  assert.equal(startLabel(chat, "v1", "v2"), "edit of v1 · retry of v2");
-  assert.equal(startLabel(chat, null, "v2"), "new prompt · retry of v2");
-  assert.equal(startLabel(chat, "v1", "gone"), "edit of v1");
-  assert.equal(startLabel(chat, "v1"), "edit of v1");
 });
 
 test("a Retry's new system prompt takes the place of one no version uses any more", () => {

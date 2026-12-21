@@ -135,6 +135,10 @@ export function versionLabel(entry) {
   return entry.version || cardTitle(entry);
 }
 
+/** A card's own key. The name alone is not enough: checkpoints and
+ *  diffusion_models can each hold a file of that name. */
+export const cardKeyOf = (entry) => `${entry.kind || KIND}:${entry.id}`;
+
 /** Entries of one Civitai model and base as a stack, newest version first.
  *
  * An entry without a model id stands alone. Stacks keep the order in which
@@ -145,7 +149,7 @@ export function stackEntries(entries) {
   for (const entry of entries) {
     const key = entry.model_id
       ? `stack:${entry.kind || KIND}:${entry.model_id}:${groupOf(entry)}`
-      : `file:${entry.id}`;
+      : `file:${cardKeyOf(entry)}`;
     if (!stacks.has(key)) stacks.set(key, { key, members: [] });
     stacks.get(key).members.push(entry);
   }
@@ -273,7 +277,12 @@ export function toggleFolded(stored, base) {
   return list.includes(base) ? list.filter((name) => name !== base) : [...list, base];
 }
 
-const TYPE_LABEL = { loras: "LoRA", models: "Checkpoint", embeddings: "Embedding" };
+const TYPE_LABEL = {
+  loras: "LoRA",
+  checkpoints: "Checkpoint",
+  diffusion_models: "Diffusion model",
+  embeddings: "Embedding",
+};
 
 /** How many bases a model covers besides the card's own, as the Gallery names
  * them (the same filing the bands use). null when no numbers are known. */
@@ -289,6 +298,7 @@ function otherBases(bases, own) {
 
 /** What one card shows. Text is raw; escaping is the view's job.
  *
+ * `key` is the file's name as ComfyUI knows it, `card` the card's own key.
  * `numbers` is the model's Civitai record from the check (see statOf), if any. */
 export function cardModel(entry, numbers = null) {
   const stem = stemOf(entry.id);
@@ -298,6 +308,7 @@ export function cardModel(entry, numbers = null) {
   const image = has && typeof numbers.creatorImage === "string" ? numbers.creatorImage : "";
   return {
     key: entry.id,
+    card: cardKeyOf(entry),
     title: cardTitle(entry),
     kind,
     typeLabel: TYPE_LABEL[kind] || TYPE_LABEL[KIND],
@@ -321,4 +332,17 @@ export function cardModel(entry, numbers = null) {
     stem,
     missing: Boolean(entry.missing),
   };
+}
+
+/** Which of these entries are mature. Civitai marks the model, so when the info file of
+ *  one version says so, every version of that model counts. */
+export function matureTest(entries) {
+  const models = new Set(entries.filter((entry) => entry.nsfw).map((entry) => entry.model_id));
+  return (entry) => Boolean(entry.nsfw || (entry.model_id && models.has(entry.model_id)));
+}
+
+/** The line under a list that says how many models the Mature content setting left out. */
+export function matureNotice(count) {
+  if (!(count > 0)) return "";
+  return `${count} mature ${count === 1 ? "model" : "models"} hidden — change this in Settings → Warp Studio → Civitai General.`;
 }

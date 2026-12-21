@@ -61,7 +61,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
       # ci, not install: the lockfile is committed so a red build means the
       # code changed, the same reason the Python tools above are pinned.
@@ -71,7 +71,7 @@ jobs:
         run: npm run lint
       - name: Check formatting
         run: npm run format:check
-      # Node's own runner, so testing the pure modules costs no dependency.
-      # The files are named rather than globbed: Node 20 takes no globs.
+      # Node's own runner, so testing the pure modules costs no dependency. It
+      # expands the glob itself (Node 21 and later), so a new file can't be missed.
       - name: Run tests
         run: npm test

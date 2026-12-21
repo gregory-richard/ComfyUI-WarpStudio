@@ -59,7 +59,7 @@ def fetch_model(api: str, model_id: str) -> dict:
         raise
 
 
-def build_input(model: dict, version_id: str, new_bases: list | None = None, per_file: bool = True) -> dict:
+def build_input(model: dict, version_id: str, per_file: bool = True) -> dict:
     """A case input for one version of a live model; ``per_file=False`` keeps one slot."""
     version = next((v for v in model.get("modelVersions") or [] if str(v.get("id")) == str(version_id)), None)
     if version is None:
@@ -78,7 +78,6 @@ def build_input(model: dict, version_id: str, new_bases: list | None = None, per
         "title": model.get("name") or "",
         "description": model.get("description") or "",
         "slots": slots,
-        "new_bases": list(new_bases or []),
     }
 
 
@@ -134,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
         version_id = (old.get("slots") or [{}])[0].get("version_id", "")
         try:
             single = len(old.get("slots") or []) == 1 and not old["slots"][0].get("file_name")
-            new = build_input(fetch(old["model_id"]), version_id, old.get("new_bases"), per_file=not single)
+            new = build_input(fetch(old["model_id"]), version_id, per_file=not single)
         except NotServed as exc:
             print(f"#{case['case']}: kept the old input ({exc})")
             continue

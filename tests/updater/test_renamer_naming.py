@@ -14,10 +14,14 @@ from comfy_updater.path_identity import path_key
 from comfy_updater.civitai_client import CivitaiRequestError
 from comfy_updater.comfy_queue import NamingModelError
 from comfy_updater.naming_ai import GROUP_INTRO
+from comfy_updater.new_model import tag_of
+from comfy_updater.rename_apply import apply_steps, plan
 from comfy_updater.rename_store import AnswerCache, BaseCodeStore, DecisionStore, RenameJournal
 from comfy_updater.routes import rename_status
 from comfy_updater import renamer
-from comfy_updater.renamer import classify, collect_entries, name_groups, run_dry_run
+from comfy_updater.renamer import collect_entries, name_groups, run_dry_run
+
+from test_renamer_classify import classify
 
 
 def write_safetensors(path: Path, tensors: dict) -> None:
@@ -336,7 +340,7 @@ class NamingTests(unittest.TestCase):
         answer = "title: lumegrid realism\noriginal:\nversion 1: zest preview fix"
         self.dry_run(models, FakeGenerator({LUMEGRID: answer}))
         generator = FakeGenerator({LUMEGRID: answer})
-        groups, _rows = classify(collect_entries(self.roots), FakeClient(models), self.decisions, progress=no_progress)
+        groups, _rows = classify(collect_entries(self.roots), FakeClient(models), self.decisions)
         name_groups(groups, generator, decisions=self.decisions, base_codes=self.base_codes, cache=self.cache,
                     clip_name="gemma.safetensors", progress=no_progress, emit=self.emitted.append, control=None)
         self.assertEqual(len(generator.calls), 1)
@@ -368,6 +372,41 @@ class NamingTests(unittest.TestCase):
         row = self.row(rows, "tidemint - lumegrid (krea2)")
         self.assertIn("exists", row["flags"])
         self.assertFalse(row["selected"])
+
+    def _twins(self, sha256: str) -> dict:
+        """The raw download, and a copy already named as the dry run would name it. The user's title and
+        version make the raw one's name the closer match, so that one is kept."""
+        write_entry(self.lora, "Glow v1", 300, 3001, sha256)
+        write_entry(self.lora, "ann - soft light (krea2)", 300, 3001, sha256)
+        self.decisions.set_model(300, title="soft light", creator="ann")
+        return {300: live_model(300, "Glow", "maker", "LORA", [live_version(3001, "", "Krea 2", [])])}
+
+    def test_the_kept_copy_may_take_the_name_of_an_extra_copy_that_goes(self) -> None:
+        _summary, rows = self.dry_run(self._twins("ab"), FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1:"}))
+        kept, extra = self.row(rows, "Glow v1"), self.row(rows, "ann")
+        self.assertEqual(("duplicate", "hash"), (extra["status"], extra["sameFileBy"]))
+        self.assertEqual("ann - soft light (krea2)", kept["newStem"])
+        self.assertEqual((["file-not-in-release"], True), (kept["flags"], kept["selected"]))
+        # Ticked for the Recycle Bin or not, Apply never writes over the copy.
+        journal = RenameJournal(self.data)
+        steps, _skipped = plan(rows, {kept["key"]}, set())
+        done = apply_steps(steps, journal)
+        self.assertEqual(["target exists"], [item["reason"] for item in done["skipped"]])
+        steps, _skipped = plan(rows, {kept["key"]}, {extra["key"]})
+        binned = []
+        done = apply_steps(steps, journal, trash=lambda path: (binned.append(Path(path).name), Path(path).unlink()))
+        self.assertEqual([], done["skipped"])
+        self.assertEqual(
+            {"ann - soft light (krea2).safetensors", "ann - soft light (krea2).civitai.info"},
+            {path.name for path in self.lora.iterdir()},
+        )
+        self.assertIn("ann - soft light (krea2).safetensors", binned)
+
+    def test_the_name_of_a_copy_that_may_be_another_file_stays_taken(self) -> None:
+        _summary, rows = self.dry_run(self._twins(""), FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1:"}))
+        kept, extra = self.row(rows, "Glow v1"), self.row(rows, "ann")
+        self.assertEqual("none", extra["sameFileBy"])
+        self.assertEqual((["exists"], False), (kept["flags"], kept["selected"]))
 
     def test_case_only_change_is_not_a_collision(self) -> None:
         write_entry(self.lora, "Maker - BustlineXL - v1 (krea2)", 400, 4001, "dd")
@@ -440,17 +479,27 @@ class NamingTests(unittest.TestCase):
         _summary, rows = self.dry_run(models, FakeGenerator({AURA: answer}))
         self.assertEqual(self.row(rows, "aura v4")["newStem"], "calm_ridge - aura - v4 expanded (krea2)")
 
-    @mock.patch("comfy_updater.rename_store.type_of", return_value=None)
-    def test_new_base_code_from_the_answer(self, _type_of) -> None:
+    def _new_base(self, base: str, answer: str) -> dict:
         write_entry(self.lora, "x", 600, 6001, "gg")
-        models = {600: live_model(600, "Glow", "maker", "LORA", [live_version(6001, "v1", "Flux.2 Klein 9B", [live_file(1, "gg")])])}
-        generator = FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1: v1\nbase Flux.2 Klein 9B: flux2k9b"})
+        models = {600: live_model(600, "Glow", "maker", "LORA", [live_version(6001, "v1", base, [live_file(1, "gg")])])}
+        generator = FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1: v1" + answer})
         _summary, rows = self.dry_run(models, generator)
-        self.assertIn("New base models: Flux.2 Klein 9B", generator.messages[0])
-        row = self.row(rows, "x")
-        self.assertEqual(row["newStem"], "maker - glow - v1 (flux2k9b)")
+        self.assertEqual(1, len(generator.messages))
+        self.assertIsNone(self.base_codes.code(base))  # learned once applied
+        return self.row(rows, "x")
+
+    def test_a_base_the_table_does_not_know_takes_the_tag_of_its_rule(self) -> None:
+        # The tag Get a model gives it too (new_model.tag_of), whatever the AI says.
+        row = self._new_base("Krea 5", "\nbase Krea 5: krea5")
+        self.assertEqual("maker - glow - v1 (krea-5)", row["newStem"])
+        self.assertEqual(tag_of(self.base_codes, "Krea 5"), (row["parts"]["base"], True))
         self.assertIn("new-base-code", row["flags"])
-        self.assertIsNone(self.base_codes.code("Flux.2 Klein 9B"))
+
+    def test_a_new_base_the_rule_gives_no_tag_is_left_to_the_user(self) -> None:
+        row = self._new_base("\u6df7\u5143", "\nbase \u6df7\u5143: hunyuan")
+        self.assertEqual("", row["parts"]["base"])
+        self.assertIn("new-base-code", row["flags"])
+        self.assertIn("empty:base", row["flags"])
 
     def test_an_ordinary_word_in_a_version_does_not_move_a_file_to_another_base(self) -> None:
         # "alpha" is a table base word (PixArt a), but this library has only met SDXL.
@@ -494,6 +543,106 @@ class NamingTests(unittest.TestCase):
         self.assertEqual("Illustrious", row["baseModel"])
         self.assertFalse(row["selected"])
         self.assertNotIn("newFolder", row)
+
+    def test_a_base_written_out_in_the_version_name_needs_no_meeting(self) -> None:
+        # Civitai has no "Ideogram 4.6" for the uploader to pick yet; this library has met only 4.0.
+        self.base_codes.learn("Ideogram 4.0", "ideogram-4.0")
+        write_entry(self.lora, "maker - lens - v1 (other)", 600, 6001, "gg", base="Other")
+        models = {600: live_model(600, "Lens", "maker", "LORA", [
+            live_version(6001, "v1.0 Ideogram4.6", "Other", [live_file(1, "gg")]),
+        ])}
+        _summary, rows = self.dry_run(models, FakeGenerator({"Lens": "title: lens\noriginal:\nversion 1: v1"}))
+        row = self.row(rows, "maker - lens")
+        self.assertEqual("maker - lens - v1 (ideogram-4.6)", row["newStem"])
+        self.assertEqual(("Ideogram 4.6", "Other", "version-name"), (row["baseModel"], row["civitaiBaseModel"], row["baseFrom"]))
+        self.assertEqual([], row["flags"])
+
+    def test_the_named_base_is_left_out_of_the_version(self) -> None:
+        write_entry(self.lora, "maker - lens - v1 (other)", 600, 6001, "gg", base="Other")
+        models = {600: live_model(600, "Lens", "maker", "LORA", [
+            live_version(6001, "v1.0 Ideogram4.6", "Other", [live_file(1, "gg")]),
+        ])}
+        generator = FakeGenerator({"Lens": ["title: lens\noriginal:\nversion 1: v1 ideogram4.6",
+                                            "title: lens\noriginal:\nversion 1: v1"]})
+        _summary, rows = self.dry_run(models, generator)
+        self.assertIn('"ideogram4.6" is a base model name', generator.messages[1])
+        self.assertEqual("maker - lens - v1 (ideogram-4.6)", self.row(rows, "maker - lens")["newStem"])
+
+    def face_swap(self, name: str = "H3 Face Motion v1.0") -> dict:
+        write_entry(self.lora, "maker - face swap (minimax-h3)", 700, 7001, "hh", base="MiniMax H3")
+        return {700: live_model(700, "Face Swap", "maker", "LORA", [
+            live_version(7001, name, "MiniMax H3", [live_file(1, "hh")]),
+        ])}
+
+    def test_words_left_out_of_a_version_are_asked_about_once(self) -> None:
+        models = self.face_swap()
+        generator = FakeGenerator({"Face Swap": ["title: face swap\noriginal:\nversion 1: v1",
+                                                 "title: face swap\noriginal:\nversion 1: motion v1"]})
+        _summary, rows = self.dry_run(models, generator)
+        self.assertEqual(2, len(generator.messages))
+        self.assertIn('"H3 Face Motion v1.0"', generator.messages[1].split("problems:")[1])
+        self.assertIn('leaves out "motion"', generator.messages[1])
+        row = self.row(rows, "maker - face swap")
+        self.assertEqual(("maker - face swap - motion v1 (minimax-h3)", []), (row["newStem"], row["flags"]))
+        again = FakeGenerator({})
+        self.dry_run(models, again)
+        self.assertEqual([], again.calls)
+
+    def test_a_naming_model_that_leaves_the_words_out_again_is_not_asked_forever(self) -> None:
+        models = self.face_swap()
+        generator = FakeGenerator({"Face Swap": "title: face swap\noriginal:\nversion 1: v1"})
+        _summary, rows = self.dry_run(models, generator)
+        self.assertEqual(2, len(generator.messages))
+        self.assertEqual("maker - face swap - v1 (minimax-h3)", self.row(rows, "maker - face swap")["newStem"])
+        again = FakeGenerator({})
+        self.dry_run(models, again)
+        self.assertEqual([], again.calls)
+
+    def test_a_kept_answer_from_before_the_question_is_asked_about_too(self) -> None:
+        models = self.face_swap()
+        self.dry_run(models, FakeGenerator({"Face Swap": "title: face swap\noriginal:\nversion 1: v1"}))
+        for answer in self.cache._answers.values():
+            answer.pop("asked")
+        generator = FakeGenerator({"Face Swap": "title: face swap\noriginal:\nversion 1: motion v1"})
+        _summary, rows = self.dry_run(models, generator)
+        self.assertEqual(1, len(generator.messages))
+        self.assertIn('leaves out "motion"', generator.messages[0])
+        self.assertEqual("maker - face swap - motion v1 (minimax-h3)", self.row(rows, "maker - face swap")["newStem"])
+
+    def test_a_version_you_decided_is_not_asked_about(self) -> None:
+        models = self.face_swap()
+        self.decisions.lock_applied("700", "face swap", "maker", {"7001": "v1"}, {})
+        generator = FakeGenerator({"Face Swap": "title: face swap\noriginal:\nversion 1: v1"})
+        self.dry_run(models, generator)
+        self.assertEqual(1, len(generator.messages))
+
+    def three_looks(self) -> dict:
+        names = ("KreaLife2", "KreaGlam1", "KreaPhoto3")
+        for n, _name in enumerate(names, 1):
+            write_entry(self.lora, f"maker - big heart {n}", 800, 8000 + n, f"h{n}", base="Krea 2")
+        return {800: live_model(800, "Big Heart", "maker", "LORA", [
+            live_version(8000 + n, name, "Krea 2", [live_file(n, f"h{n}")]) for n, name in enumerate(names, 1)
+        ])}
+
+    def test_versions_that_slipped_a_line_are_asked_again(self) -> None:
+        models = self.three_looks()
+        generator = FakeGenerator({"Big Heart": [
+            "title: big heart\noriginal:\nversion 1: kreaglam1\nversion 2: kreaphoto3\nversion 3:",
+            "title: big heart\noriginal:\nversion 1: krealife2\nversion 2: kreaglam1\nversion 3: kreaphoto3",
+        ]})
+        _summary, rows = self.dry_run(models, generator)
+        self.assertIn('"kreaglam1" is in version 2 ("KreaGlam1"), not in version 1 ("KreaLife2")', generator.messages[1])
+        self.assertEqual(["krealife2", "kreaglam1", "kreaphoto3"], [row["parts"]["version"] for row in rows])
+        self.assertEqual([[], [], []], [row["flags"] for row in rows])
+
+    def test_versions_that_slip_again_are_flagged_and_not_kept(self) -> None:
+        models = self.three_looks()
+        generator = FakeGenerator({"Big Heart":
+            "title: big heart\noriginal:\nversion 1: kreaglam1\nversion 2: kreaphoto3\nversion 3:"})
+        _summary, rows = self.dry_run(models, generator)
+        self.assertEqual(["other-version:kreaglam1"], rows[0]["flags"])
+        self.assertFalse(rows[0]["selected"])
+        self.assertEqual({}, self.cache._answers)
 
     def test_a_dry_run_meets_the_bases_of_the_library(self) -> None:
         base_codes = BaseCodeStore(self.root / "fresh-met")

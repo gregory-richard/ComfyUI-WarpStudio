@@ -4,9 +4,11 @@ last dry run, rename log."""
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import threading
@@ -15,12 +17,13 @@ import uuid
 
 from .base_types import all_types, type_of
 from .naming_scheme import format_part
-from .sidecar import quarantine_corrupt_file, write_json
+from .sidecar import quarantine_corrupt_file, retry_while_held, write_json
 
 DECISIONS_FILENAME = "rename_decisions.json"
 BASE_CODES_FILENAME = "base_codes.json"
 NAMING_CACHE_FILENAME = "naming_cache.json"
 RENAME_JOURNAL_FILENAME = "rename_journal.json"
+RENAME_JOURNAL_DONE_FILENAME = "rename_journal.done.jsonl"
 LAST_DRY_RUN_FILENAME = "last_dry_run.json"
 RENAME_LOG_FILENAME = "rename_log.jsonl"
 
@@ -85,6 +88,8 @@ class DecisionStore(_JsonStore):
 
     def __init__(self, data_dir: Path) -> None:
         super().__init__(data_dir / DECISIONS_FILENAME, "remembered rename decisions")
+        self._put_off = False  # inside saved_once
+        self._unsaved = False
         payload = _as_dict(self._read())
         self._models: dict[str, dict] = {}
         for model_id, record in _as_dict(payload.get("models")).items():
@@ -103,7 +108,22 @@ class DecisionStore(_JsonStore):
                 self._files[str(file_key)] = cleaned
         self._save()
 
+    @contextmanager
+    def saved_once(self):
+        """Many decisions, written once at the end: every write is the whole file."""
+        self._put_off = True
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._put_off = False
+                if self._unsaved:
+                    self._save()
+
     def _save(self) -> None:
+        self._unsaved = self._put_off
+        if self._put_off:
+            return
         self._write(
             {
                 "models": {key: record for key, record in sorted(self._models.items()) if record},
@@ -464,8 +484,15 @@ def _journal_step(step: dict) -> dict:
 class RenameJournal(_JsonStore):
     """Every planned step of a rename run, written before the first one, for crash recovery.
 
-    Written compact (thousands of steps), and synced to disk when a run begins so
-    a power loss cannot leave an empty journal behind renamed files.
+    Two files. The plan (thousands of steps, written compact) is written once and
+    synced, so a power loss cannot leave an empty journal behind renamed files.
+    The steps done since are appended to the other, one synced line per entry:
+    ``{"runId", "seq", "done": [index…], "applied": [index…], "back": [index…]}``
+    (see ``mark_done_many``). A line counts only for the plan of the same ``runId``
+    and ``seq``, so the plan is always changed first and a left-over marks file
+    means nothing. A line cut short is ignored: its entry is then moved but not
+    marked, as when the run stops just before the mark. 1.3.1 kept the marks in
+    the plan's own steps, without a ``seq``; they are still read there.
     """
 
     def _write(self, payload: dict, *, durable: bool = False) -> None:
@@ -474,16 +501,84 @@ class RenameJournal(_JsonStore):
 
     def __init__(self, data_dir: Path) -> None:
         super().__init__(data_dir / RENAME_JOURNAL_FILENAME, "the rename journal")
+        self._done_path = data_dir / RENAME_JOURNAL_DONE_FILENAME
+        self._marks = 0  # the number of the newest mark
+        self._cut_short = True  # the marks file may end inside a line: the next one starts with a line break
         payload = self._read()
         self._data: Optional[dict] = None
         if payload is not None and isinstance(payload.get("steps"), list):
             steps = [dict(step, done=step.get("done") is True) for step in payload["steps"] if isinstance(step, dict)]
-            self._data = {
+            seq = payload.get("seq")
+            data = {
                 "runId": str(payload.get("runId") or ""),
+                "seq": seq if isinstance(seq, int) else 0,
                 "startedAt": str(payload.get("startedAt") or ""),
                 "dryRunJobId": str(payload.get("dryRunJobId") or ""),
                 "steps": steps,
             }
+            if self._read_marks(data):
+                self._data = data
+
+    def _read_marks(self, data: dict) -> bool:
+        """Mark the plan's steps from the marks file. False when it is there but cannot be read."""
+        try:
+            raw = retry_while_held(self._done_path.read_bytes)
+        except FileNotFoundError:
+            raw = b""
+        except OSError as exc:
+            # Without its marks, a run half done would look not started.
+            self._writable = False
+            print(
+                f"Civitai updater: could not read {self._done_path} ({exc}); an interrupted rename "
+                "cannot be finished or undone until ComfyUI is restarted."
+            )
+            return False
+        self._marks = max((step["mark"] for step in data["steps"] if isinstance(step.get("mark"), int)), default=0)
+        for line in raw.split(b"\n"):
+            try:
+                mark = _as_dict(json.loads(line))
+            except ValueError:
+                continue
+            if (mark.get("runId"), mark.get("seq")) == (data["runId"], data["seq"]):
+                self._mark(data["steps"], mark)
+        return True
+
+    def _mark(self, steps: list[dict], mark: dict) -> None:
+        """Apply one line of marks. A step's ``mark`` numbers its last one: in a swap the newest tells whose file is where."""
+        self._marks += 1
+
+        def marked(name: str) -> Iterable[dict]:
+            indices = mark.get(name)
+            for index in indices if isinstance(indices, list) else ():
+                if isinstance(index, int) and 0 <= index < len(steps):
+                    yield steps[index]
+
+        for step in marked("done"):
+            step["done"] = True
+        for step in marked("applied"):
+            step.update(applied=True, mark=self._marks)
+        for step in marked("back"):
+            step.pop("applied", None)
+            step.update(done=False, mark=self._marks)
+
+    def _append_mark(self, mark: dict) -> None:
+        if not self._writable:
+            return
+        line = {"runId": self._data["runId"], "seq": self._data["seq"], **mark}
+        text = json.dumps(line, separators=(",", ":")).encode("ascii") + b"\n"
+        with retry_while_held(lambda: open(self._done_path, "ab")) as handle:
+            handle.write(b"\n" + text if self._cut_short else text)
+            self._cut_short = True
+            handle.flush()
+            os.fsync(handle.fileno())
+        self._cut_short = False
+
+    def _drop_marks(self) -> None:
+        """Once the plan they belong to is replaced or gone; should they stay, they count for no other."""
+        try:
+            _remove(self._done_path)
+        except OSError:
+            pass
 
     def begin(self, steps: list[dict], dry_run_job_id: str = "") -> str:
         with self._lock:
@@ -493,40 +588,38 @@ class RenameJournal(_JsonStore):
             run_id = uuid.uuid4().hex
             self._data = {
                 "runId": run_id,
+                "seq": 0,
                 "startedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 # For the rename log, when "finish" completes the run after a restart.
                 "dryRunJobId": str(dry_run_job_id or ""),
                 "steps": [_journal_step(step) for step in steps],
             }
             self._write(self._data, durable=True)
+            self._drop_marks()
             return run_id
 
-    def mark_done(self, index: int) -> None:
-        with self._lock:
-            if self._data is None:
-                raise IndexError("no rename run is journaled")
-            self._data["steps"][index]["done"] = True
-            # Synced: a journal cut short by a power loss is set aside as corrupt, stranding the run.
-            self._write(self._data, durable=True)
-
-    def mark_done_many(self, indices: list[int], *, applied: bool = False, applied_to: Iterable[int] = ()) -> None:
+    def mark_done_many(
+        self, indices: Iterable[int], *, applied: bool = False, applied_to: Iterable[int] = (), back: Iterable[int] = ()
+    ) -> None:
         """Mark several steps done with one write (a whole entry at once).
 
         ``applied``: the entry went through, so its files are under their new names
-        (a removal's file is in the Recycle Bin). ``applied_to``: only these of the
-        steps did. "Done" alone also covers an entry given up and put back, or a
-        removal given up with its file still there; undo tells them apart.
+        (a removal's file is in the Recycle Bin). ``applied_to``: only these steps
+        did, whether or not they are among the done ones. "Done" alone also covers
+        an entry given up and put back, or a removal given up with its file still
+        there; undo tells them apart. ``back``: these steps' files are under their
+        old names again, neither done nor applied.
         """
-        went_through = set(applied_to)
         with self._lock:
             if self._data is None:
                 raise IndexError("no rename run is journaled")
-            for index in indices:
-                self._data["steps"][index]["done"] = True
-                if applied or index in went_through:
-                    self._data["steps"][index]["applied"] = True
-            if indices:
-                self._write(self._data, durable=True)  # one sync per entry, as in mark_done
+            done = list(indices)
+            mark = {"done": done, "applied": done if applied else sorted(set(applied_to))}
+            if back:
+                mark["back"] = sorted(set(back))
+            if any(mark.values()):
+                self._mark(self._data["steps"], mark)
+                self._append_mark(mark)
 
     def keep_only(self, indices: list[int], unapplied: Iterable[int] = ()) -> None:
         """Drop every step but these (left open), keeping the run id; one write.
@@ -544,8 +637,10 @@ class RenameJournal(_JsonStore):
                 if index in back:
                     step.pop("applied", None)
                 kept.append(step)
-            self._data["steps"] = kept
+            # The steps have other indices now: marks made for the old ones must not count.
+            self._data.update(steps=kept, seq=self._data["seq"] + 1)
             self._write(self._data, durable=True)
+            self._drop_marks()
 
     def pending(self) -> Optional[dict]:
         with self._lock:
@@ -557,7 +652,16 @@ class RenameJournal(_JsonStore):
         with self._lock:
             self._data = None
             if self._writable:
-                self.path.unlink(missing_ok=True)
+                # The plan first: without its marks it would look not started.
+                _remove(self.path)
+                self._drop_marks()
+
+
+def _remove(path: Path) -> None:
+    try:
+        retry_while_held(lambda: os.unlink(path))
+    except FileNotFoundError:
+        pass
 
 
 class RenameLog:

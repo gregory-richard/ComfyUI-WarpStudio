@@ -1,4 +1,3 @@
-import asyncio
 import json
 from pathlib import Path
 
@@ -19,26 +18,18 @@ EXPECTED = {
 }
 
 
-def test_v1_exports_every_node(package_loader):
+def test_the_package_exports_every_node(package_loader):
     package = package_loader()
     assert set(package.NODE_CLASS_MAPPINGS) == EXPECTED
     assert set(package.NODE_DISPLAY_NAME_MAPPINGS) == EXPECTED
     assert package.WEB_DIRECTORY == "./web"
-
-
-def test_v3_lists_every_node(package_loader):
-    package = package_loader(enable_v3=True)
-    assert not hasattr(package, "NODE_CLASS_MAPPINGS")
-    extension = asyncio.run(package.comfy_entrypoint())
-    nodes = asyncio.run(extension.get_node_list())
-    assert {node.GET_SCHEMA().node_id for node in nodes} == EXPECTED
-
-
-def test_v3_also_turns_on_with_the_new_variable(package_loader, monkeypatch):
-    monkeypatch.setenv("WARPSTUDIO_ENABLE_V3", "1")
-    package = package_loader()
-    assert not hasattr(package, "NODE_CLASS_MAPPINGS")
-    assert hasattr(package, "comfy_entrypoint")
+    # ComfyUI ignores comfy_entrypoint beside these mappings, so there is none.
+    assert not hasattr(package, "comfy_entrypoint")
+    assert set(package.__all__) == {
+        "NODE_CLASS_MAPPINGS",
+        "NODE_DISPLAY_NAME_MAPPINGS",
+        "WEB_DIRECTORY",
+    }
 
 
 def test_pyproject_identity():

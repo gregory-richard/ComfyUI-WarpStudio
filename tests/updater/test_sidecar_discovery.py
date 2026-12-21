@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from comfy_updater import path_resolver
 from comfy_updater.config_store import ConfigStore
+from comfy_updater.constants import SUPPORTED_MODEL_EXTENSIONS
 from comfy_updater.path_resolver import list_model_files
 from comfy_updater.sidecar import (
     SIDECAR_ERROR_INVALID_ENCODING,
@@ -76,6 +79,61 @@ class SidecarDiscoveryTests(unittest.TestCase):
             with patch("comfy_updater.sidecar._MAX_JSON_BYTES", 16):
                 self.assertIsNone(read_json(cache_path))
                 self.assertEqual({"items": ["x" * 64]}, read_data_file(cache_path))
+
+    def test_the_files_listed_are_rglobs_in_the_same_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir).resolve()
+            root, elsewhere = tmp / "loras", tmp / "elsewhere"
+            for name in (
+                "b.safetensors", "A.SafeTensors", "a2.civitai.info", "Z.CIVITAI.INFO", "a.preview.png", "a.txt",
+                "x.safetensors.part", ".safetensors", ".hidden/h.safetensors", "Pony/b.ckpt", "Pony/A.pt",
+                "Pony/deep/er/c.gguf", "ill/a.safetensors", "ill 2/a.safetensors", "ill.v2/a.safetensors",
+                "folder.safetensors/in it.safetensors", "\u00c9t\u00e9/\u00e9.safetensors", "empty/readme.md",
+            ):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"x")
+            (elsewhere / "sub").mkdir(parents=True)
+            (elsewhere / "far.safetensors").write_bytes(b"x")
+            (elsewhere / "sub" / "farther.safetensors").write_bytes(b"x")
+            junction = self._try(self._junction, elsewhere, root / "junction")
+            self._try(self._junction, tmp / "gone", root / "dead junction")
+            links = self._try(os.symlink, elsewhere, root / "linked folder", target_is_directory=True)
+            self._try(os.symlink, elsewhere / "far.safetensors", root / "linked.safetensors")
+            self._try(os.symlink, tmp / "gone.safetensors", root / "broken.safetensors")
+
+            listed = [
+                (entry["path"], entry["modelType"])
+                for entry in list_model_files({"lora": [root, root / "Pony"], "unet": [root / "Pony"]})
+            ]
+            expected = [
+                (path, model_type)
+                for model_type, top in (("lora", root), ("lora", root / "Pony"), ("unet", root / "Pony"))
+                for path in sorted(top.rglob("*"), key=path_resolver._listing_order)
+                if path.is_file() and path.suffix.lower() in SUPPORTED_MODEL_EXTENSIONS
+            ]
+            self.assertEqual(expected, listed)
+            self.assertEqual([str(path) for path, _type in expected], [str(path) for path, _type in listed])
+            names = {path.relative_to(root).as_posix() for path, _type in listed}
+            self.assertIn("folder.safetensors/in it.safetensors", names)
+            self.assertEqual(junction, "junction/sub/farther.safetensors" in names)
+            self.assertEqual(links, "linked.safetensors" in names)
+            self.assertFalse(names & {"linked folder/far.safetensors", "broken.safetensors", "folder.safetensors"})
+
+    @staticmethod
+    def _junction(target: Path, link: Path) -> None:
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+
+    @staticmethod
+    def _try(make, *args, **kwargs) -> bool:
+        """Make a link where this system can (junctions on Windows, symbolic links with the right to)."""
+        try:
+            make(*args, **kwargs)
+        except (ImportError, OSError, NotImplementedError):
+            return False
+        return True
 
     def test_sidecar_only_discovery_can_be_disabled(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -218,7 +276,7 @@ class WriteJsonTemporaryFileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             target = Path(tmpdir) / "a.civitai.info"
             write_json(target, {"id": 1})
-            with patch.object(Path, "replace", side_effect=OSError("disk full")):
+            with patch("comfy_updater.sidecar.os.replace", side_effect=OSError("disk full")):
                 with self.assertRaises(OSError):
                     write_json(target, {"id": 2})
             self.assertEqual(["a.civitai.info"], sorted(path.name for path in Path(tmpdir).iterdir()))

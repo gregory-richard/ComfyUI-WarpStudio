@@ -13,11 +13,23 @@ from comfy_updater.renamer import (
     RENAME_TYPES,
     TYPE_FIT,
     ModelGroup,
-    classify,
+    _by_model,
+    _classify_model,
     collect_entries,
     name_match_score,
     name_matches_info,
 )
+
+
+def classify(entries, client, decisions) -> tuple[list, list]:
+    """Every model's group to name and its finished rows, one model at a time as a dry run fetches them."""
+    groups, rows = [], []
+    for model_id, model_entries in _by_model(entries).items():
+        group, model_rows = _classify_model(model_id, model_entries, client, decisions)
+        rows.extend(model_rows)
+        if group is not None:
+            groups.append(group)
+    return groups, rows
 
 
 def write_entry(folder: Path, stem: str, model_id, version_id, sha256: str, weights: bool = True) -> Path:
@@ -79,7 +91,7 @@ class ClassifyTests(unittest.TestCase):
 
     def run_classify(self, client):
         entries = collect_entries(self.roots)
-        return entries, classify(entries, client, self.decisions, progress=no_progress, control=None)
+        return entries, classify(entries, client, self.decisions)
 
     def test_constants(self) -> None:
         self.assertEqual(RENAME_TYPES, ("checkpoint", "lora", "unet", "embedding"))
@@ -405,7 +417,7 @@ class DuplicateSurvivorTests(unittest.TestCase):
 
     def run_classify(self, models):
         entries = collect_entries(self.roots)
-        return classify(entries, FakeClient(models), self.decisions, progress=no_progress, control=None)
+        return classify(entries, FakeClient(models), self.decisions)
 
     def lemon_tea(self) -> dict:
         version = {"id": 61, "name": "v1.0 illustrious", "files": [live_file(7, "F00D", name="lemon_tea_ilxl_sunny.safetensors")]}

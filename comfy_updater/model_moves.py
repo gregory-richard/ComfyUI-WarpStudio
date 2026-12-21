@@ -31,7 +31,13 @@ from .constants import INFO_SIDECAR_SUFFIX
 from .download_queue import MB, DownloadRequest
 from .hashing import HashingCancelled, sha256_file
 from .model_actions import WEIGHTS_STILL_THERE, _reason
-from .model_download import DownloadError, DownloadStopped, _move_into_place, file_sha256
+from .model_download import (
+    DownloadError,
+    DownloadStopped,
+    _move_into_place,
+    check_free_space,
+    file_sha256,
+)
 from .model_files import stem_files
 from .path_identity import path_key
 from .rename_apply import send_to_trash
@@ -197,6 +203,7 @@ def copy_verified(
     try:
         with writer:
             total = source.stat().st_size
+            check_free_space(target, total)
             digest = hashlib.sha256()
             written = 0
             with open(source, "rb") as reader:
@@ -222,7 +229,7 @@ def copy_verified(
             # The copy is what was read: the original is what its info file doesn't list.
             raise DownloadError(SOURCE_HASH_MISMATCH_ERROR.format(name=source.name))
         _stop_if_asked(should_stop)
-        _move_into_place(part, target)
+        _move_into_place(part, target, should_stop)
     except FileExistsError as exc:  # the name was taken while the copy ran
         _discard(part)
         raise DownloadError(NAME_TAKEN_ERROR.format(name=name)) from exc

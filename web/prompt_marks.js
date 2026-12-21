@@ -6,7 +6,6 @@
 // Every frontend copy is built from this, so what is coloured, counted and
 // nudged is what gets applied.
 export const LORA_TAG_SOURCE = "<lora:([^:>]+)(?::(-?[0-9]*\\.?[0-9]+)([^>]*))?>";
-const TAG = new RegExp(LORA_TAG_SOURCE, "i");
 const ALL_TAGS = new RegExp(LORA_TAG_SOURCE, "gi");
 
 /** Every LoRA tag in the text, with its weight (1 when it names none). */
@@ -19,6 +18,26 @@ export function parseLoraTags(text) {
     end: m.index + m[0].length,
   }));
 }
+
+/** Is this position behind a // on its line? A tag there is switched off. */
+export function inComment(text, index) {
+  const lineStart = text.lastIndexOf("\n", index - 1) + 1;
+  return text.slice(lineStart, index).includes("//");
+}
+
+// The extensions ComfyUI gives a model file. Any other dot is part of the name.
+const MODEL_EXT = /\.(?:safetensors|ckpt|pt2?|pth|bin|pkl|sft)$/i;
+
+/** What a tag calls a LoRA, without folders or a model file's extension. */
+export function bareName(name) {
+  return str(name).trim().replace(/\\/g, "/").split("/").pop().replace(MODEL_EXT, "");
+}
+
+/** Does this name, as a tag writes it, mean the LoRA with this stem? */
+export function namesLora(name, stem) {
+  return same(str(name).trim(), stem) || same(bareName(name), stem);
+}
+
 const SECTION_LINE = /^\s*\/\/\/\//;
 const PARKED_LINE = /^\s*\/\//;
 const COMMENT_LINE = /^(\s*)\/{2,} ?/;
@@ -28,6 +47,7 @@ const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 const str = (v) => String(v ?? "");
 const eolOf = (text) => (text.includes("\r\n") ? "\r\n" : "\n");
 
+/** Every LoRA tag outside the section headers, with its line and its own state. */
 export function loraLines(text) {
   const out = [];
   let start = 0;
@@ -35,9 +55,10 @@ export function loraLines(text) {
     const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
     const end = start + line.length;
     if (!SECTION_LINE.test(line)) {
-      const m = TAG.exec(line);
-      if (m) {
-        out.push({ name: m[1], state: PARKED_LINE.test(line) ? "parked" : "on", start, end });
+      const tags = parseLoraTags(line);
+      for (const tag of tags) {
+        const state = inComment(line, tag.start) ? "parked" : "on";
+        out.push({ name: tag.name, state, start, end, tag, alone: tags.length === 1 });
       }
     }
     start += raw.length + 1;
@@ -45,8 +66,43 @@ export function loraLines(text) {
   return out;
 }
 
+/** A line without some of its tags: the gap closed, and no // left with nothing behind it. */
+function without(line, tags) {
+  let rest = "";
+  let at = 0;
+  for (const tag of tags) {
+    rest += line.slice(at, tag.start);
+    at = tag.end;
+  }
+  rest = (rest + line.slice(at))
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+([,.])/g, "$1")
+    .replace(/,(\s*,)+/g, ",")
+    .replace(/(^|[^/])\/{2,3}[\s,]*$/, "$1")
+    .replace(/^\s*(\/{2,})?[\s,]+/, (_, slashes) => (slashes ? `${slashes} ` : ""))
+    .trim();
+  return rest && /^\s*/.exec(line)[0] + rest;
+}
+
+/**
+ * Take every tag out of a prompt: the text without them, and the tags, a line
+ * each. One behind a // keeps it, so a LoRA that is off arrives off. A line that
+ * held only tags goes; a line without a tag is left as it is.
+ */
+export function takeTags(text) {
+  const tags = [];
+  const kept = [];
+  for (const line of str(text).split("\n")) {
+    const found = parseLoraTags(line);
+    for (const tag of found) tags.push(inComment(line, tag.start) ? `// ${tag.raw}` : tag.raw);
+    const rest = found.length ? without(line, found) : line;
+    if (rest || !found.length) kept.push(rest);
+  }
+  return { text: kept.join("\n"), tags };
+}
+
 function findLine(text, stem) {
-  const lines = loraLines(text).filter((l) => same(l.name, stem));
+  const lines = loraLines(text).filter((l) => namesLora(l.name, stem));
   return lines.find((l) => l.state === "on") || lines[0] || null;
 }
 
@@ -73,7 +129,14 @@ export function cycleLora(text, stem) {
   }
   const old = text.slice(line.start, line.end);
   const parked = line.state === "on";
-  const next = parked ? old.replace(/^(\s*)/, "$1// ") : old.replace(COMMENT_LINE, "$1");
+  let next;
+  if (line.alone && (parked || PARKED_LINE.test(old))) {
+    next = parked ? old.replace(/^(\s*)/, "$1// ") : old.replace(COMMENT_LINE, "$1");
+  } else {
+    // Something else shares the line: only this tag changes, on a line of its own.
+    const own = /^\s*/.exec(old)[0] + (parked ? "// " : "") + line.tag.raw;
+    next = [without(old, [line.tag]), own].filter(Boolean).join(eolOf(text));
+  }
   const result = text.slice(0, line.start) + next + text.slice(line.end);
   return { text: result, state: loraState(result, stem) };
 }
