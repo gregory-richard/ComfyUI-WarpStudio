@@ -333,3 +333,16 @@ export function cardModel(entry, numbers = null) {
     missing: Boolean(entry.missing),
   };
 }
+
+/** Which of these entries are mature. Civitai marks the model, so when the info file of
+ *  one version says so, every version of that model counts. */
+export function matureTest(entries) {
+  const models = new Set(entries.filter((entry) => entry.nsfw).map((entry) => entry.model_id));
+  return (entry) => Boolean(entry.nsfw || (entry.model_id && models.has(entry.model_id)));
+}
+
+/** The line under a list that says how many models the Mature content setting left out. */
+export function matureNotice(count) {
+  if (!(count > 0)) return "";
+  return `${count} mature ${count === 1 ? "model" : "models"} hidden — change this in Settings → Warp Studio → Civitai General.`;
+}

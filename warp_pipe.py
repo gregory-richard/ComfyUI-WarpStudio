@@ -2282,6 +2282,12 @@ def _sidecar_published(payload: dict[str, Any]) -> str | None:
     return None
 
 
+def _sidecar_nsfw(payload: dict[str, Any]) -> bool:
+    """Whether Civitai marks the model as mature; False when the info file doesn't say."""
+    model = payload.get("model")
+    return bool(payload.get("nsfw")) or (isinstance(model, dict) and bool(model.get("nsfw")))
+
+
 def _added_time(path: str | None) -> str | None:
     """The weights file's modification time as ISO-8601 UTC; None when there is no file."""
     if not path:
@@ -2334,6 +2340,8 @@ def _index_entry(
         "version_id": _int_or_none(payload.get("id")),
         "published": _sidecar_published(payload),
         "added": _added_time(path),
+        # For the panel's Mature content setting.
+        "nsfw": _sidecar_nsfw(payload),
         # From the payload already in hand, so no sidecar is read twice.
         "triggers": trigger_words_in(payload),
         "has_preview": has_preview,

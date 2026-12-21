@@ -43,7 +43,7 @@ warp_studio = "."
 # web/*.js is not optional: WEB_DIRECTORY points ComfyUI at ./web, and without
 # it an installed wheel has a frontend directory containing only documentation.
 # The whole prompt UI, the library browser and the save node's labels are there.
-warp_studio = ["version.txt", "node_list.json", "web/*.js", "web/*.svg", "standdown/*.js", "web/docs/*.md", "web/vendor/*.js", "web/vendor/LICENSE-codemirror.txt"]
+warp_studio = ["version.txt", "node_list.json", "web/*.js", "web/*.svg", "standdown/*.js", "web/docs/*.md", "web/vendor/*.js", "web/vendor/LICENSE-codemirror.txt", "web/fonts/*.woff2", "web/fonts/LICENSE-*.txt"]
 
 # comfy_updater/naming_ai.py reads prompts/naming_system.txt and
 # comfy_updater/base_types.py reads base_types.json at runtime.
@@ -67,9 +67,7 @@ line-length = 100
 #
 # Deliberately NOT selected:
 #   FA  - would add `from __future__ import annotations`, turning every
-#         annotation into a string at runtime. ComfyUI's V3 schema machinery
-#         cannot be exercised locally, so the rewrite carries risk it does
-#         not repay.
+#         annotation into a string at runtime, a risk it does not repay.
 #   N   - naming rules. ComfyUI dictates both the method names (INPUT_TYPES,
 #         VALIDATE_INPUTS, IS_CHANGED) and the node-pack directory name, so
 #         these findings can never be acted on.

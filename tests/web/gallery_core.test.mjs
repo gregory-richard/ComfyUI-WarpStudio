@@ -11,6 +11,8 @@ import {
   filterEntries,
   formatCount,
   galleryFacets,
+  matureNotice,
+  matureTest,
   foldedIn,
   toggleFolded,
   galleryOnlyBases,
@@ -234,6 +236,22 @@ test("cardModel fills gaps", () => {
   assert.equal(cardModel(a).thumbnail, "/t?a");
   assert.equal(cardModel(a).triggers, 1);
   assert.equal(cardModel({ id: "x/y.safetensors", name: "<img src=x>" }).title, "<img src=x>");
+});
+
+test("matureTest counts every version of a model when one is marked", () => {
+  const marked = { id: "m1", model_id: 7, nsfw: true };
+  const sibling = { id: "m2", model_id: 7, nsfw: false };
+  const other = { id: "o", model_id: 8, nsfw: false };
+  const bare = { id: "b", model_id: null, nsfw: false };
+  const loose = { id: "l", model_id: null, nsfw: true }; // must not drag every bare file along
+  const mature = matureTest([marked, sibling, other, bare, loose]);
+  assert.deepEqual([marked, sibling, other, bare, loose].filter(mature), [marked, sibling, loose]);
+});
+
+test("matureNotice says how many were left out, and nothing for none", () => {
+  assert.equal(matureNotice(0), "");
+  assert.match(matureNotice(1), /^1 mature model hidden — /);
+  assert.match(matureNotice(12), /^12 mature models hidden — /);
 });
 
 test("cardModel marks an entry that is not on this drive", () => {

@@ -30,7 +30,7 @@ import {
   sizedImage,
   updatesCardHtml,
 } from "./updates_card.js";
-import { CATEGORY_LABELS, NO_CATEGORY, galleryOnlyBases } from "./gallery_core.js";
+import { CATEGORY_LABELS, NO_CATEGORY, galleryOnlyBases, matureNotice } from "./gallery_core.js";
 import { archiveResult, checkDoneStatus } from "./check_results.js";
 import { infoHtml, menuHtml, moreMenuItems, savedArchiveFolder, toolbarHtml, updateToolbar, wireToolbar } from "./panel_toolbar.js";
 import { noteUsed, promptNodesOf } from "./prompt_target.js";
@@ -45,6 +45,26 @@ const EXTENSION_NAME = "warpstudio.updater";
 const TAB_ICON_CLASS = "cu-tab-icon";
 const TAB_ICON = `pi pi-refresh ${TAB_ICON_CLASS}`;
 const TAB_ICON_URL = new URL("./icon-monochrome.svg", import.meta.url).href;
+/* The panel's two fonts come with the pack (web/fonts/), so opening it asks no other server. */
+const FONT_RANGES = {
+  "latin-ext":
+    "U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF",
+  latin:
+    "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD",
+};
+const FONT_FACES = [
+  ["IBM Plex Mono", "ibm-plex-mono", 400],
+  ["IBM Plex Mono", "ibm-plex-mono", 500],
+  ["Space Grotesk", "space-grotesk", 500],
+  ["Space Grotesk", "space-grotesk", 700],
+]
+  .flatMap(([family, file, weight]) =>
+    Object.entries(FONT_RANGES).map(([subset, range]) => {
+      const url = new URL(`./fonts/${file}-${subset}-${weight}-normal.woff2`, import.meta.url).href;
+      return `@font-face { font-family: "${family}"; font-style: normal; font-weight: ${weight}; font-display: swap; src: url("${url}") format("woff2"); unicode-range: ${range}; }`;
+    })
+  )
+  .join("\n    ");
 const MODEL_TYPES = ["checkpoint", "lora", "vae", "unet", "embedding"];
 const PAGE_SIZES = [25, 50, 100];
 const POLL_MS = 800;
@@ -550,6 +570,7 @@ async function renderTab(el) {
     stats: () => state.modelStats,
     categories: () => state.filterCategories,
     includeDownloadable: () => state.includeDownloadable,
+    matureMode: () => state.matureMode,
     downloads: () => state.downloads,
     canTrash: () => state.canTrash,
     onDownload: (name) => startDownload({ source: "gallery", name }, galleryKey(name)),
@@ -3035,9 +3056,7 @@ function renderSubgroupHead(sub, collapsed, continued) {
 }
 
 function matureNoticeText() {
-  if (state.matureMode !== "hide" || !state.matureHidden) return "";
-  const word = state.matureHidden === 1 ? "model" : "models";
-  return `${state.matureHidden} mature ${word} hidden — change this in Settings → Warp Studio → Civitai General.`;
+  return state.matureMode === "hide" ? matureNotice(state.matureHidden) : "";
 }
 
 function renderMatureNotice(text) {
@@ -3059,6 +3078,7 @@ function onMatureModeChanged() {
   state.pageOffset = 0;
   loadResultPage(true);
   state.renameView?.render();
+  if (state.galleryLoaded) state.galleryView?.rerender();
 }
 
 /* A thin moving bar under the tabs while results load (Updates, Issues or Rename). */
@@ -3876,7 +3896,7 @@ function injectStyles() {
   const style = document.createElement("style");
   style.id = "ws-updater-styles";
   style.textContent = `
-    @import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Space+Grotesk:wght@500;700&display=swap");
+    ${FONT_FACES}
 
     ${fieldStyles(WIDE_SETTINGS, MEDIUM_SETTINGS)}
 
@@ -6086,6 +6106,12 @@ function injectStyles() {
       width: 100%;
       height: 100%;
       object-fit: cover;
+    }
+
+    /* Mature: the picture only; what lies over it stays readable. */
+    .cu-g-card[data-mature="blur"] .cu-g-thumb img {
+      filter: blur(16px) saturate(0.6);
+      transform: scale(1.12);
     }
 
     .cu-g-noimg {

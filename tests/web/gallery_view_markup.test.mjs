@@ -47,6 +47,14 @@ test("cardHtml escapes an HTML title", () => {
   assert.ok(!html.includes("<img"));
 });
 
+test("cardHtml blurs only when asked to", () => {
+  const blurred = (options) =>
+    cardHtml(model(), ui(options), escapeHtml).includes('data-mature="blur"');
+  assert.equal(blurred({ blur: true }), true);
+  assert.equal(blurred({ blur: false }), false);
+  assert.equal(blurred({}), false);
+});
+
 test("cardHtml escapes every other field too", () => {
   const evil = '"><script>x</script>';
   const html = cardHtml(

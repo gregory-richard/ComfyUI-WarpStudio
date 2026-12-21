@@ -2111,6 +2111,26 @@ def test_index_entry_carries_civitai_ids_and_dates(warp_pipe, monkeypatch, tmp_p
     assert none["added"].endswith("+00:00")
 
 
+def test_index_entry_says_whether_the_model_is_mature(warp_pipe, monkeypatch, tmp_path):
+    infos = {
+        "mature.safetensors": {"model": {"nsfw": True}},
+        "older.safetensors": {"nsfw": True},  # where some info files keep it
+        "tame.safetensors": {"model": {"nsfw": False}},
+        "odd.safetensors": {"model": "not an object"},
+        "bare.safetensors": None,
+    }
+    for name, info in infos.items():
+        (tmp_path / name).write_bytes(b"w")
+        if info is not None:
+            sidecar = tmp_path / name.replace(".safetensors", ".civitai.info")
+            sidecar.write_text(json.dumps(info), encoding="utf-8")
+    _index_folder(monkeypatch, {"loras": {name: str(tmp_path / name) for name in infos}})
+
+    mature = {entry["id"] for entry in warp_pipe.lora_index() if entry["nsfw"]}
+
+    assert mature == {"mature.safetensors", "older.safetensors"}
+
+
 def test_published_falls_back_to_created(warp_pipe, monkeypatch, tmp_path):
     weights = tmp_path / "glow.safetensors"
     weights.write_bytes(b"w")
