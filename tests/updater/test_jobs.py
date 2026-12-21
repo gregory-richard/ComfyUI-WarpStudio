@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from comfy_updater import path_identity
+from comfy_updater import jobs as jobs_module, path_identity
 from comfy_updater.path_identity import path_key
 from comfy_updater.archived_updates import ArchivedUpdateStore
 from comfy_updater.jobs import NAMING_PHASE, JobManager, JobRecord, card_version_order
@@ -341,6 +341,70 @@ class JobManagerTests(unittest.TestCase):
         self.assertEqual("completed", job.status)
         # Completion keeps only the fresh results.
         self.assertEqual([fresh_a], job.items)
+
+    def _emit(self, seeds: list[dict], body) -> list[dict]:
+        """Run a check over ``seeds`` whose runner is ``body(emit, job_id)``; its rows just before it ends."""
+        seen: list[dict] = []
+
+        def runner(progress, item_cb, control):  # noqa: ARG001
+            body(item_cb, control.job_id)
+            seen.extend(self.manager.get(control.job_id).items)
+            return {}, []
+
+        self.assertIsNotNone(self.manager.start("check-updates", runner, seed_items=seeds))
+        _wait_idle(self.manager)
+        return seen
+
+    def test_a_fresh_result_takes_its_seeds_place(self) -> None:
+        def row(name, **fields):
+            return {"modelPath": f"C:\\models\\{name}.safetensors", **fields}
+
+        seeds = [row(name, _seeded=True) for name in "abcd"]
+        # The same file seeded twice, as an old saved check may have it: a re-check leaves one row.
+        seeds.insert(3, row("b", _seeded=True))
+
+        def body(emit, job_id):
+            emit(row("c", status="ok"))
+            emit(row("new", status="ok"))
+            emit(row("b", status="ok"))
+            # The disk changed: "a" went and "e" came, so every row after it moves up.
+            current = {path_key(row(name)["modelPath"]) for name in "bcde"}
+            self.manager.sync_seeds_with_disk(
+                job_id, ["lora"], current, [row("e", modelType="lora", _seeded=True)]
+            )
+            self.manager.edit_items("check-updates", lambda items: items.insert(0, row("top")) or True)
+            emit(row("d", status="ok"))
+            emit(row("e", status="ok"))
+            emit(row("e", status="again"))
+
+        for seed in seeds:
+            seed["modelType"] = "lora"
+        rows = self._emit(seeds, body)
+        self.assertEqual(
+            [("top", None), ("b", "ok"), ("c", "ok"), ("d", "ok"), ("new", "ok"), ("e", "ok"), ("e", "again")],
+            [(item["modelPath"][10:-12], item.get("status")) for item in rows],
+        )
+
+    def test_a_fresh_result_does_not_walk_every_row(self) -> None:
+        seeds = [{"modelPath": f"C:\\m\\{n}.safetensors", "_seeded": True} for n in range(200)]
+        calls: list = []
+        real = jobs_module.path_key
+
+        def body(emit, job_id):  # noqa: ARG001
+            with mock.patch.object(jobs_module, "path_key", side_effect=lambda text: calls.append(1) or real(text)):
+                for n in range(100):
+                    emit({"modelPath": f"C:\\m\\{n}.safetensors", "status": "ok"})
+
+        self.assertEqual(200, len(self._emit(seeds, body)))
+        self.assertLessEqual(len(calls), 200 + 100)
+
+    def test_a_job_whose_thread_cannot_start_does_not_keep_the_slot(self) -> None:
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            with self.assertRaises(RuntimeError):
+                self.manager.start("scan", lambda *_: ({}, []))
+        self.assertIsNone(self.manager.get_active())
+        self.assertIsNotNone(self.manager.start("scan", lambda *_: ({}, [])))
+        _wait_idle(self.manager)
 
     def test_cancel_keeps_unreplaced_seeded_items(self) -> None:
         import threading

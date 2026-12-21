@@ -84,6 +84,8 @@ class CivitaiClient:
         # it, so threads sharing this client do not each hit the same 429.
         self._cooldown_until = 0.0
         self._cooldown_lock = threading.Lock()
+        # Requests sent, retries included: a run paces only the files that needed one.
+        self.request_count = 0
         self.session = requests.Session()
         # Caches the model payload, None for a silent miss, or the error that
         # a strict lookup raised, so several files of one model share a call.
@@ -240,9 +242,10 @@ class CivitaiClient:
         if not _is_civitai_https_url(url):
             return False
         tmp_path = target_path.with_suffix(f"{target_path.suffix}.tmp")
+        self.request_count += 1
         try:
             with self.session.get(
-                url, timeout=self.timeout_seconds, headers=self._media_headers(url), stream=True,
+                url, timeout=self.timeout_seconds, headers=self.default_headers, stream=True,
                 hooks={"response": _refuse_foreign_redirect},
             ) as response:
                 if not response.ok:
@@ -343,16 +346,6 @@ class CivitaiClient:
         finally:
             tmp_video.unlink(missing_ok=True)
 
-    def _media_headers(self, url: str) -> dict:
-        """Headers for a preview download.
-
-        Preview URLs come from sidecars, which other tools and shared model
-        packs also write, so the API key goes only to Civitai over https.
-        """
-        if _is_civitai_https_url(url):
-            return self.default_headers
-        return {"User-Agent": USER_AGENT}
-
     def _extend_cooldown(self, seconds: float) -> None:
         """No request of this client before ``seconds`` from now; never shortens an earlier wait."""
         until = time.monotonic() + seconds
@@ -387,6 +380,7 @@ class CivitaiClient:
                 # for errors must not read it as "Civitai does not have this".
                 last_error = last_error or "stopped while waiting out Civitai's rate limit"
                 break
+            self.request_count += 1
             try:
                 response = self.session.get(
                     url,
@@ -458,11 +452,12 @@ class CivitaiClient:
     def _download_bytes(self, url: str, max_bytes: int) -> bytes | None:
         if not _is_civitai_https_url(url):
             return None
+        self.request_count += 1
         try:
             with self.session.get(
                 url,
                 timeout=self.timeout_seconds,
-                headers=self._media_headers(url),
+                headers=self.default_headers,
                 stream=True,
                 hooks={"response": _refuse_foreign_redirect},
             ) as response:

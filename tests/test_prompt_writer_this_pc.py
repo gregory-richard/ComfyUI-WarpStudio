@@ -224,6 +224,13 @@ def test_a_key_saved_for_one_server_on_this_pc_opens_no_other_from_elsewhere(tmp
     assert pw.key_for(other, {}, keys) is None
 
 
+def test_a_folder_that_cannot_be_remembered_is_not_reported_as_saved(tmp_path):
+    (tmp_path / "file").write_text("", encoding="utf-8")
+
+    with pytest.raises(OSError):
+        pw.save_prompt_folder(tmp_path / "file" / "folder.json", str(tmp_path))
+
+
 def test_a_key_file_that_names_this_pc_without_a_port_counts_only_on_this_pc(tmp_path):
     # As versions up to 1.3.0 saved it.
     keys = tmp_path / "keys.json"

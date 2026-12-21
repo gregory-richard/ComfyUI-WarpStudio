@@ -42,7 +42,7 @@ from comfy_updater.routes import (
     reassemble_rows,
     retag_rows,
     save_tag_decision,
-    recovered_path_mapping,
+    recovered_entries,
     rename_job_problem,
     naming_setup,
     rename_status,
@@ -154,7 +154,7 @@ class RenameRouteHelperTests(unittest.TestCase):
     def test_status_available_with_journal_and_base_codes(self) -> None:
         journal = RenameJournal(self.data_dir)
         journal.begin([{"kind": "rename", "from": "a", "to": "b", "entry": "a"}, {"kind": "rename", "from": "c", "to": "d", "entry": "c"}])
-        journal.mark_done(0)
+        journal.mark_done_many([0])
         self.base_codes.override("SDXL 1.0", "sdxl")
         status = rename_status(
             {"namingModel": "llm\\q.safetensors"}, True, ["llm\\q.safetensors"], journal, base_codes=self.base_codes
@@ -812,6 +812,33 @@ class RenameRouteHelperTests(unittest.TestCase):
         self.assertEqual({}, self.decisions.model("3"))
         self.assertEqual("sdxl", self.base_codes.code("SDXL 1.0"))
 
+    def test_apply_followups_save_the_decisions_once(self) -> None:
+        rows = [
+            _row(self.folder, f"old {n}", f"maker - title {n} - v1 (sdxl)", model_id=str(n), version_id=f"{n}0",
+                 parts={"creator": "maker", "title": f"title {n}", "version": "v1", "precision": "", "base": "sdxl"})
+            for n in range(1, 6)
+        ]
+        written = []
+        real_write = self.decisions._write
+        self.decisions._write = lambda payload: (written.append(1), real_write(payload))
+        self._applied(*rows)
+        self.assertEqual(1, len(written))
+        saved = DecisionStore(self.data_dir)
+        self.assertEqual([f"title {n}" for n in range(1, 6)], [saved.model(str(n))["title"] for n in range(1, 6)])
+        # A later edit is saved at once again.
+        self.decisions.set_version("10", "v2")
+        self.assertEqual("v2", DecisionStore(self.data_dir).version("10"))
+
+    def test_apply_followups_report_decisions_that_could_not_be_saved(self) -> None:
+        a = _row(self.folder, "old a", "maker - title - v1 (sdxl)")
+        steps = [{"kind": "rename", "from": a["modelPath"], "to": str(self.folder / "x.safetensors"), "entry": a["key"]}]
+        with mock.patch.object(self.decisions, "_write", side_effect=OSError("disk full")):
+            summary = apply_followups([a], steps, {"done": [a["key"]], "skipped": []}, data_dir=self.data_dir,
+                                      decisions=self.decisions, base_codes=self.base_codes)
+        self.assertEqual(1, summary["renamed"])
+        self.assertEqual(1, len(summary["warnings"]))
+        self.assertIn("disk full", summary["warnings"][0])
+
     def _applied(self, *rows) -> None:
         steps = [
             {"kind": "rename", "from": row["modelPath"], "to": str(Path(row.get("newFolder") or row["folder"]) / (row["newStem"] + ".safetensors")), "entry": row["key"]}
@@ -1046,7 +1073,7 @@ class RenameRouteHelperTests(unittest.TestCase):
             status = rename_status({"namingModel": ""}, True, [], journal)
         self.assertFalse(status["canRemoveDuplicates"])
 
-    def test_recovered_path_mapping(self) -> None:
+    def test_recovered_entries(self) -> None:
         pending = {"runId": "r", "steps": [
             {"kind": "trash", "from": "d", "to": "a", "entry": "d", "done": False},
             {"kind": "rename", "from": "a", "to": "a2", "entry": "a", "done": True, "applied": True},
@@ -1054,11 +1081,11 @@ class RenameRouteHelperTests(unittest.TestCase):
             # Given up before the interruption and put back under its old name: done, not applied.
             {"kind": "rename", "from": "c", "to": "c2", "entry": "c", "done": True},
         ]}
-        self.assertEqual({"a": "a2"}, recovered_path_mapping(pending, {"done": ["a", "d"], "skipped": []}, "finish"))
+        self.assertEqual({"a", "d"}, recovered_entries(pending, {"done": ["a", "d"], "skipped": []}))
         # "a" was done before the interruption, so recovery does not list it; it still moved.
-        self.assertEqual({"a": "a2"}, recovered_path_mapping(pending, {"done": [], "skipped": []}, "finish"))
-        self.assertEqual({}, recovered_path_mapping(pending, {"done": ["a"], "skipped": []}, "undo"))
-        self.assertEqual({}, recovered_path_mapping(None, {"done": ["a"], "skipped": []}, "finish"))
+        self.assertEqual({"a"}, recovered_entries(pending, {"done": [], "skipped": []}))
+        # Unless an undo that stopped halfway had put it back, and it could not move again.
+        self.assertEqual(set(), recovered_entries(pending, {"done": [], "skipped": [{"entry": "a"}]}))
 
 
 class ApplyRoundTripTests(unittest.TestCase):

@@ -8,7 +8,9 @@ import tempfile
 import unittest
 
 from comfy_updater.rename_store import AnswerCache, BaseCodeStore, DecisionStore
-from comfy_updater.renamer import collect_entries, classify, run_dry_run
+from comfy_updater.renamer import collect_entries, run_dry_run
+
+from test_renamer_classify import classify
 
 
 def write_entry(folder: Path, stem: str, model_id, version_id, sha256: str, images=None, model_nsfw=None) -> None:
@@ -80,7 +82,7 @@ class PreviewFieldTests(unittest.TestCase):
 
     def classify_rows(self, models):
         entries = collect_entries(self.roots)
-        _groups, rows = classify(entries, FakeClient(models), self.decisions, progress=no_progress, control=None)
+        _groups, rows = classify(entries, FakeClient(models), self.decisions)
         return {row["oldStem"]: row for row in rows}
 
     def test_kept_row_uses_the_info_file_preview_and_its_model_flag(self) -> None:

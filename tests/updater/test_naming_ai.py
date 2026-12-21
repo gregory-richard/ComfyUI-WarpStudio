@@ -13,9 +13,7 @@ from comfy_updater.naming_ai import (
     build_message,
     credit_lines,
     link_owners,
-    description_excerpt,
     parse_answer,
-    parse_group_answer,
     retry_message,
     split_group_answer,
     without_precision,
@@ -201,18 +199,6 @@ class NamingAiTests(unittest.TestCase):
         self.assertTrue(text.endswith(" Links: huggingface.co/quillworks-lab"), text)
         self.assertTrue(text.startswith("Original by maker number 0."))
 
-    def test_description_excerpt_strips_tags_and_entities(self):
-        self.assertEqual(
-            description_excerpt("<p>Original model at <a>fernwick/QSD</a>&nbsp;.</p>"),
-            "Original model at fernwick/QSD .",
-        )
-
-    def test_description_excerpt_collapses_whitespace_and_limits(self):
-        self.assertEqual(description_excerpt("<p>a\n\n  b</p><p>c</p>"), "a b c")
-        self.assertEqual(description_excerpt("x" * 2000), "x" * 1500)
-        self.assertEqual(description_excerpt("abcdef", limit=3), "abc")
-        self.assertEqual(description_excerpt(""), "")
-
     def test_parse_answer_reads_every_part(self):
         answer = parse_answer(
             "title: lumegrid realism\noriginal:\nversion 1: zest preview fix\nversion 2: v1 mellow",
@@ -360,6 +346,11 @@ def one_slot_model(model_id: str, title: str) -> ModelInput:
         slots=[Slot(key="1", version_id=model_id + "1", file_id="", version_name="v1", base_model="Krea 2")],
         new_bases=[],
     )
+
+
+def parse_group_answer(text: str, inputs: list[ModelInput]) -> list[ModelAnswer]:
+    """Each model's answer from its own section, as the renamer reads them."""
+    return [parse_answer(section, mi) for section, mi in zip(split_group_answer(text, len(inputs)), inputs)]
 
 
 class GroupedQuestionTests(unittest.TestCase):

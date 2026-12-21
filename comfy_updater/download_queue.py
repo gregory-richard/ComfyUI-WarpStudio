@@ -52,7 +52,7 @@ class DownloadRequest:
     total: int = 0
     file_name: str = ""
     error: str = ""
-    # The type of the job this request waits for, while it waits; else "".
+    # The type of the job (or the name of the hold) this request waits for, while it waits; else "".
     waiting_for: str = ""
     warnings: list = field(default_factory=list)
     stop_event: threading.Event = field(default_factory=threading.Event)

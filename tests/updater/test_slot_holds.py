@@ -288,6 +288,72 @@ class RecoveryHoldsTheSlotTests(_RouteCase):
         # The roots of the renamed types, which no emptied folder removal takes.
         self.assertEqual([loras], seen["roots"])
 
+    def _apply_cut_short(self) -> tuple:
+        """Two files of a dry run: one renamed before ComfyUI stopped, one not."""
+        folder = self.root / "loras"
+        folder.mkdir()
+        rows, steps = [], []
+        for n, stem in enumerate(("first", "second"), 1):
+            parts = {"creator": "maker", "title": stem, "version": "v1", "precision": "", "base": "zork-9"}
+            new = f"maker - {stem} - v1 (zork-9)"
+            row = {
+                "key": path_key(str(folder / (stem + ".safetensors"))), "modelId": str(n), "versionId": f"{n}0",
+                "fileKey": f"file:{n}0", "folder": str(folder), "oldStem": stem, "newStem": new, "parts": parts,
+                "modelPath": str(folder / (stem + ".safetensors")), "status": "change", "flags": ["new-base-code"],
+                "baseModel": "Zork 9", "liveTitle": stem.title(),
+            }
+            rows.append(row)
+            for suffix, text in ((".safetensors", "weights"), (".civitai.info", json.dumps({"model": {"name": "Old"}}))):
+                name = (new if n == 1 else stem) + suffix
+                (folder / name).write_text(text, encoding="utf-8")
+                steps.append({"kind": "rename", "from": str(folder / (stem + suffix)), "to": str(folder / (new + suffix)),
+                              "entry": row["key"], "suffix": suffix})
+        self.journal.begin(steps, "dry-1")
+        self.journal.mark_done_many([0, 1], applied=True)
+        (self.data_dir / "last_check.json").write_text(
+            json.dumps({"items": [{"modelPath": row["modelPath"]} for row in rows]}), encoding="utf-8"
+        )
+        return folder, rows
+
+    def test_finish_remembers_what_the_apply_would_have(self) -> None:
+        folder, rows = self._apply_cut_short()
+        self.jobs.restore_job(
+            routes_module.RENAME_DRY_RUN_JOB, "dry-1", startedAt="", finishedAt="", summary={}, items=rows
+        )
+        status, body = self.call("POST", "/warp-studio/updater/rename/recover", {"action": "finish"})
+        self.assertEqual((200, [], []), (status, body["skipped"], body["warnings"]))
+        decisions = DecisionStore(self.data_dir)
+        for row in rows:  # the one renamed before the stop too
+            title = row["parts"]["title"]
+            self.assertEqual({"title": title, "creator": "maker", "locked": True}, decisions.model(row["modelId"]))
+            self.assertEqual("v1", decisions.version(row["versionId"]))
+            info = json.loads((folder / (row["newStem"] + ".civitai.info")).read_text(encoding="utf-8"))
+            self.assertEqual(row["liveTitle"], info["model"]["name"])
+        self.assertEqual("zork-9", BaseCodeStore(self.data_dir).code("Zork 9"))
+        saved = json.loads((self.data_dir / "last_check.json").read_text(encoding="utf-8"))
+        self.assertEqual([str(folder / (row["newStem"] + ".safetensors")) for row in rows],
+                         [item["modelPath"] for item in saved["items"]])
+
+    def test_finish_without_its_dry_run_still_updates_the_saved_paths(self) -> None:
+        folder, rows = self._apply_cut_short()
+        status, body = self.call("POST", "/warp-studio/updater/rename/recover", {"action": "finish"})
+        self.assertEqual((200, []), (status, body["warnings"]))
+        saved = json.loads((self.data_dir / "last_check.json").read_text(encoding="utf-8"))
+        self.assertEqual([str(folder / (row["newStem"] + ".safetensors")) for row in rows],
+                         [item["modelPath"] for item in saved["items"]])
+        self.assertEqual({}, DecisionStore(self.data_dir).model("1"))
+
+    def test_undo_remembers_nothing(self) -> None:
+        _folder, rows = self._apply_cut_short()
+        self.jobs.restore_job(
+            routes_module.RENAME_DRY_RUN_JOB, "dry-1", startedAt="", finishedAt="", summary={}, items=rows
+        )
+        status, _body = self.call("POST", "/warp-studio/updater/rename/recover", {"action": "undo"})
+        self.assertEqual(200, status)
+        self.assertEqual({}, DecisionStore(self.data_dir).model("1"))
+        saved = json.loads((self.data_dir / "last_check.json").read_text(encoding="utf-8"))
+        self.assertEqual([row["modelPath"] for row in rows], [item["modelPath"] for item in saved["items"]])
+
     def test_a_failed_recovery_frees_the_slot(self) -> None:
         with mock.patch("comfy_updater.routes.recover", side_effect=OSError("locked")):
             status, _body = self.call("POST", "/warp-studio/updater/rename/recover", {"action": "finish"})

@@ -9,6 +9,7 @@ import re
 import sys
 import time
 import types
+import uuid
 
 import pytest
 
@@ -1046,19 +1047,19 @@ def test_strip_lora_tags_removes_only_the_tags(warp_pipe):
 
 
 def test_trigger_words_are_split_out_of_the_sidecar(warp_pipe, lora_folder):
-    assert warp_pipe.civitai_trigger_words(str(lora_folder)) == ["detail tweaker", "sharp focus"]
-    assert warp_pipe.civitai_trigger_words(None) == []
+    payload = warp_pipe.read_civitai_sidecar(str(lora_folder))
+
+    assert warp_pipe.trigger_words_in(payload) == ["detail tweaker", "sharp focus"]
 
 
-def test_plan_resolves_hash_and_trigger_words(warp_pipe, lora_folder):
-    resolved, words = warp_pipe.WarpLoraPrompt().plan("a portrait <lora:detail tweaker:0.8>")
+def test_plan_resolves_the_file_and_never_hashes_it(warp_pipe, lora_folder, monkeypatch):
+    # Applying a LoRA needs its path and weight. Hashing it here read whole
+    # files before the first image; Save Image (Civitai) does that when it saves.
+    monkeypatch.setattr(warp_pipe, "model_autov2", lambda path: pytest.fail("hashed"))
 
-    assert len(resolved) == 1
-    assert resolved[0]["name"] == LORA_ON_DISK
-    assert resolved[0]["weight"] == 0.8
-    # Read from the sidecar rather than hashing the file again.
-    assert resolved[0]["hash"] == "abcdef0123"
-    assert words == ["detail tweaker", "sharp focus"]
+    resolved = warp_pipe.WarpLoraPrompt().plan("a portrait <lora:detail tweaker:0.8>")
+
+    assert resolved == [{"name": LORA_ON_DISK, "path": str(lora_folder), "weight": 0.8}]
 
 
 def test_the_node_adds_nothing_to_the_prompt(warp_pipe, lora_folder):
@@ -1080,7 +1081,7 @@ def test_trigger_words_already_written_are_left_alone(warp_pipe, lora_folder):
 
 
 def test_a_switched_off_lora_is_not_applied(warp_pipe, lora_folder):
-    resolved, _ = warp_pipe.WarpLoraPrompt().plan("a portrait\n// <lora:detail tweaker:0.8>")
+    resolved = warp_pipe.WarpLoraPrompt().plan("a portrait\n// <lora:detail tweaker:0.8>")
 
     assert resolved == []
 
@@ -1521,7 +1522,7 @@ def test_deliberate_line_breaks_survive(warp_pipe):
 
 def test_a_tag_inside_a_note_is_not_loaded(warp_pipe, lora_folder):
     # Commenting a LoRA out should stop it applying, not just hide it.
-    resolved, _ = warp_pipe.WarpLoraPrompt().plan(
+    resolved = warp_pipe.WarpLoraPrompt().plan(
         warp_pipe.strip_comments("a portrait // <lora:detail tweaker:0.8>")
     )
 
@@ -1699,7 +1700,7 @@ def test_index_says_whether_a_name_was_structured(warp_pipe, monkeypatch, tmp_pa
 def test_loras_input_is_applied_alongside_the_prompt(warp_pipe, lora_folder):
     node = warp_pipe.WarpLoraPrompt()
 
-    resolved, _ = node.plan("a portrait", loras="<lora:detail tweaker:0.8>")
+    resolved = node.plan("a portrait", loras="<lora:detail tweaker:0.8>")
 
     assert len(resolved) == 1
     assert resolved[0]["weight"] == 0.8
@@ -1715,7 +1716,7 @@ def test_the_prompt_is_unchanged_by_the_loras_input(warp_pipe, lora_folder):
 
 
 def test_a_lora_is_not_applied_twice_if_it_is_in_both(warp_pipe, lora_folder):
-    resolved, _ = warp_pipe.WarpLoraPrompt().plan(
+    resolved = warp_pipe.WarpLoraPrompt().plan(
         "a portrait <lora:detail tweaker:0.5>", loras="<lora:detail tweaker:0.8>"
     )
 
@@ -1729,14 +1730,14 @@ def test_a_switched_off_lora_is_a_commented_line(warp_pipe, lora_folder):
     # backend already treats as absent - so there is one rule, not two.
     listing = "// <lora:detail tweaker:0.8>\n<lora:detail tweaker:0.4>"
 
-    resolved, _ = warp_pipe.WarpLoraPrompt().plan("a portrait", loras=listing)
+    resolved = warp_pipe.WarpLoraPrompt().plan("a portrait", loras=listing)
 
     assert len(resolved) == 1
     assert resolved[0]["weight"] == 0.4
 
 
 def test_every_line_of_the_list_is_read(warp_pipe, lora_folder):
-    resolved, _ = warp_pipe.WarpLoraPrompt().plan(
+    resolved = warp_pipe.WarpLoraPrompt().plan(
         "a portrait", loras="<lora:detail tweaker:0.8>\n<lora:ghost:1.0>"
     )
 
@@ -1785,6 +1786,67 @@ def test_each_list_patches_its_own_model(warp_pipe, lora_folder, lora_calls):
     assert [(c["model"], c["strength"]) for c in lora_calls] == [("zib", 1.0), ("zit", 0.4)]
     assert model == "zib+lora"
     assert model_2 == "zit+lora"
+
+
+class _Patcher:
+    """The part of ComfyUI's ModelPatcher that says whether weights are the same."""
+
+    def __init__(self):
+        self.patches_uuid = uuid.uuid4()
+
+
+class _Clip:
+    def __init__(self):
+        self.patcher = _Patcher()
+
+
+@pytest.fixture
+def patchers(lora_calls, monkeypatch):
+    """ComfyUI's behaviour: every patched clone gets a new random patches_uuid."""
+
+    def fake_load(model, clip, lora, s_model, s_clip, lora_metadata=None):
+        return None if model is None else _Patcher(), None if clip is None else _Clip()
+
+    monkeypatch.setattr(sys.modules["comfy.sd"], "load_lora_for_models", fake_load)
+
+
+def test_editing_the_prompt_keeps_the_patched_weights(warp_pipe, lora_folder, patchers):
+    # ComfyUI reloads a model whose patches_uuid is not the one it has loaded.
+    # Every edit of the text runs this node again, so without a lasting id each
+    # one reloaded the whole model for the LoRAs it already had.
+    base, base_2, clip = _Patcher(), _Patcher(), _Clip()
+
+    def run(text, weight="0.8"):
+        model, new_clip, _, model_2 = warp_pipe.WarpLoraPrompt().apply(
+            text=text,
+            loras=f"<lora:detail tweaker:{weight}>",
+            loras_2_on=True,
+            loras_2=f"<lora:detail tweaker:{weight}>",
+            model=base,
+            model_2=base_2,
+            clip=clip,
+        )
+        return model.patches_uuid, new_clip.patcher.patches_uuid, model_2.patches_uuid
+
+    first = run("a portrait")
+
+    assert run("a landscape") == first
+    assert len({*first, base.patches_uuid, base_2.patches_uuid, clip.patcher.patches_uuid}) == 6
+    assert not set(run("a portrait", weight="0.7")) & set(first)
+
+
+def test_a_changed_file_or_base_model_is_patched_anew(warp_pipe, lora_folder, patchers):
+    base = _Patcher()
+
+    def run(model):
+        text = "x <lora:detail tweaker:0.8>"
+        return warp_pipe.WarpLoraPrompt().apply(text=text, model=model)[0].patches_uuid
+
+    first = run(base)
+    assert run(_Patcher()) != first
+
+    lora_folder.write_bytes(b"a new version of the file")
+    assert run(base) != first
 
 
 def test_only_the_first_list_patches_the_clip(warp_pipe, lora_folder, lora_calls):
@@ -1954,7 +2016,7 @@ def test_the_safe_lists_do_not_track_later_additions_by_other_packs(warp_pipe):
 
 def test_trigger_words_come_from_a_sidecar_already_read(warp_pipe):
     """Indexing a library read every sidecar twice: once for the payload and
-    once more inside civitai_trigger_words."""
+    once more for its trigger words."""
     payload = {"trainedWords": ["one, two", "three", 4]}
 
     assert warp_pipe.trigger_words_in(payload) == ["one", "two", "three"]
@@ -2325,7 +2387,7 @@ def test_without_comfy_a_lora_is_skipped_not_fatal(warp_pipe, lora_folder):
 
 def test_two_spellings_of_one_lora_apply_it_once(warp_pipe, lora_folder):
     # Both tags resolve to the same file; applying both doubled its strength.
-    resolved, _ = warp_pipe.WarpLoraPrompt().plan(
+    resolved = warp_pipe.WarpLoraPrompt().plan(
         "a portrait <lora:sdxl/detail tweaker:0.5>", loras="<lora:detail tweaker:0.8>"
     )
 

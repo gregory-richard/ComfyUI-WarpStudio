@@ -5,7 +5,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from comfy_updater import updater_service
 from comfy_updater.archive import ArchiveListingError
@@ -126,6 +126,23 @@ class ArchiveCheckTests(unittest.TestCase):
         self.assertEqual(before, self._snapshot())
         self.assertEqual([], client.downloaded)
         self.assertEqual(1, summary["resolved"])
+
+    def test_only_a_row_that_asked_civitai_something_is_paced(self) -> None:
+        folder = self.info_path.parent
+        for name in ("b", "c"):  # two more files of the same model
+            shutil.copy(self.info_path, folder / f"{name}.civitai.info")
+            (folder / f"{name}.safetensors").write_bytes(b"weights")
+        self.store.update({"requestDelayMs": 120})
+        client = CivitaiClient(api_key="", timeout_seconds=5, max_retries=0)
+        waits: list = []
+        reply = Mock(ok=True, status_code=200, headers={})
+        reply.json.return_value = _model()
+        with patch.object(client.session, "get", return_value=reply) as get, \
+                patch("comfy_updater.updater_service.time.sleep", waits.append):
+            summary, _items, _messages = self._run(client)
+        self.assertEqual(3, summary["resolved"])
+        self.assertEqual(get.call_count, len(waits))
+        self.assertEqual(1, len(waits))
 
     def test_archive_items_are_marked_and_carry_stats(self) -> None:
         client = FakeModelClient(_model(downloadCount=11570, thumbsUpCount=833, commentCount=3))

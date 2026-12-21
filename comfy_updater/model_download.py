@@ -15,6 +15,7 @@ import hashlib
 import ipaddress
 import os
 import re
+import shutil
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -30,9 +31,11 @@ API_KEY_MESSAGE = "Civitai needs an API key for this download: Settings → Warp
 HASH_MESSAGE = "The downloaded file doesn't match Civitai's SHA-256. It was deleted."
 EARLY_STOP_MESSAGE = "The download stopped early. Try again."
 NO_SHA_MESSAGE = "Civitai lists no SHA-256 for this file, so it can't be checked."
+NO_SPACE_MESSAGE = "Not enough space for {name}: it needs {needed} and the drive has {free} free."
 _REDIRECT_STATUSES = (301, 302, 303, 307, 308)
-# A scanner or indexer can hold a freshly written file for a moment (Windows: WinError 32).
-RENAME_TRIES = 5
+# A virus scanner holds a freshly written file while it reads it (Windows: WinError 32),
+# up to a minute for a checkpoint.
+RENAME_TRIES = 121
 RENAME_DELAY = 0.5
 _URL_QUERY = re.compile(r"(https?://[^\s?#'\"<>]+)[?#][^\s'\"<>]*")
 
@@ -165,6 +168,7 @@ def download_to(
         total = length or max(int(expected_size or 0), 0)
         digest = hashlib.sha256()
         written = 0
+        check_free_space(target, length, reclaimed=_size(part))
         handle = open(part, "wb")
         for chunk in response.iter_content(chunk_size=chunk_size):
             if not chunk:
@@ -175,6 +179,9 @@ def download_to(
             on_progress(written, total)
             if should_stop():
                 raise DownloadStopped()
+        # On the drive before the name: after a power cut, a file under its name is whole.
+        handle.flush()
+        os.fsync(handle.fileno())
         handle.close()
         handle = None
         response.close()
@@ -185,7 +192,7 @@ def download_to(
             raise DownloadError(HASH_MESSAGE)
         if target.exists():
             raise FileExistsError(f"A file named {target.name} is already there.")
-        _move_into_place(part, target)
+        _move_into_place(part, target, should_stop)
     except requests.RequestException as exc:
         _cleanup(handle, response, part)
         raise DownloadError(f"The download failed: {_without_queries(str(exc))}"[:300]) from exc
@@ -201,11 +208,41 @@ def _without_queries(text: str) -> str:
     return re.sub(r"(\burl: [^\s?]+)\?[^\s)]*", r"\1", text)
 
 
-def _move_into_place(part: Path, target: Path) -> None:
-    """Rename the checked ``.part`` to its name, retrying a briefly locked file; never overwrites."""
+def check_free_space(target: Path, needed: int, *, reclaimed: int = 0) -> None:
+    """Refuse a file of ``needed`` bytes that can't fit beside ``target``, before any of it is written.
+
+    ``reclaimed`` is what writing it frees. An unknown size, or a drive that
+    doesn't say how full it is (some shares answer 0 of 0), refuses nothing.
+    """
+    try:
+        space = shutil.disk_usage(target.parent)
+    except (OSError, ValueError):
+        return
+    free = space.free + reclaimed
+    if space.total > 0 and needed > free:
+        raise DownloadError(
+            NO_SPACE_MESSAGE.format(name=target.name, needed=_gigabytes(needed), free=_gigabytes(free))
+        )
+
+
+def _gigabytes(size: int) -> str:
+    return f"{size / 1024**3:.1f} GB"
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _move_into_place(part: Path, target: Path, should_stop: Callable[[], bool]) -> None:
+    """Rename the checked ``.part`` to its name, waiting out a lock on it; never overwrites."""
     reason: Optional[OSError] = None
     for attempt in range(max(RENAME_TRIES, 1)):
         if attempt:
+            if should_stop():
+                raise DownloadStopped()
             time.sleep(RENAME_DELAY)
         if target.exists():
             raise FileExistsError(f"A file named {target.name} is already there.")

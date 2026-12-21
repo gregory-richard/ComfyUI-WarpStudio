@@ -52,7 +52,10 @@ warp_studio = ["version.txt", "node_list.json", "web/*.js", "web/*.svg", "standd
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests/updater"]
-addopts = ["--import-mode=importlib"]
+# confcutdir: the repo root is a package itself (ComfyUI imports it), and pytest
+# would run its __init__.py, which starts the plugin and writes .civitai_updater/
+# into the working copy. Cut off at tests/, nothing outside a temp folder is written.
+addopts = ["--import-mode=importlib", "--confcutdir=tests"]
 
 [tool.ruff]
 target-version = "py310"

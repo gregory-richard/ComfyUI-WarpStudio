@@ -2,7 +2,7 @@
 
 The renamer names the new release as a dry run would (with the AI naming
 model), and the file lands in its base's home folder. A base with no code yet
-takes the AI's code. Without a usable AI name it keeps Civitai's file name. A
+takes the tag of its name, else the AI's code. Without a usable AI name it keeps Civitai's file name. A
 name already taken, or a Civitai file name that is not a plain file name, is
 refused, and nothing goes outside the model roots.
 """
@@ -73,11 +73,6 @@ class AiName(NamedTuple):
     new_base: str
 
 
-def base_folder(type_roots: list[Path], reference_folder: Path, code: str) -> Path | None:
-    """The home folder of a base code beside the reference folder (or below it), else None."""
-    return _home_beside(_homes(type_roots), reference_folder, code)
-
-
 class Held(NamedTuple):
     """One model in a folder: its stem, and the names of its weights and info file ("" for none)."""
 
@@ -119,6 +114,7 @@ def _homes(type_roots: list[Path]) -> dict:
 
 
 def _home_beside(homes: dict, reference_folder: Path, code: str) -> Path | None:
+    """The home folder of a base code beside the reference folder (or below it), else None."""
     for parent in (reference_folder.parent, reference_folder):
         home = homes.get((_norm(str(parent)), code))
         if home:
@@ -331,8 +327,8 @@ def ai_stem(
     """The new stem and base code for one release as a dry run names it, else None.
 
     None when the renamer skips the type or the name needs a look. A base with
-    no code yet is no reason to look: the AI's code is used (``new_base`` says
-    so), unless it gave none. See ``ai_stems``. A Civitai or naming-model error
+    no code yet is no reason to look: the tag of its name, else the AI's code, is
+    used (``new_base`` says so), unless there is neither. See ``ai_stems``. A Civitai or naming-model error
     propagates.
     """
     if model_type not in RENAME_TYPES:

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
+from typing import Any, Callable
 
 from .constants import INFO_SIDECAR_SUFFIX, PREVIEW_SIDECAR_SUFFIX, SUPPORTED_MODEL_EXTENSIONS
 
@@ -143,6 +145,16 @@ def quarantine_corrupt_file(path: Path) -> Path:
     return backup
 
 
+def retry_while_held(action: Callable[[], Any]) -> Any:
+    """Run ``action`` again for about a second while another program (a virus scanner, a backup) holds its file."""
+    for wait in (0.02, 0.05, 0.1, 0.2, 0.3, 0.4):
+        try:
+            return action()
+        except PermissionError:
+            time.sleep(wait)
+    return action()
+
+
 def write_json(path: Path, payload: dict, *, compact: bool = False, durable: bool = False) -> None:
     """Write through a temporary file. ``compact`` drops the indent; ``durable`` syncs it to disk first."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -155,7 +167,7 @@ def write_json(path: Path, payload: dict, *, compact: bool = False, durable: boo
             if durable:
                 handle.flush()
                 os.fsync(handle.fileno())
-        tmp_path.replace(path)
+        retry_while_held(lambda: tmp_path.replace(path))
     except OSError:
         try:
             tmp_path.unlink(missing_ok=True)

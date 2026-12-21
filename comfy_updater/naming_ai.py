@@ -54,13 +54,6 @@ _TAG = re.compile(r"<[^>]*>")
 _SPACE = re.compile(r"\s+")
 
 
-def description_excerpt(html_text: str, limit: int = 1500) -> str:
-    text = _TAG.sub(" ", html_text or "")
-    text = html.unescape(text)
-    text = _SPACE.sub(" ", text).strip()
-    return text[:limit].rstrip()
-
-
 # Block-level tags end a line of the description; sentences split after . ! ?
 _BLOCK_TAG = re.compile(r"<\s*/?\s*(?:br|p|li|h\d|div|ul|ol|blockquote|tr|hr)\b[^>]*>", re.IGNORECASE)
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
@@ -346,14 +339,6 @@ def split_group_answer(text: str, count: int) -> list[str]:
         last = number
         result[number - 1] = "\n".join(lines)
     return result
-
-
-def parse_group_answer(text: str, inputs: list[ModelInput]) -> list[ModelAnswer]:
-    """One ``ModelAnswer`` per model of a grouped question, in the group's order."""
-    if len(inputs) == 1:
-        return [parse_answer(text, inputs[0])]
-    sections = split_group_answer(text, len(inputs))
-    return [parse_answer(section, mi) for section, mi in zip(sections, inputs)]
 
 
 def _value(raw: str) -> str:

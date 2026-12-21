@@ -266,22 +266,7 @@ def base_vocabulary(names: Iterable[str]) -> FrozenSet[str]:
     CamelCase piece also gives its distinctive parts (``NoobAI`` -> ``noob``). Words
     are compacted to [a-z0-9]; generic words, numbers and words under 3 letters are left out.
     """
-    words: Set[str] = set()
-
-    def add(text: str) -> None:
-        for piece in _PIECE_SPLIT.split(text or ""):
-            compact = _compact(piece)
-            if _vocab_word(compact):
-                words.add(compact)
-            if re.search(r"[a-z][A-Z]", piece):
-                for part in _CAMEL.findall(piece):
-                    part = part.lower()
-                    if len(part) >= 4 and _vocab_word(part):
-                        words.add(part)
-
-    for name in names:
-        if isinstance(name, str):
-            add(name)
+    words = _words_of(*(name for name in names if isinstance(name, str)))
     for text in _KNOWN_BASE_WORDS:
         compact = _compact(text)
         if _vocab_word(compact):

@@ -15,7 +15,6 @@ from comfy_updater.rename_apply import (
     assign_siblings,
     file_identity,
     plan,
-    plan_steps,
     recover,
     refresh_sidecar_title,
     removable_copy_files,
@@ -48,6 +47,10 @@ def _same_weights(folder: Path, *stems: str) -> None:
         (folder / (stem + ".safetensors")).write_bytes(b"identical weights")
 
 
+def _steps(rows: list, selected: set, remove: set) -> list:
+    return plan(rows, selected, remove)[0]
+
+
 def _names(folder: Path) -> set:
     return set(os.listdir(folder))
 
@@ -55,6 +58,27 @@ def _names(folder: Path) -> set:
 class _NoTrash:
     def __call__(self, path):  # pragma: no cover - must never be called by rename-only tests
         raise AssertionError(f"unexpected trash of {path}")
+
+
+class _Stopped(BaseException):
+    """ComfyUI is closed: nothing after this line runs."""
+
+
+def _stop_at(count: int):
+    """Stops the run just before its ``count``-th change on disk."""
+    seen = [0]
+
+    def wrap(real):
+        def call(*args, **kwargs):
+            seen[0] += 1
+            if seen[0] == count:
+                raise _Stopped
+            return real(*args, **kwargs)
+
+        return call
+
+    real = {"replace": os.replace, "unlink": os.unlink, "rename": os.rename, "fsync": lambda fileno: None}
+    return mock.patch.multiple("os", **{name: wrap(call) for name, call in real.items()})
 
 
 def _bin(trashed: list):
@@ -65,6 +89,19 @@ def _bin(trashed: list):
         os.remove(path)
 
     return trash
+
+
+def _link_folder(test: unittest.TestCase, target: Path, link: Path) -> None:
+    """A junction on Windows (no rights needed), a symbolic link elsewhere."""
+    try:
+        if os.name == "nt":
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            os.symlink(target, link, target_is_directory=True)
+    except (ImportError, AttributeError, OSError, NotImplementedError):
+        test.skipTest("this system makes no folder links here")
 
 
 class ApplyTests(unittest.TestCase):
@@ -112,7 +149,7 @@ class ApplyTests(unittest.TestCase):
 
     def test_weights_step_comes_first(self) -> None:
         _make(self.folder, "a", (".civitai.info", ".preview.png", ".safetensors"))
-        steps = plan_steps([_row(self.folder, "a", "b")], {path_key(str(self.folder / "a.safetensors"))}, set())
+        steps = _steps([_row(self.folder, "a", "b")], {path_key(str(self.folder / "a.safetensors"))}, set())
         self.assertEqual(3, len(steps))
         self.assertEqual("a.safetensors", Path(steps[0]["from"]).name)
         self.assertEqual({"rename"}, {s["kind"] for s in steps})
@@ -259,7 +296,7 @@ class ApplyTests(unittest.TestCase):
         _make(self.folder, "copy")
         _make(self.folder, "keep")
         survivor, dup = self._dup_pair("keep", "keep2", "copy")
-        steps = plan_steps([survivor, dup], {survivor["key"]}, {dup["key"]})
+        steps = _steps([survivor, dup], {survivor["key"]}, {dup["key"]})
         self.journal.begin(steps)
         self.journal.mark_done_many([i for i, s in enumerate(steps) if s["kind"] == "trash"])
         for name in ("copy" + s for s in SIDECARS):
@@ -272,7 +309,7 @@ class ApplyTests(unittest.TestCase):
         old, new = "BustlineXL - v1 (sdxl)", "bustlinexl - v1 (sdxl)"
         _make(self.folder, old, (".safetensors",))
         row = _row(self.folder, old, new)
-        steps = plan_steps([row], {row["key"]}, set())
+        steps = _steps([row], {row["key"]}, set())
         run_id = self.journal.begin(steps)
         # Crash between the two halves of the case-only rename.
         tmp = self.folder / (new + ".cu-tmp-" + run_id[:8] + ".safetensors")
@@ -528,7 +565,7 @@ class ApplyTests(unittest.TestCase):
         survivor = rows[0]
         for name in remove_before_plan:
             os.remove(self.folder / name)
-        steps = plan_steps(rows, {survivor["key"]} if select_survivor else set(), {dup["key"]})
+        steps = _steps(rows, {survivor["key"]} if select_survivor else set(), {dup["key"]})
         for name in remove_before_apply:
             os.remove(self.folder / name)
         trashed = []
@@ -578,7 +615,7 @@ class ApplyTests(unittest.TestCase):
         _make(self.folder, "copy")
         dup = _row(self.folder, "copy", "copy", status="duplicate", survivorKey="nowhere")
         trashed = []
-        result = apply_steps(plan_steps([dup], set(), {dup["key"]}), self.journal, trash=trashed.append)
+        result = apply_steps(_steps([dup], set(), {dup["key"]}), self.journal, trash=trashed.append)
         self.assertEqual([], trashed)
         self.assertEqual([dup["key"]], [s["entry"] for s in result["skipped"]])
         self.assertEqual("the copy that was to be kept is gone", result["skipped"][0]["reason"])
@@ -587,7 +624,7 @@ class ApplyTests(unittest.TestCase):
         _make(self.folder, "copy")
         _make(self.folder, "keep")
         survivor, dup = self._dup_pair("keep", "keep2", "copy")
-        steps = plan_steps([survivor, dup], {survivor["key"]}, {dup["key"]})
+        steps = _steps([survivor, dup], {survivor["key"]}, {dup["key"]})
         for name in os.listdir(self.folder):
             if name.startswith("keep."):
                 os.remove(self.folder / name)
@@ -651,8 +688,8 @@ class ApplyTests(unittest.TestCase):
         _make(self.folder, "a")
         _make(self.folder, "b")
         rows = [_row(self.folder, "a", "a2"), _row(self.folder, "b", "b", status="unchanged")]
-        self.assertEqual([], plan_steps(rows, set(), set()))
-        self.assertEqual([], plan_steps(rows, {rows[1]["key"]}, set()))
+        self.assertEqual([], _steps(rows, set(), set()))
+        self.assertEqual([], _steps(rows, {rows[1]["key"]}, set()))
 
     # --- removing a copy only when it is byte-identical ------------------
 
@@ -738,7 +775,7 @@ class ApplyTests(unittest.TestCase):
 
     def test_finish_compares_before_removing(self) -> None:
         survivor, dup = self._copy_and_survivor(b"weights-AAAA", b"weights-BBBB")
-        steps = plan_steps([survivor, dup], set(), {dup["key"]})
+        steps = _steps([survivor, dup], set(), {dup["key"]})
         self.journal.begin(steps)
         trashed = []
         result = recover(RenameJournal(self.data_dir), "finish", trash=trashed.append)
@@ -1017,6 +1054,275 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual("someone else's", (self.folder / "a.safetensors").read_text(encoding="utf-8"))
         self.assertIsNone(RenameJournal(self.data_dir).pending())
 
+    # --- an entry half moved -----------------------------------------------
+
+    def _half_moved(self):
+        """The preview is locked, and so are the weights by the time they should go back."""
+        _make(self.folder, "old")
+        rows = [_row(self.folder, "old", "new")]
+        real_rename = os.rename
+
+        def locked(src, dst):
+            if Path(src).name in ("old.preview.png", "new.safetensors"):
+                raise PermissionError("in use")
+            return real_rename(src, dst)
+
+        with mock.patch("os.rename", side_effect=locked):
+            result = self._run(rows)
+        self.assertEqual({"new.safetensors", "old.civitai.info", "old.preview.png"}, _names(self.folder))
+        self.assertEqual([], result["done"])
+        self.assertIn("could not undo", result["skipped"][0]["reason"])
+        pending = RenameJournal(self.data_dir).pending()
+        self.assertIsNotNone(pending, "an entry half moved must stay journaled")
+        self.assertEqual(3, len(pending["steps"]))
+        return rows[0]["key"]
+
+    def test_an_entry_that_could_not_go_back_can_be_undone(self) -> None:
+        key = self._half_moved()
+        result = recover(RenameJournal(self.data_dir), "undo")
+        self.assertEqual({"old" + s for s in SIDECARS}, _names(self.folder))
+        self.assertEqual(([key], []), (result["done"], result["skipped"]))
+        self.assertIsNone(RenameJournal(self.data_dir).pending())
+
+    def test_an_entry_that_could_not_go_back_can_be_finished_with_its_sidecars(self) -> None:
+        key = self._half_moved()
+        (self.folder / "old.safetensors").write_text("another model", encoding="utf-8")
+        result = recover(RenameJournal(self.data_dir), "finish")
+        self.assertEqual({"new" + s for s in SIDECARS} | {"old.safetensors"}, _names(self.folder))
+        self.assertEqual(([key], []), (result["done"], result["skipped"]))
+        self.assertIsNone(RenameJournal(self.data_dir).pending())
+
+    def test_a_parked_entry_that_could_not_go_back_stays_journaled(self) -> None:
+        _make(self.folder, "a")
+        _make(self.folder, "b")
+        real_rename = os.rename
+
+        def locked(src, dst):
+            # "b" never moves, and one parked file of "a" is held when it should go back.
+            if Path(src).name == "b.safetensors" or (Path(src).name.startswith("b.cu-tmp-") and "info" in str(src)):
+                raise PermissionError("in use")
+            return real_rename(src, dst)
+
+        rows = [_row(self.folder, "a", "b"), _row(self.folder, "b", "a")]
+        with mock.patch("os.rename", side_effect=locked):
+            self._run(rows)
+        self.assertEqual(1, sum(".cu-tmp-" in name for name in _names(self.folder)))
+        self.assertIsNotNone(RenameJournal(self.data_dir).pending())
+        recover(RenameJournal(self.data_dir), "undo")
+        self.assertEqual({stem + s for stem in "ab" for s in SIDECARS}, _names(self.folder))
+        self.assertEqual(("a.civitai.info", "b.civitai.info"), (self._content("a"), self._content("b")))
+        self.assertIsNone(RenameJournal(self.data_dir).pending())
+
+    # --- finishing a swap --------------------------------------------------
+
+    def test_finish_runs_a_swap_that_had_not_started(self) -> None:
+        for stem in ("z", "a", "b", "c"):
+            _make(self.folder, stem)
+        rows = [_row(self.folder, "z", "z2"), _row(self.folder, "a", "b"), _row(self.folder, "b", "a"),
+                _row(self.folder, "c", "c2")]
+        self._crash_after_first_entry(rows)
+        result = recover(RenameJournal(self.data_dir), "finish")
+        self.assertEqual([], result["skipped"])
+        self.assertEqual({row["key"] for row in rows[1:]}, set(result["done"]))
+        self.assertEqual({stem + s for stem in ("z2", "a", "b", "c2") for s in SIDECARS}, _names(self.folder))
+        self.assertEqual(("b.civitai.info", "a.civitai.info"), (self._content("a"), self._content("b")))
+        self.assertIsNone(RenameJournal(self.data_dir).pending())
+
+    def test_finish_of_a_swap_with_a_locked_file_leaves_both_names(self) -> None:
+        for stem in ("z", "a", "b"):
+            _make(self.folder, stem)
+        rows = [_row(self.folder, "z", "z2"), _row(self.folder, "a", "b"), _row(self.folder, "b", "a")]
+        self._crash_after_first_entry(rows)
+        real_rename = os.rename
+
+        def locked(src, dst):
+            if Path(src).name == "b.safetensors":
+                raise PermissionError("in use")
+            return real_rename(src, dst)
+
+        with mock.patch("os.rename", side_effect=locked):
+            result = recover(RenameJournal(self.data_dir), "finish")
+        self.assertEqual({rows[1]["key"], rows[2]["key"]}, {s["entry"] for s in result["skipped"]})
+        self.assertEqual(("a.civitai.info", "b.civitai.info"), (self._content("a"), self._content("b")))
+        self.assertFalse(any(".cu-tmp-" in name for name in _names(self.folder)))
+        second = recover(RenameJournal(self.data_dir), "finish")
+        self.assertEqual([], second["skipped"])
+        self.assertEqual(("b.civitai.info", "a.civitai.info"), (self._content("a"), self._content("b")))
+
+    def test_a_swap_half_finished_twice_can_still_be_finished(self) -> None:
+        # The partner is done and out of the journal; one file of the other entry stays held.
+        for stem in ("a", "b"):
+            _make(self.folder, stem)
+        rows = [_row(self.folder, "a", "b"), _row(self.folder, "b", "a")]
+        real_rename = os.rename
+
+        def locked(src, dst):
+            if ".cu-tmp-" in str(src) and "preview" in str(src):
+                raise PermissionError("in use")
+            return real_rename(src, dst)
+
+        with mock.patch("os.rename", side_effect=locked):
+            self._run(rows)
+            for _again in range(2):
+                self.assertNotEqual([], recover(RenameJournal(self.data_dir), "finish")["skipped"])
+        result = recover(RenameJournal(self.data_dir), "finish")
+        self.assertEqual([], result["skipped"])
+        self.assertEqual({stem + s for stem in "ab" for s in SIDECARS}, _names(self.folder))
+        self.assertEqual(("b.civitai.info", "a.civitai.info"), (self._content("a"), self._content("b")))
+        self.assertIsNone(RenameJournal(self.data_dir).pending())
+
+    # --- the journal's two files -------------------------------------------
+
+    def test_a_stop_at_any_moment_can_be_finished_or_undone(self) -> None:
+        # Every change on disk in turn: journal writes, marks and the renames themselves.
+        for action in ("finish", "undo"):
+            count = 1
+            while self._stop_and_recover([count], [action]):
+                count += 1
+            self.assertGreater(count, 15)
+
+    def test_a_recovery_stopped_at_any_moment_can_be_finished_or_undone(self) -> None:
+        middle_of_the_swap = 13  # one file of "a" is under its new name, the other under a temporary one
+        for first in ("finish", "undo"):
+            for action in ("finish", "undo"):
+                count = 1
+                while self._stop_and_recover([middle_of_the_swap, count], [first, action]):
+                    count += 1
+                self.assertGreater(count, 5)
+
+    def _stop_and_recover(self, stops: list, actions: list) -> bool:
+        """A run and its recoveries, each but the last stopped at its count. False once a stop comes too late."""
+        with self.subTest(stops=stops, actions=actions), tempfile.TemporaryDirectory() as tmpdir:
+            folder, data_dir = Path(tmpdir) / "loras", Path(tmpdir) / "data"
+            folder.mkdir()
+            data_dir.mkdir()
+            renames = {"z": "z2", "a": "b", "b": "a"}
+            suffixes = SIDECARS[:2]
+            for stem in renames:
+                _make(folder, stem, suffixes)
+            rows = [_row(folder, old, new) for old, new in renames.items()]
+            steps = _steps(rows, {row["key"] for row in rows}, set())
+            runs = [lambda: apply_steps(steps, RenameJournal(data_dir))]
+            runs += [lambda action=action: recover(RenameJournal(data_dir), action) for action in actions[:-1]]
+            stopped = False
+            for run, count in zip(runs, stops):
+                stopped = False
+                with _stop_at(count):
+                    try:
+                        run()
+                    except _Stopped:
+                        stopped = True
+            journal = RenameJournal(data_dir)
+            pending = journal.pending() is not None
+            result = recover(journal, actions[-1])
+            self.assertEqual([], result["skipped"])
+            self.assertIsNone(RenameJournal(data_dir).pending())
+            contents = {path.name: path.read_text(encoding="utf-8") for path in folder.iterdir()}
+            old = {stem + s: stem + s for stem in renames for s in suffixes}
+            new = {to + s: stem + s for stem, to in renames.items() for s in suffixes}
+            if pending:
+                self.assertEqual(old if actions[-1] == "undo" else new, contents)
+            else:
+                self.assertIn(contents, (old, new))  # stopped before the first rename, or once all was done
+            return stopped
+
+    def _journal_of_1_3_1(self) -> None:
+        """What 1.3.1 leaves when it stops between two entries: one file, the marks in its steps."""
+        for stem in ("a2", "b"):
+            for suffix in SIDECARS:
+                (self.folder / (stem + suffix)).write_text(stem[0] + suffix, encoding="utf-8")
+        steps = []
+        for stem in "ab":
+            for suffix in SIDECARS:
+                step = {"kind": "rename", "from": str(self.folder / (stem + suffix)),
+                        "to": str(self.folder / (stem + "2" + suffix)), "entry": stem, "suffix": suffix, "done": stem == "a"}
+                steps.append(dict(step, applied=True) if stem == "a" else step)
+        payload = {"runId": "0123456789abcdef0123456789abcdef", "startedAt": "2026-12-01T10:00:00+00:00",
+                   "dryRunJobId": "dry-1", "steps": steps}
+        (self.data_dir / "rename_journal.json").write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+
+    def test_a_journal_of_1_3_1_can_be_finished(self) -> None:
+        self._journal_of_1_3_1()
+        result = recover(RenameJournal(self.data_dir), "finish")
+        self.assertEqual((["b"], []), (result["done"], result["skipped"]))
+        self.assertEqual({stem + s for stem in ("a2", "b2") for s in SIDECARS}, _names(self.folder))
+        self.assertEqual([], os.listdir(self.data_dir))
+
+    def test_a_journal_of_1_3_1_can_be_undone(self) -> None:
+        self._journal_of_1_3_1()
+        result = recover(RenameJournal(self.data_dir), "undo")
+        self.assertEqual((["a"], []), (result["done"], result["skipped"]))
+        self.assertEqual({stem + s for stem in "ab" for s in SIDECARS}, _names(self.folder))
+        self.assertEqual([], os.listdir(self.data_dir))
+
+    def test_recovery_does_not_list_the_folder_for_every_file(self) -> None:
+        rows = []
+        for n in range(12):
+            _make(self.folder, f"m{n}")
+            rows.append(_row(self.folder, f"m{n}", f"n{n}"))
+        for action in ("finish", "undo"):
+            self.journal.begin(_steps(rows, {row["key"] for row in rows}, set()))
+            with mock.patch("os.listdir", side_effect=AssertionError("listed")):
+                recover(self.journal, action)
+            self.assertIsNone(self.journal.pending())
+            if action == "finish":
+                rows = [_row(self.folder, f"n{n}", f"m{n}") for n in range(12)]
+
+    # --- a copy that is no second copy -------------------------------------
+
+    def _link_file(self, target: str, link: str) -> None:
+        try:
+            os.symlink(target, self.folder / link)
+        except (OSError, NotImplementedError):
+            self.skipTest("this system makes no file links here")
+
+    def test_the_file_a_kept_link_points_at_is_not_removed(self) -> None:
+        (self.folder / "copy.safetensors").write_bytes(b"weights")
+        self._link_file("copy.safetensors", "keep.safetensors")
+        survivor, dup = self._dup_pair("keep", "keep", "copy")
+        survivor["status"] = "unchanged"
+        result = self._run([survivor, dup], selected=set(), remove={dup["key"]})
+        self.assertEqual([rename_apply.SAME_FILE], [s["reason"] for s in result["skipped"]])
+        self.assertEqual(b"weights", (self.folder / "keep.safetensors").read_bytes())
+        # The same on Finish.
+        self.journal.begin(_steps([survivor, dup], set(), {dup["key"]}))
+        result = recover(self.journal, "finish", trash=_NoTrash())
+        self.assertEqual([rename_apply.SAME_FILE], [s["reason"] for s in result["skipped"]])
+
+    def test_a_link_to_the_kept_file_can_go(self) -> None:
+        (self.folder / "keep.safetensors").write_bytes(b"weights")
+        self._link_file("keep.safetensors", "copy.safetensors")
+        survivor, dup = self._dup_pair("keep", "keep", "copy")
+        survivor["status"] = "unchanged"
+        trashed = []
+        result = self._run([survivor, dup], selected=set(), remove={dup["key"]}, trash=_bin(trashed))
+        self.assertEqual([dup["key"]], result["done"])
+        self.assertEqual({"keep.safetensors"}, _names(self.folder))
+
+    def test_a_copy_stays_when_the_kept_link_points_at_a_file_that_goes(self) -> None:
+        for name in ("copy", "other"):
+            (self.folder / (name + ".safetensors")).write_bytes(b"weights")
+        self._link_file("other.safetensors", "keep.safetensors")
+        survivor, dup = self._dup_pair("keep", "keep", "copy")
+        survivor["status"] = "unchanged"
+        other = _row(self.folder, "other", "other")
+        steps, _skipped = plan([survivor, dup, other], set(), {dup["key"]}, {other["key"]})
+        trashed = []
+        result = apply_steps(steps, self.journal, trash=_bin(trashed))
+        self.assertEqual([rename_apply.SURVIVOR_GONE], [s["reason"] for s in result["skipped"]])
+        self.assertEqual([str(self.folder / "other.safetensors")], trashed)
+        self.assertTrue((self.folder / "copy.safetensors").exists())
+
+    def test_the_same_file_through_a_linked_folder_is_not_removed(self) -> None:
+        (self.folder / "m.safetensors").write_bytes(b"weights")
+        linked = self.folder.parent / "linked"
+        _link_folder(self, self.folder, linked)
+        survivor = _row(linked, "m", "m", status="unchanged")
+        dup = _row(self.folder, "m", "m", status="duplicate", survivorKey=survivor["key"])
+        result = self._run([survivor, dup], selected=set(), remove={dup["key"]})
+        self.assertEqual([rename_apply.SAME_FILE], [s["reason"] for s in result["skipped"]])
+        self.assertTrue((self.folder / "m.safetensors").exists())
+
     # --- new names that are not bare file names --------------------------
 
     def test_a_new_name_that_leaves_the_folder_is_refused(self) -> None:
@@ -1082,7 +1388,7 @@ class RenameLogTests(unittest.TestCase):
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
     def _apply(self, rows, selected, remove=(), **kwargs):
-        steps = plan_steps(rows, set(selected), set(remove))
+        steps = _steps(rows, set(selected), set(remove))
         kwargs.setdefault("trash", _NoTrash())
         return apply_steps(steps, self.journal, log=self.log, dry_run_job_id="dry-1", **kwargs)
 
@@ -1298,27 +1604,15 @@ class FolderTests(unittest.TestCase):
         self.assertEqual([self.old / "GR", self.old], removed)
         self.assertEqual(set(), _names(self.root))
 
-    def _link_folder(self, target: Path, link: Path) -> None:
-        """A junction on Windows (no rights needed), a symbolic link elsewhere."""
-        try:
-            if os.name == "nt":
-                import _winapi
-
-                _winapi.CreateJunction(str(target), str(link))
-            else:
-                os.symlink(target, link, target_is_directory=True)
-        except (ImportError, AttributeError, OSError, NotImplementedError):
-            self.skipTest("this system makes no folder links here")
-
     def test_a_linked_folder_is_never_followed_or_removed(self) -> None:
         elsewhere = Path(self._tmp.name) / "elsewhere"
         (elsewhere / "empty").mkdir(parents=True)
-        self._link_folder(elsewhere, self.old / "link")
+        _link_folder(self, elsewhere, self.old / "link")
         self.assertEqual([], rename_apply.remove_emptied_folders([self.old], keep=[self.root]))
         self.assertEqual({"link"}, _names(self.old))
         self.assertTrue((elsewhere / "empty").is_dir())
         # A link given as the folder stays too, and what it points at.
-        self._link_folder(elsewhere / "empty", self.root / "linked")
+        _link_folder(self, elsewhere / "empty", self.root / "linked")
         self.assertEqual([], rename_apply.remove_emptied_folders([self.root / "linked"], keep=[]))
         self.assertTrue(os.path.lexists(self.root / "linked"))
         self.assertTrue((elsewhere / "empty").is_dir())

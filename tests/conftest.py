@@ -178,7 +178,7 @@ def load_warp_pipe(monkeypatch, enable_v3=False):
     return module
 
 
-def load_package(monkeypatch, enable_v3=False):
+def load_package(monkeypatch, data_dir, enable_v3=False):
     _install_fake_runtime(monkeypatch)
     if enable_v3:
         monkeypatch.setenv("WARPPIPE_ENABLE_V3", "1")
@@ -193,6 +193,11 @@ def load_package(monkeypatch, enable_v3=False):
     )
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, module_name, module)
+    if "folder_paths" not in sys.modules:
+        # Outside ComfyUI the updater keeps its data in the package folder, which
+        # here is the working copy.
+        plugin = importlib.import_module(module_name + ".comfy_updater.plugin")
+        monkeypatch.setattr(plugin, "data_dir_for", lambda _root: data_dir)
     spec.loader.exec_module(module)
     return module
 
@@ -208,8 +213,8 @@ def warp_pipe_loader(monkeypatch):
 
 
 @pytest.fixture
-def package_loader(monkeypatch):
-    return lambda enable_v3=False: load_package(monkeypatch, enable_v3=enable_v3)
+def package_loader(monkeypatch, tmp_path):
+    return lambda enable_v3=False: load_package(monkeypatch, tmp_path, enable_v3=enable_v3)
 
 
 @pytest.fixture(scope="session", autouse=True)

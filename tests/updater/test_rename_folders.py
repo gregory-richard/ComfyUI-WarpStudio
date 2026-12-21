@@ -4,7 +4,9 @@ import tempfile
 import unittest
 from dataclasses import asdict
 from pathlib import Path
+from unittest import mock
 
+from comfy_updater import rename_folders
 from comfy_updater.base_types import type_of
 from comfy_updater.path_identity import path_key
 from comfy_updater.naming_check import base_conflict, base_named_by, needs_review
@@ -12,13 +14,13 @@ from comfy_updater.naming_scheme import bare_name, parse_stem
 from comfy_updater.rename_apply import apply_steps, plan
 from comfy_updater.rename_folders import (
     UNTRACKED,
+    _layout,
     _norm,
     folder_moves,
     home_folders,
     plan_moves,
     recheck_folder_flags,
     restore_moved_rows,
-    tag_folder_moves,
     tag_libraries,
 )
 from comfy_updater.rename_store import RenameJournal
@@ -81,6 +83,10 @@ def zit_library(*extra) -> list:
     rows = [row(f"zit {n}", "zit", "z-image-turbo", old_base="zit") for n in range(5)]
     rows += [row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(3)]
     return rows + list(extra)
+
+
+def homes_that_move(rows: list, roots=()) -> dict:
+    return _layout(rows, roots).moving
 
 
 class HomeFolderTests(unittest.TestCase):
@@ -237,14 +243,14 @@ class TagFolderTests(unittest.TestCase):
         rows = [row(f"odd {n}", "old", "aux", old_base="old") for n in range(4)]
         rows += [row(f"anima {n}", "anima", "anima", status="unchanged") for n in range(3)]
         self.assertFalse(bare_name("aux"))
-        self.assertEqual({}, tag_folder_moves(rows))
+        self.assertEqual({}, homes_that_move(rows))
         plan_moves(rows)
         self.assertFalse(any("newFolder" in r for r in rows))
 
     def test_the_folder_moves_of_a_library(self) -> None:
         rows = zit_library()
         self.assertEqual({_norm(ROOT)}, tag_libraries(home_folders(rows), rows))
-        self.assertEqual({_norm(folder("zit")): folder("z-image-turbo")}, tag_folder_moves(rows))
+        self.assertEqual({_norm(folder("zit")): folder("z-image-turbo")}, homes_that_move(rows))
 
     def test_a_folder_of_files_with_a_stale_tag_stays(self) -> None:
         # Only the user's own trainings still end in "(zit)": GR is the home of a tag no named
@@ -253,7 +259,7 @@ class TagFolderTests(unittest.TestCase):
         own.append(kept_row("GR - my anima (anima)", "GR"))
         named = row("stray", "GR", "anima", old_base="anima", status="unchanged")
         rows = zit_library(*own)
-        self.assertEqual({_norm(folder("zit")): folder("z-image-turbo")}, tag_folder_moves(rows))
+        self.assertEqual({_norm(folder("zit")): folder("z-image-turbo")}, homes_that_move(rows))
         plan_moves(rows + [named])
         self.assertFalse(any("newFolder" in r for r in own[:4]))
         self.assertEqual({"kept"}, {r["status"] for r in own[:4]})
@@ -270,7 +276,7 @@ class TagFolderTests(unittest.TestCase):
         # Two tags swapped their folders' names: moving either would pour it into the other.
         rows = [row(f"a {n}", "a", "b", old_base="a") for n in range(3)]
         rows += [row(f"b {n}", "b", "a", old_base="b") for n in range(3)]
-        self.assertEqual({}, tag_folder_moves(rows))
+        self.assertEqual({}, homes_that_move(rows))
         plan_moves(rows)
         self.assertFalse(any("newFolder" in r for r in rows))
 
@@ -281,7 +287,7 @@ class TagFolderTests(unittest.TestCase):
         base = row("klein base", "zit", "flux.2-klein-9b-base", old_base="zit")
         rows = zit_library(own, base)
         roots = [folder("zit"), folder("anima")]
-        self.assertEqual({}, tag_folder_moves(rows, roots=roots))
+        self.assertEqual({}, homes_that_move(rows, roots))
         plan_moves(rows, roots=roots)
         self.assertFalse(any("newFolder" in r for r in rows))
         self.assertTrue(all(r["folder"] == folder("zit") for r in rows[:5] + [own, base]))
@@ -1015,13 +1021,11 @@ class TagSpellingTests(unittest.TestCase):
         import ntpath
         import posixpath
         import types
-        from unittest import mock
-
-        import comfy_updater.rename_folders as rename_folders
         for system, join, case_sensitive in (("windows", ntpath.join, False), ("posix", posixpath.join, True)):
             with self.subTest(system):
                 fake_os = types.SimpleNamespace(path=ntpath if system == "windows" else posixpath,
-                                                sep="\\" if system == "windows" else "/")
+                                                sep="\\" if system == "windows" else "/",
+                                                stat=mock.Mock(side_effect=OSError))
                 keep_case = (lambda text: text) if case_sensitive else (lambda text: text.lower())
                 with mock.patch.object(rename_folders, "os", fake_os), mock.patch.object(rename_folders, "path_key", keep_case):
                     root = "D:\\models\\loras" if system == "windows" else "/models/loras"
@@ -1094,7 +1098,72 @@ class RenamedInPlaceTests(unittest.TestCase):
         self.assertEqual([folder("z-image-turbo")] * 3, [r.get("newFolder") for r in renamed])
 
 
+class OtherDriveTests(unittest.TestCase):
+    """A folder that is a link to another drive: no file can be renamed into it or out of it."""
+
+    def _plan(self, rows: list, far: str) -> None:
+        def drive(path: str) -> int:
+            return 2 if _norm(path).startswith(_norm(folder(far))) else 1
+
+        with mock.patch.object(rename_folders, "_drive", drive):
+            plan_moves(rows)
+
+    def test_a_home_on_another_drive_keeps_its_folder_and_its_files_their_new_names(self) -> None:
+        rows = zit_library(kept_row("me - my training (zit)", "zit"))
+        self._plan(rows, "zit")
+        self.assertFalse(any("newFolder" in r for r in rows))
+        self.assertEqual({"change"}, {r["status"] for r in rows[:5]})
+        self.assertEqual("maker - zit 0 (z-image-turbo)", rows[0]["newStem"])
+        # The same library on one drive moves.
+        rows = zit_library()
+        self._plan(rows, "elsewhere")
+        self.assertEqual({folder("z-image-turbo")}, {r.get("newFolder") for r in rows[:5]})
+
+    def test_a_file_stays_when_its_bases_home_is_on_another_drive(self) -> None:
+        for far in ("pony", "ill"):
+            stray = row("stray", "ill", "pony", old_base="ill")
+            self._plan(library(stray), far)
+            self.assertNotIn("newFolder", stray)
+
+    def test_the_drive_of_a_folder_not_made_yet_is_its_parents(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            here = os.stat(tmpdir).st_dev
+            self.assertEqual(here, rename_folders._drive(tmpdir))
+            self.assertEqual(here, rename_folders._drive(os.path.join(tmpdir, "new", "tag")))
+
+
 class FolderFlagTests(unittest.TestCase):
+    def _twins(self, same_file_by: str) -> tuple:
+        """The kept copy takes the name its extra copy holds."""
+        keep = dict(row("glow", "pony", "pony", old_base="pny"), oldStem="Glow raw")
+        copy_ = dict(kept_row("maker - glow (pony)", "pony", status="duplicate", reason="duplicate"),
+                     survivorKey=keep["key"], survivorPath=keep["modelPath"], sameFileBy=same_file_by)
+        listing = {path_key(folder("pony")): {path_key("Glow raw"), path_key("maker - glow (pony)")}}
+        recheck_folder_flags([keep, copy_], {path_key(folder("pony"))}, listing)
+        return keep, copy_
+
+    def test_the_kept_copy_may_take_the_name_of_an_extra_copy_that_goes(self) -> None:
+        for known_by in ("file", "hash"):
+            keep, _copy = self._twins(known_by)
+            self.assertEqual(([], True), (keep["flags"], keep["selected"]))
+
+    def test_the_name_of_a_copy_that_may_be_another_file_stays_taken(self) -> None:
+        keep, _copy = self._twins("none")
+        self.assertEqual((["exists"], False), (keep["flags"], keep["selected"]))
+
+    def test_one_folder_of_many_files_is_checked_quickly(self) -> None:
+        rows = [row(f"m{n}", "pony", "pony", old_base="pny") for n in range(20)]
+
+        class Stems(set):
+            """Fails when the whole folder is gone through for one file."""
+
+            def __iter__(self):
+                raise AssertionError("went through every name")
+
+        key = path_key(folder("pony"))
+        recheck_folder_flags(rows, {key}, {key: Stems(path_key(r["oldStem"]) for r in rows)})
+        self.assertTrue(all(r["selected"] for r in rows))
+
     def test_a_name_taken_in_the_target_folder_is_flagged(self) -> None:
         stray = row("stray", "ill", "pony", old_base="ill")
         rows = library(stray)

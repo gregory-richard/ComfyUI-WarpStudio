@@ -7,6 +7,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from comfy_updater.archived_updates import ArchivedUpdateStore
 from comfy_updater.civitai_client import CivitaiRequestError
@@ -283,7 +284,8 @@ class RunNamingTests(unittest.TestCase):
         result = self.run_naming(FakeGenerator({"Fern": FERN_ANSWER}), client=client)
         self.assertEqual((1, 3), (result["named"], result["total"]))
 
-    def test_a_new_base_gets_one_code_across_models(self) -> None:
+    @mock.patch("comfy_updater.renamer.tag_for_label", return_value="")  # a name the tag rule makes nothing of
+    def test_a_new_base_gets_one_code_across_models(self, _rule) -> None:
         glow = three_release_model()
         glow["modelVersions"] = [v for v in glow["modelVersions"] if v["id"] == 202]
         glow["modelVersions"][0]["baseModel"] = "Zork 9"

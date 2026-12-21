@@ -589,6 +589,47 @@ class MoveTests(_MoveCase):
         self.assertFalse((self.z / "Lora").exists())
         self.assert_untouched(before, weights)
 
+    def test_stop_while_the_finished_copy_is_locked_leaves_the_original(self) -> None:
+        weights = self.lay(self.dk)
+        self.hold([self.d_item()], [])
+        before = self.everything()
+        denied = PermissionError(errno.EACCES, LOCKED)
+
+        with mock.patch("comfy_updater.model_download.RENAME_DELAY", 0):
+            with mock.patch("comfy_updater.model_download.os.rename", side_effect=denied) as rename:
+                with self.assertRaises(DownloadStopped):
+                    move_one(
+                        self.archive_request(),
+                        report=lambda *_: None,
+                        should_stop=lambda: rename.call_count >= 2,
+                        ctx=self.ctx,
+                    )
+
+        self.assertEqual(2, rename.call_count)
+        self.assertFalse((self.z / "Lora").exists())
+        self.assert_untouched(before, weights)
+
+    def test_a_file_that_does_not_fit_is_not_copied(self) -> None:
+        weights = self.lay(self.dk)
+        self.hold([self.d_item()], [])
+        before = self.everything()
+        reports = []
+        space = mock.Mock(total=10**13, used=0, free=len(BODY) - 1)
+
+        with mock.patch("shutil.disk_usage", return_value=space):
+            with self.assertRaises(DownloadError) as caught:
+                move_one(
+                    self.archive_request(),
+                    report=lambda *args: reports.append(args),
+                    should_stop=lambda: False,
+                    ctx=self.ctx,
+                )
+
+        self.assertTrue(str(caught.exception).startswith("Not enough space for x.safetensors:"))
+        self.assertEqual([], reports)
+        self.assertFalse((self.z / "Lora").exists())
+        self.assert_untouched(before, weights)
+
     def test_an_unarchive_that_fails_midway_leaves_the_archive_copy_and_no_folder(self) -> None:
         source = self.lay(self.zk)
         self.hold([], [self.z_item()])

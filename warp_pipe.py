@@ -286,23 +286,6 @@ def warp_signal_values(warp: Any, consequence: str) -> dict[str, Any] | None:
     return None
 
 
-def _fingerprint_inputs(kwargs: dict[str, Any]) -> str:
-    """A cache key for a node's inputs.
-
-    repr() is identity for a MODEL, CLIP or VAE - "<ModelPatcher object at 0x..>"
-    - so those are keyed on which object arrived rather than on its weights.
-    That is the right answer here: ComfyUI hands back the same patcher for as
-    long as a checkpoint stays loaded, and a reload is exactly the change this
-    should notice. Hashing weights instead would cost more than the execution
-    it saves.
-    """
-    h = hashlib.sha256()
-    for key in sorted(kwargs.keys()):
-        if kwargs[key] is not None:
-            h.update(f"{key}:{kwargs[key]!r}".encode())
-    return h.hexdigest()
-
-
 def _get_v3_node_id(cls, fallback_prefix: str) -> str:
     unique_id = getattr(getattr(cls, "hidden", None), "unique_id", None)
     if unique_id:
@@ -516,10 +499,6 @@ class Warp:
     def __init__(self):
         # Names this node in its signals, for logs; the bundle travels in the signal.
         self._warp_id = uuid.uuid4().hex
-
-    @classmethod
-    def IS_CHANGED(cls, **kwargs) -> str:
-        return _fingerprint_inputs(kwargs)
 
     @classmethod
     def VALIDATE_INPUTS(cls, input_types=None):
@@ -1637,13 +1616,6 @@ def trigger_words_in(payload: dict[str, Any] | None) -> list[str]:
     return words
 
 
-def civitai_trigger_words(file_path: str | None) -> list[str]:
-    """Trigger words for a model, from its .civitai.info sidecar."""
-    if not file_path:
-        return []
-    return trigger_words_in(read_civitai_sidecar(file_path))
-
-
 def available_loras() -> list[str]:
     try:
         import folder_paths
@@ -1808,6 +1780,24 @@ def clean_prompt(text: str | None) -> str:
     return cleaned.strip()
 
 
+_PATCHES_NAMESPACE = uuid.UUID("5b0c5f0e-6f0f-4c53-9a53-0d1f3f6f8a11")
+
+
+def _name_patches(patched: Any | None, base: Any | None, stack: str) -> None:
+    """Give a patched model an id made from its base and its LoRAs.
+
+    ComfyUI's ModelPatcher takes a new random ``patches_uuid`` with every patch,
+    and reloads the weights when the id is not the one it has loaded. Prompt +
+    LoRAs runs again with each edit of the text, so every edit reloaded the whole
+    model for the LoRAs it already had. The same files at the same weights on the
+    same base are the same patches, and now say so.
+    """
+    base_id = getattr(base, "patches_uuid", None)
+    if base_id is None or patched is base or not hasattr(patched, "patches_uuid"):
+        return
+    patched.patches_uuid = uuid.uuid5(_PATCHES_NAMESPACE, f"{base_id}\n{stack}")
+
+
 class WarpLoraPrompt:
     CATEGORY = "Custom/WarpPipe Nodes"
     FUNCTION = "apply"
@@ -1903,21 +1893,10 @@ class WarpLoraPrompt:
     RETURN_TYPES = ("MODEL", "CLIP", "STRING", "MODEL")
     RETURN_NAMES = ("model", "clip", "prompt", "model_2")
 
-    @classmethod
-    def IS_CHANGED(cls, **kwargs) -> str:
-        return _fingerprint_inputs(kwargs)
-
-    def plan(
-        self, text: str, strict: bool = False, loras: str = ""
-    ) -> tuple[list[dict[str, Any]], list[str]]:
-        """Work out which LoRAs a prompt asks for, without loading anything.
-
-        Returns the resolved LoRAs and any trigger words they declare, so the
-        parsing can be tested without a ComfyUI runtime.
-        """
+    def plan(self, text: str, strict: bool = False, loras: str = "") -> list[dict[str, Any]]:
+        """Work out which LoRAs a prompt asks for, without loading or hashing anything."""
         candidates = available_loras()
         resolved: list[dict[str, Any]] = []
-        trigger_words: list[str] = []
         seen: set[str] = set()
         taken: set[str] = set()
 
@@ -1939,21 +1918,9 @@ class WarpLoraPrompt:
                 continue
             taken.add(name)
             path = _resolve_model_path("loras", name)
-            resolved.append(
-                {
-                    "query": query,
-                    "name": name,
-                    "path": path,
-                    "weight": weight,
-                    "display": _lora_display_name(name),
-                    "hash": model_autov2(path),
-                }
-            )
-            for word in civitai_trigger_words(path):
-                if word not in trigger_words:
-                    trigger_words.append(word)
+            resolved.append({"name": name, "path": path, "weight": weight})
 
-        return resolved, trigger_words
+        return resolved
 
     @staticmethod
     def patch(model: Any | None, clip: Any | None, resolved: list[dict[str, Any]]) -> tuple:
@@ -1962,6 +1929,8 @@ class WarpLoraPrompt:
         Passing clip=None patches the model alone and returns None for the clip,
         so the caller keeps the one it had.
         """
+        base_model, base_clip = model, clip
+        applied: list[str] = []
         for entry in resolved:
             if entry["path"] is None:
                 continue
@@ -1988,10 +1957,17 @@ class WarpLoraPrompt:
                 model = patched_model
                 if patched_clip is not None:
                     clip = patched_clip
+                applied.append(f"{_cache_key(entry['path'])}|{entry['weight']!r}")
             except Exception as exc:
                 # A file that will not load (a truncated download) fails the run
                 # like an unresolvable tag: the metadata would still credit it.
                 raise LoraTagError(f"Could not apply LoRA '{entry['name']}': {exc}") from exc
+        if applied:
+            stack = "\n".join(applied)
+            _name_patches(model, base_model, stack)
+            _name_patches(
+                getattr(clip, "patcher", None), getattr(base_clip, "patcher", None), stack
+            )
         return model, clip
 
     def apply(
@@ -2007,7 +1983,7 @@ class WarpLoraPrompt:
     ) -> tuple:
         # A tag that cannot be resolved fails the run: generating without a
         # LoRA the prompt asked for produces a wrong image and wrong metadata.
-        resolved, _ = self.plan(text, strict=True, loras=loras)
+        resolved = self.plan(text, strict=True, loras=loras)
         # The second list stands alone. A two-pass sampler - base then turbo,
         # high noise then low - runs each pass on its own files at its own
         # weights, so an empty list means nothing is applied to model_2 rather
@@ -2016,7 +1992,7 @@ class WarpLoraPrompt:
         # Switched off, it is not read at all. The box is hidden then, and a
         # hidden box that still loaded LoRAs would be the one thing this node
         # exists to prevent.
-        resolved_2, _ = self.plan("", strict=True, loras=loras_2) if loras_2_on else ([], [])
+        resolved_2 = self.plan("", strict=True, loras=loras_2) if loras_2_on else []
 
         # Nothing is added to the prompt. Trigger words are put in by hand, with
         # Tab on a tag or from the strip, where they can be read, placed and
@@ -2381,9 +2357,7 @@ def _index_entry(
         "version_id": _int_or_none(payload.get("id")),
         "published": _sidecar_published(payload),
         "added": _added_time(path),
-        # Read from the payload already in hand. Calling
-        # civitai_trigger_words here re-opened and re-parsed the same
-        # sidecar, doubling the file reads for the whole library.
+        # From the payload already in hand, so no sidecar is read twice.
         "triggers": trigger_words_in(payload),
         "has_preview": has_preview,
         # The server owns URL construction; the client just uses it.
@@ -2966,10 +2940,6 @@ if ENABLE_V3_NODES:
             )
 
         @classmethod
-        def fingerprint_inputs(cls, **kwargs):
-            return _fingerprint_inputs(kwargs)
-
-        @classmethod
         def validate_inputs(cls, input_types=None):
             return Warp.VALIDATE_INPUTS(input_types)
 
@@ -3346,10 +3316,6 @@ if ENABLE_V3_NODES:
                     _io_type("MODEL").Output("model_2_out", display_name="model_2"),
                 ],
             )
-
-        @classmethod
-        def fingerprint_inputs(cls, **kwargs):
-            return _fingerprint_inputs(kwargs)
 
         @classmethod
         def execute(cls, **kwargs) -> io.NodeOutput:

@@ -88,6 +88,10 @@ def _ok(chunks=(BODY,), length=len(BODY), **extra):
     return FakeResponse(200, headers, chunks)
 
 
+def _free_space(free, total=10**13):
+    return mock.patch("shutil.disk_usage", return_value=mock.Mock(total=total, used=0, free=free))
+
+
 class ModelDownloadTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -312,6 +316,62 @@ class ModelDownloadTests(unittest.TestCase):
             str(ctx.exception).startswith("Could not move the finished download into place: ")
         )
         self.assert_folder_empty()
+
+    def test_a_locked_finished_file_is_waited_for_a_whole_minute(self):
+        # A virus scanner reads a checkpoint of many GB for longer than a moment.
+        self.assertGreaterEqual((model_download.RENAME_TRIES - 1) * model_download.RENAME_DELAY, 60)
+
+    def test_stop_ends_the_wait_for_a_locked_finished_file(self):
+        session = FakeSession({CIVITAI: _ok()})
+        with mock.patch.object(model_download, "RENAME_DELAY", 0), mock.patch.object(
+            model_download.os, "rename", side_effect=PermissionError(32, "in use")
+        ) as rename:
+            with self.assertRaises(DownloadStopped):
+                self.run_download(session, should_stop=lambda: rename.call_count >= 2)
+        self.assertEqual(rename.call_count, 2)
+        self.assert_folder_empty()
+
+    def test_the_file_is_flushed_to_the_drive_before_it_gets_its_name(self):
+        part = self.folder / "glowV2.safetensors.part"
+        seen = []
+
+        def fsync(_fd):
+            seen.append((part.read_bytes(), self.target.exists()))
+
+        with mock.patch.object(model_download.os, "fsync", side_effect=fsync):
+            self.run_download(FakeSession({CIVITAI: _ok([b"new ", b"weights"])}))
+        self.assertEqual([(BODY, False)], seen)
+        self.assertEqual(self.target.read_bytes(), BODY)
+
+    def test_a_file_that_does_not_fit_is_refused_before_it_is_fetched(self):
+        session = FakeSession({CIVITAI: _ok(length=5 * 1024**3)})
+        with _free_space(2 * 1024**3), self.assertRaises(DownloadError) as ctx:
+            self.run_download(session)
+        self.assertEqual(
+            "Not enough space for glowV2.safetensors: it needs 5.0 GB and the drive has 2.0 GB free.",
+            str(ctx.exception),
+        )
+        self.assertEqual([], self.progress)
+        self.assertTrue(session.routes[CIVITAI].closed)
+        self.assert_folder_empty()
+
+    def test_a_leftover_part_file_counts_as_free_space(self):
+        (self.folder / "glowV2.safetensors.part").write_bytes(b"old junk")
+        with _free_space(len(BODY) - 8):
+            self.run_download(FakeSession({CIVITAI: _ok()}))
+        self.assertEqual(self.target.read_bytes(), BODY)
+
+    def test_a_drive_or_size_that_is_not_known_refuses_nothing(self):
+        cases = {
+            "the drive won't say": (mock.patch("shutil.disk_usage", side_effect=OSError("no")), len(BODY)),
+            "a share that says 0 of 0": (_free_space(0, total=0), len(BODY)),
+            "Civitai names no size": (_free_space(1), None),
+        }
+        for label, (space, length) in cases.items():
+            with self.subTest(label), space:
+                self.target.unlink(missing_ok=True)
+                self.run_download(FakeSession({CIVITAI: _ok(length=length)}), expected_size=10**15)
+                self.assertEqual(self.target.read_bytes(), BODY)
 
     def test_the_error_text_carries_no_signed_query(self):
         class Dropping(FakeSession):

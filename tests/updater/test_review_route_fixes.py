@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -14,7 +13,6 @@ from comfy_updater.config_store import _int_in_range
 from comfy_updater.path_resolver import normalize_model_types
 from comfy_updater.routes import register_routes
 from comfy_updater.constants import SUPPORTED_MODEL_TYPES
-from comfy_updater.sidecar import write_json
 
 CHECK_ROUTE = archive_tests.CHECK_ROUTE
 LAST_CHECK_ROUTE = archive_tests.LAST_CHECK_ROUTE
@@ -26,27 +24,7 @@ class _QueryRequest(archive_tests._Request):
         self.query = MultiDict()
 
 
-class ProgressFileTests(archive_tests._ArchiveRoutesCase):
-    def progress_path(self):
-        return self.data_dir / "progress.json"
-
-    def test_failed_check_removes_progress_file(self) -> None:
-        seen = []
-
-        def failing_check(payload, progress, item_callback=None, control=None, files_callback=None, client=None):
-            # The handler writes progress.json just after the job starts.
-            deadline = time.time() + 5
-            while not self.progress_path().exists() and time.time() < deadline:
-                time.sleep(0.01)
-            seen.append(self.progress_path().exists())
-            raise OSError("disk full")
-
-        self.service.run_check_updates = failing_check
-        job = self.check()
-        self.assertEqual("failed", job.status)
-        self.assertEqual([True], seen)
-        self.assertFalse(self.progress_path().exists())
-
+class CheckInProgressTests(archive_tests._ArchiveRoutesCase):
     def _hold_job(self, job_type: str):
         release = threading.Event()
         job = self.jobs.start(job_type, lambda progress, item, control: release.wait(5) or ({}, []))
@@ -54,34 +32,21 @@ class ProgressFileTests(archive_tests._ArchiveRoutesCase):
         return job
 
     def test_other_running_job_is_not_reported_as_a_check(self) -> None:
-        job = self._hold_job("scan")
-        write_json(self.progress_path(), {"jobId": "gone-check", "startedAt": "", "progress": 0, "total": 0})
+        self.assertIsNotNone(self._hold_job("scan"))
 
         status, body = self.call("GET", LAST_CHECK_ROUTE)
 
         self.assertEqual(200, status)
         self.assertFalse((body.get("data") or {}).get("inProgress"))
-        self.assertFalse(self.progress_path().exists())
-        self.assertIsNotNone(job)
 
-    def test_other_check_job_id_is_not_reported(self) -> None:
-        self._hold_job("check-updates")
-        write_json(self.progress_path(), {"jobId": "older-check", "startedAt": "", "progress": 0, "total": 0})
-
-        status, body = self.call("GET", LAST_CHECK_ROUTE)
-
-        self.assertFalse((body.get("data") or {}).get("inProgress"))
-
-    def test_running_check_is_reported_and_keeps_its_progress_file(self) -> None:
+    def test_running_check_is_reported(self) -> None:
         job = self._hold_job("check-updates")
-        write_json(self.progress_path(), {"jobId": job.id, "startedAt": "", "progress": 0, "total": 0})
 
         status, body = self.call("GET", LAST_CHECK_ROUTE)
 
         self.assertEqual(200, status)
         self.assertTrue(body["data"]["inProgress"])
         self.assertEqual(job.id, body["data"]["jobId"])
-        self.assertTrue(self.progress_path().exists())
 
 
 class JobItemsOffLoopTests(archive_tests._ArchiveRoutesCase):

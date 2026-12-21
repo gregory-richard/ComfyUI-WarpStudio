@@ -707,6 +707,64 @@ def test_save_key_binds_nanogpt_hosts_and_never_returns_key(tmp_path):
     assert json.loads(f.read_text(encoding="utf-8")) == {"127.0.0.1": "local"}
 
 
+@pytest.mark.parametrize("damaged", [b'{"a.example": "KEY",}', b"[]", b""])
+def test_saving_a_key_never_drops_the_others(tmp_path, damaged):
+    # The file is documented for hand edits, so a stray comma is likely. It was
+    # read as empty, and the next saved key erased every other provider's.
+    key_file = tmp_path / "keys.json"
+    key_file.write_bytes(damaged)
+
+    with pytest.raises(pw.PromptWriterError, match="Repair or delete"):
+        pw.save_key(key_file, "https://b.example/v1", "NEW")
+    assert key_file.read_bytes() == damaged
+
+
+def test_a_key_file_saved_with_a_bom_is_read(tmp_path):
+    key_file = tmp_path / "keys.json"
+    key_file.write_bytes(b"\xef\xbb\xbf" + b'{"a.example": "KEY"}')
+
+    assert pw.key_for("https://a.example/v1", {}, key_file) == "KEY"
+    pw.save_key(key_file, "https://b.example/v1", "NEW")
+    assert json.loads(key_file.read_text(encoding="utf-8")) == {
+        "a.example": "KEY",
+        "b.example": "NEW",
+    }
+
+
+@pytest.mark.parametrize(
+    ("host", "direct"),
+    [("127.0.0.1:1", True), ("localhost:1", True), ("[::1]:1", True), ("api.example", False)],
+)
+def test_a_server_on_this_pc_is_never_called_through_a_proxy(monkeypatch, host, direct):
+    monkeypatch.setenv("http_proxy", "http://proxy.example:3128")
+    handler = pw._ProxyForOthers()
+    request = urllib.request.Request(f"http://{host}/v1/models")
+
+    handler.http_open(request)
+
+    assert (request.host != "proxy.example:3128") is direct
+
+
+def test_a_write_stopped_while_the_models_load_is_never_sent(tmp_path, monkeypatch):
+    monkeypatch.setattr(pw, "write", lambda *a, **k: pytest.fail("the request was sent"))
+    monkeypatch.setattr(pw, "list_models", lambda *a, **k: [])
+    (tmp_path / "s.txt").write_text("S", encoding="utf-8")
+    body = {"base_url": "https://a.example/v1", "model": "m", "idea": "x", "system_prompt": "s.txt"}
+    key_file = tmp_path / "keys.json"
+    pw.save_key(key_file, body["base_url"], "KEY")
+
+    out = pw.handle_write(
+        body,
+        env={},
+        key_file=key_file,
+        settings={pw.SETTING_DIR: str(tmp_path)},
+        image_path=lambda name: None,
+        stopped=lambda: True,
+    )
+
+    assert out == {"error": "Stopped"}
+
+
 def test_save_key_rejects_bad_input(tmp_path):
     f = tmp_path / "keys.json"
     with pytest.raises(pw.PromptWriterError):

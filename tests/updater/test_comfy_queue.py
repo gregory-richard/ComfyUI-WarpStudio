@@ -10,6 +10,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 from comfy_updater.comfy_queue import (
     ComfyTextGenerator,
@@ -71,6 +72,21 @@ class FakeOpener:
             for r in self.requests
             if hasattr(r, "full_url") and r.data is not None and r.full_url != BASE + "/prompt"
         ]
+
+
+class FlakyHistory(FakeOpener):
+    """The first ``failures`` history polls time out."""
+
+    def __init__(self, histories, failures, **kwargs):
+        super().__init__(histories, **kwargs)
+        self.failures = failures
+
+    def __call__(self, request, timeout=None):
+        url = request.full_url if hasattr(request, "full_url") else request
+        if "/history/" in url and self.failures:
+            self.failures -= 1
+            raise TimeoutError("timed out")
+        return super().__call__(request, timeout)
 
 
 PENDING = {"queue_running": [[1, "someone-else", {}, {}, []]], "queue_pending": [[2, "pid-1", {}, {}, []]]}
@@ -232,7 +248,29 @@ class ComfyQueueTests(unittest.TestCase):
 
     def test_other_hosts_keep_normal_verification(self):
         for base in (BASE, "https://192.168.1.5:8188", "https://comfy.example:8188"):
-            self.assertIs(ComfyTextGenerator(base, "q.safetensors", "SYS").opener, urllib.request.urlopen, base)
+            opener = ComfyTextGenerator(base, "q.safetensors", "SYS").opener.__self__
+            context = next(h for h in opener.handlers if isinstance(h, urllib.request.HTTPSHandler))._context
+            self.assertTrue(context is None or context.verify_mode == ssl.CERT_REQUIRED, base)
+
+    def test_the_naming_prompt_never_goes_through_a_proxy(self):
+        # The server is this ComfyUI. A proxy got the whole prompt and could not reach it.
+        with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://proxy.example:1", "http_proxy": "http://proxy.example:1"}):
+            for base in (BASE, "https://127.0.0.1:8188", "http://192.168.1.5:8188"):
+                opener = ComfyTextGenerator(base, "q.safetensors", "SYS").opener.__self__
+                self.assertFalse([h for h in opener.handlers if getattr(h, "proxies", None)], base)
+
+    def test_one_unanswered_poll_is_no_failed_job(self):
+        opener = FlakyHistory([finished({"5000": {"text": ["ok"]}})], failures=2)
+        gen = ComfyTextGenerator(BASE, "q.safetensors", "SYS", opener=opener, poll_seconds=0)
+        self.assertEqual(["ok"], gen.generate(["a"]))
+
+    def test_a_job_whose_history_stays_unreadable_leaves_the_queue(self):
+        opener = FlakyHistory([{}], failures=99, queues=[PENDING])
+        gen = ComfyTextGenerator(BASE, "q.safetensors", "SYS", opener=opener, poll_seconds=0)
+        with self.assertRaisesRegex(NamingModelError, "history could not be read"):
+            gen.generate(["a"])
+        deleted = [r for r in opener.requests if getattr(r, "data", None) and b"delete" in r.data]
+        self.assertEqual(1, len(deleted))
 
     def test_job_removed_from_the_queue_fails_at_once(self):
         empty = {"queue_running": [], "queue_pending": []}

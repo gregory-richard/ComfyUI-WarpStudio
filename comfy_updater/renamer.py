@@ -15,6 +15,7 @@ import re
 import threading
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
+from .base_types import tag_for_label
 from .civitai_client import CivitaiRequestError
 from .constants import INFO_SIDECAR_SUFFIX, SUPPORTED_MODEL_EXTENSIONS
 from .file_precision import read_precision
@@ -65,6 +66,7 @@ from .rename_folders import (
     folder_moves,
     plan_moves,
     recheck_folder_flags,
+    sure_duplicate,
 )
 from .updater_service import _first_preview
 from .rename_store import AnswerCache, BaseCodeStore, DecisionStore
@@ -527,34 +529,6 @@ def _found_model(model_id: str, entries: List[Entry]) -> dict:
     }
 
 
-def classify(
-    entries: List[Entry],
-    client,
-    decisions: DecisionStore,
-    *,
-    progress: Callable[[int, int, str], None],
-    control=None,
-) -> Tuple[List[ModelGroup], List[dict]]:
-    """Fetch each model once and sort its entries into groups to name and finished rows."""
-    by_model = _by_model(entries)
-    groups: List[ModelGroup] = []
-    rows: List[dict] = []
-    total = len(by_model)
-    for index, (model_id, model_entries) in enumerate(by_model.items()):
-        if control is not None:
-            control.wait_if_paused()
-            if control.is_cancelled():
-                break
-        progress(index, total, f"Fetching model {model_id} from Civitai")
-        group, model_rows = _classify_model(model_id, model_entries, client, decisions)
-        rows.extend(model_rows)
-        if group is not None:
-            groups.append(group)
-    else:
-        progress(total, total, f"Fetched {total} models")
-    return groups, rows
-
-
 def _sort_model(
     model_id: str, model: dict, model_entries: List[Entry], decisions: DecisionStore, *, found: bool = False
 ) -> Tuple[Optional[ModelGroup], List[dict]]:
@@ -656,7 +630,9 @@ def _model_input(group: ModelGroup, base_codes: BaseCodeStore) -> Tuple[ModelInp
     slots = [slot for slot, _members in slot_members]
     new_bases: List[str] = []
     for slot in slots:
-        if slot.base_model and base_codes.code(slot.base_model) is None and slot.base_model not in new_bases:
+        # The tag rule names a new base, as Get a model does; the AI is asked only where it gives nothing.
+        known = _base_code(base_codes, slot.base_model)
+        if slot.base_model and known is None and slot.base_model not in new_bases:
             new_bases.append(slot.base_model)
     description = model.get("description")
     model_input = ModelInput(
@@ -669,6 +645,12 @@ def _model_input(group: ModelGroup, base_codes: BaseCodeStore) -> Tuple[ModelInp
         official=any(_is_official_file(placed) for placed in group.placed),
     )
     return model_input, slot_members
+
+
+def _base_code(base_codes: BaseCodeStore, base_model: str) -> Optional[str]:
+    """A base's code, or for one with none yet the tag of its name (``tag_for_label``); None without either."""
+    code = base_codes.code(base_model)
+    return code if code is not None else tag_for_label(base_model) or None
 
 
 def _saved_version(placed: Placed, decisions: Optional[DecisionStore]) -> Optional[str]:
@@ -698,7 +680,7 @@ def _prepare(
     return _Pending(
         precisions=precisions,
         decided_versions=decided_versions,
-        base_code_of={slot.base_model: base_codes.code(slot.base_model) for slot in slots if slot.base_model},
+        base_code_of={slot.base_model: _base_code(base_codes, slot.base_model) for slot in slots if slot.base_model},
         group=group,
         model_input=model_input,
         slot_members=slot_members,
@@ -1103,7 +1085,7 @@ def _group_rows(
                 code, hint = _tag_of_file(entry.folder.name, entry.stem, current_tags, old_tags)
                 flags.extend([hint] if hint else [])
             elif code is None:
-                code = answer.bases.get(row_base, "")
+                code = _base_code(base_codes, row_base) or answer.bases.get(row_base, "")
                 flags.append("new-base-code")
             parts = NameParts(
                 creator=format_part(row_creator),
@@ -1958,11 +1940,12 @@ def run_dry_run(
                     break
                 group, model_rows = _classify_model(model_id, model_entries, client, decisions)
                 renamed = {id(placed.entry) for placed in group.placed} if group is not None else set()
+                extra = {row["key"] for row in model_rows if sure_duplicate(row)}
                 with lock:
                     if stop.is_set():
                         break
                     for entry in model_entries:
-                        if id(entry) not in renamed:
+                        if id(entry) not in renamed and _entry_key(entry) not in extra:
                             folders.stays(entry)
                     for row in model_rows:
                         keep(row)

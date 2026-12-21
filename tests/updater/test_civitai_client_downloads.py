@@ -81,25 +81,24 @@ class PreviewFormatTests(unittest.TestCase):
 
 
 class PreviewAuthTests(unittest.TestCase):
-    def test_api_key_goes_only_to_civitai_over_https(self) -> None:
-        client = CivitaiClient(api_key="secret", timeout_seconds=5, max_retries=0)
-        for url, sends_key in (
-            ("https://image.civitai.com/x/preview.jpeg", True),
-            ("https://civitai.red/api/download/1", True),
-            ("http://image.civitai.com/x/preview.jpeg", False),
-            ("https://example.com/preview.png", False),
-            ("https://civitai.com.example.com/preview.png", False),
-        ):
-            self.assertEqual(sends_key, "Authorization" in client._media_headers(url), url)
-
-    def test_preview_from_another_host_is_not_fetched_at_all(self) -> None:
+    def test_a_preview_is_asked_for_only_at_civitai_over_https(self) -> None:
+        # So the API key, which goes with every request, reaches no other host.
         with tempfile.TemporaryDirectory() as tmpdir:
-            client = _client_streaming([b"png"])
-            client.default_headers["Authorization"] = "Bearer secret"
-
-            self.assertFalse(client.download_file("https://example.com/x.png", Path(tmpdir) / "preview.png"))
-
-            client.session.get.assert_not_called()
+            target = Path(tmpdir) / "preview.png"
+            for url, asked in (
+                ("https://image.civitai.com/x/preview.jpeg", True),
+                ("https://civitai.red/api/download/1", True),
+                ("http://image.civitai.com/x/preview.jpeg", False),
+                ("https://example.com/preview.png", False),
+                ("https://civitai.com.example.com/preview.png", False),
+            ):
+                for fetch in ("download_file", "download_image_as_png"):
+                    with self.subTest(url=url, fetch=fetch):
+                        client = _client_streaming([b"png"])
+                        client.default_headers["Authorization"] = "Bearer secret"
+                        getattr(client, fetch)(url, target)
+                        self.assertEqual(asked, client.session.get.called)
+                        self.assertEqual(int(asked), client.request_count)
 
 
 if __name__ == "__main__":

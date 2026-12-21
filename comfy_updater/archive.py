@@ -218,6 +218,7 @@ def save_archive_results(data_dir: Path, archive_folder: str, summary: dict, ite
             "summary": summary,
             "items": items,
         },
+        compact=True,
     )
 
 
@@ -232,7 +233,7 @@ def drop_deleted_archive_items(data_dir: Path, archive_folder: str) -> None:
         return
     summary = data.get("summary")
     summary = {**summary, "total": len(kept)} if isinstance(summary, dict) else {"total": len(kept)}
-    write_json(data_dir / ARCHIVE_RESULTS_FILENAME, {**data, "summary": summary, "items": kept})
+    write_json(data_dir / ARCHIVE_RESULTS_FILENAME, {**data, "summary": summary, "items": kept}, compact=True)
 
 
 def _load_results(data_dir: Path, archive_folder: str) -> dict | None:

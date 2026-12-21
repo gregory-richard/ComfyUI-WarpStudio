@@ -51,6 +51,8 @@ class JobRecord:
     errors: list[str] = field(default_factory=list)
     control: "JobControl | None" = None
     seededPaths: set = field(default_factory=set)
+    # Where each seeded row is in ``items``, by path; None when it is to be made (again).
+    seedRows: dict | None = None
     # finishedAt of a job brought back from disk after a restart, else None.
     restoredFrom: str | None = None
     # What a running check is doing besides its main pass: "naming" while the AI names new releases.
@@ -186,7 +188,13 @@ class JobManager:
             daemon=True,
             name=f"civitai-updater-{job_type}-{job_id[:8]}",
         )
-        thread.start()
+        try:
+            thread.start()
+        except BaseException:
+            # No thread will ever end this job, and while it counts no other can start.
+            with self._lock:
+                self._jobs.pop(job_id, None)
+            raise
         return record
 
     def get(self, job_id: str) -> JobRecord | None:
@@ -227,6 +235,7 @@ class JobManager:
                     continue
                 kept.append(item)
             job.items = kept
+            job.seedRows = None
             present = {path_key(str(item.get("modelPath") or "")) for item in job.items}
             for seed in added_seeds:
                 key = path_key(str(seed.get("modelPath") or ""))
@@ -383,6 +392,7 @@ class JobManager:
             for job in self._jobs.values():
                 if job.type == job_type:
                     edit(job.items)
+                    job.seedRows = None
 
     def get_active(self) -> JobRecord | None:
         with self._lock:
@@ -523,17 +533,16 @@ class JobManager:
         def emit_item(item: dict) -> None:
             with self._lock:
                 key = path_key(str(item.get("modelPath") or ""))
+                row = None
                 if key and key in job.seededPaths:
                     job.seededPaths.discard(key)
-                    job.items = [
-                        existing
-                        for existing in job.items
-                        if not (
-                            existing.get("_seeded")
-                            and path_key(str(existing.get("modelPath") or "")) == key
-                        )
-                    ]
-                job.items.append(item)
+                    if job.seedRows is None:
+                        _find_seed_rows(job)
+                    row = job.seedRows.pop(key, None)
+                if row is None:
+                    job.items.append(item)
+                else:
+                    job.items[row] = item
 
         try:
             summary, items = runner(progress, emit_item, control)
@@ -560,6 +569,7 @@ class JobManager:
             else:
                 job.items = items or job.items
                 job.seededPaths = set()
+                job.seedRows = None
             job.finishedAt = _utc_now()
             job.summary = summary or {}
             job.progress = job.total
@@ -618,6 +628,21 @@ class JobManager:
         if not self.archive_store:
             return {}
         return self.archive_store.snapshot()
+
+
+def _find_seed_rows(job: JobRecord) -> None:
+    """Fill ``job.seedRows``, leaving one seeded row per file: a fresh result takes the place of one."""
+    rows: dict[str, int] = {}
+    kept: list[dict] = []
+    for item in job.items:
+        key = path_key(str(item.get("modelPath") or "")) if item.get("_seeded") else ""
+        if key:
+            if key in rows:
+                continue
+            rows[key] = len(kept)
+        kept.append(item)
+    job.items = kept
+    job.seedRows = rows
 
 
 def _utc_now() -> str:

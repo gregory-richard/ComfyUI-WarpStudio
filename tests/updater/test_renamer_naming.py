@@ -14,10 +14,14 @@ from comfy_updater.path_identity import path_key
 from comfy_updater.civitai_client import CivitaiRequestError
 from comfy_updater.comfy_queue import NamingModelError
 from comfy_updater.naming_ai import GROUP_INTRO
+from comfy_updater.new_model import tag_of
+from comfy_updater.rename_apply import apply_steps, plan
 from comfy_updater.rename_store import AnswerCache, BaseCodeStore, DecisionStore, RenameJournal
 from comfy_updater.routes import rename_status
 from comfy_updater import renamer
-from comfy_updater.renamer import classify, collect_entries, name_groups, run_dry_run
+from comfy_updater.renamer import collect_entries, name_groups, run_dry_run
+
+from test_renamer_classify import classify
 
 
 def write_safetensors(path: Path, tensors: dict) -> None:
@@ -336,7 +340,7 @@ class NamingTests(unittest.TestCase):
         answer = "title: lumegrid realism\noriginal:\nversion 1: zest preview fix"
         self.dry_run(models, FakeGenerator({LUMEGRID: answer}))
         generator = FakeGenerator({LUMEGRID: answer})
-        groups, _rows = classify(collect_entries(self.roots), FakeClient(models), self.decisions, progress=no_progress)
+        groups, _rows = classify(collect_entries(self.roots), FakeClient(models), self.decisions)
         name_groups(groups, generator, decisions=self.decisions, base_codes=self.base_codes, cache=self.cache,
                     clip_name="gemma.safetensors", progress=no_progress, emit=self.emitted.append, control=None)
         self.assertEqual(len(generator.calls), 1)
@@ -368,6 +372,41 @@ class NamingTests(unittest.TestCase):
         row = self.row(rows, "tidemint - lumegrid (krea2)")
         self.assertIn("exists", row["flags"])
         self.assertFalse(row["selected"])
+
+    def _twins(self, sha256: str) -> dict:
+        """The raw download, and a copy already named as the dry run would name it. The user's title and
+        version make the raw one's name the closer match, so that one is kept."""
+        write_entry(self.lora, "Glow v1", 300, 3001, sha256)
+        write_entry(self.lora, "ann - soft light (krea2)", 300, 3001, sha256)
+        self.decisions.set_model(300, title="soft light", creator="ann")
+        return {300: live_model(300, "Glow", "maker", "LORA", [live_version(3001, "", "Krea 2", [])])}
+
+    def test_the_kept_copy_may_take_the_name_of_an_extra_copy_that_goes(self) -> None:
+        _summary, rows = self.dry_run(self._twins("ab"), FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1:"}))
+        kept, extra = self.row(rows, "Glow v1"), self.row(rows, "ann")
+        self.assertEqual(("duplicate", "hash"), (extra["status"], extra["sameFileBy"]))
+        self.assertEqual("ann - soft light (krea2)", kept["newStem"])
+        self.assertEqual((["file-not-in-release"], True), (kept["flags"], kept["selected"]))
+        # Ticked for the Recycle Bin or not, Apply never writes over the copy.
+        journal = RenameJournal(self.data)
+        steps, _skipped = plan(rows, {kept["key"]}, set())
+        done = apply_steps(steps, journal)
+        self.assertEqual(["target exists"], [item["reason"] for item in done["skipped"]])
+        steps, _skipped = plan(rows, {kept["key"]}, {extra["key"]})
+        binned = []
+        done = apply_steps(steps, journal, trash=lambda path: (binned.append(Path(path).name), Path(path).unlink()))
+        self.assertEqual([], done["skipped"])
+        self.assertEqual(
+            {"ann - soft light (krea2).safetensors", "ann - soft light (krea2).civitai.info"},
+            {path.name for path in self.lora.iterdir()},
+        )
+        self.assertIn("ann - soft light (krea2).safetensors", binned)
+
+    def test_the_name_of_a_copy_that_may_be_another_file_stays_taken(self) -> None:
+        _summary, rows = self.dry_run(self._twins(""), FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1:"}))
+        kept, extra = self.row(rows, "Glow v1"), self.row(rows, "ann")
+        self.assertEqual("none", extra["sameFileBy"])
+        self.assertEqual((["exists"], False), (kept["flags"], kept["selected"]))
 
     def test_case_only_change_is_not_a_collision(self) -> None:
         write_entry(self.lora, "Maker - BustlineXL - v1 (krea2)", 400, 4001, "dd")
@@ -440,17 +479,28 @@ class NamingTests(unittest.TestCase):
         _summary, rows = self.dry_run(models, FakeGenerator({AURA: answer}))
         self.assertEqual(self.row(rows, "aura v4")["newStem"], "calm_ridge - aura - v4 expanded (krea2)")
 
-    @mock.patch("comfy_updater.rename_store.type_of", return_value=None)
-    def test_new_base_code_from_the_answer(self, _type_of) -> None:
+    def _new_base(self, base: str, answer: str) -> tuple:
         write_entry(self.lora, "x", 600, 6001, "gg")
-        models = {600: live_model(600, "Glow", "maker", "LORA", [live_version(6001, "v1", "Flux.2 Klein 9B", [live_file(1, "gg")])])}
-        generator = FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1: v1\nbase Flux.2 Klein 9B: flux2k9b"})
+        models = {600: live_model(600, "Glow", "maker", "LORA", [live_version(6001, "v1", base, [live_file(1, "gg")])])}
+        generator = FakeGenerator({"Glow": "title: glow\noriginal:\nversion 1: v1" + answer})
         _summary, rows = self.dry_run(models, generator)
-        self.assertIn("New base models: Flux.2 Klein 9B", generator.messages[0])
-        row = self.row(rows, "x")
-        self.assertEqual(row["newStem"], "maker - glow - v1 (flux2k9b)")
+        self.assertEqual(1, len(generator.messages))
+        self.assertIsNone(self.base_codes.code(base))  # learned once applied
+        return self.row(rows, "x"), generator.messages[0]
+
+    def test_a_base_the_table_does_not_know_takes_the_tag_of_its_rule(self) -> None:
+        # The tag Get a model gives it too (new_model.tag_of), whatever the AI says.
+        row, message = self._new_base("Krea 5", "\nbase Krea 5: krea5")
+        self.assertEqual("maker - glow - v1 (krea-5)", row["newStem"])
+        self.assertEqual(tag_of(self.base_codes, "Krea 5"), (row["parts"]["base"], True))
         self.assertIn("new-base-code", row["flags"])
-        self.assertIsNone(self.base_codes.code("Flux.2 Klein 9B"))
+        self.assertNotIn("New base models", message)
+
+    def test_a_new_base_the_rule_gives_no_tag_takes_the_code_of_the_answer(self) -> None:
+        row, message = self._new_base("\u6df7\u5143", "\nbase \u6df7\u5143: hunyuan")
+        self.assertIn("New base models: \u6df7\u5143", message)
+        self.assertEqual("maker - glow - v1 (hunyuan)", row["newStem"])
+        self.assertIn("new-base-code", row["flags"])
 
     def test_an_ordinary_word_in_a_version_does_not_move_a_file_to_another_base(self) -> None:
         # "alpha" is a table base word (PixArt a), but this library has only met SDXL.

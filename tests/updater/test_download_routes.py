@@ -720,6 +720,49 @@ class DownloadHelperTests(_Dirs):
         self.assertIsNotNone(manager.start("scan", lambda p, e, c: ({}, [])))  # not reserved
         _join_job_threads()
 
+    def _draining(self, queue: DownloadQueue) -> tuple:
+        """(the keys downloaded, a download job's runner that notes them)."""
+        ran: list = []
+
+        def runner(progress, emit, control):
+            return run_queue(
+                queue, lambda request, report, should_stop: ran.append(request.key), progress=progress, control=control
+            )
+
+        return ran, runner
+
+    def test_a_click_while_a_delete_holds_the_slot_waits_for_it(self) -> None:
+        queue, manager = DownloadQueue(), JobManager()
+        ran, runner = self._draining(queue)
+        hold = manager.hold("delete")
+        try:
+            first, first_id = asyncio.run(
+                submit_download(queue, manager, _request("202"), runner, attempts=2, delay=0.001)
+            )
+            second, second_id = asyncio.run(submit_download(queue, manager, _request("203"), runner))
+            self.assertEqual([None, None], [first_id, second_id])
+            self.assertEqual([("waiting", "delete")] * 2, [(r.state, r.waiting_for) for r in (first, second)])
+        finally:
+            hold.release()
+            _join_job_threads()
+        self.assertEqual(["version:202", "version:203"], ran)
+        self.assertEqual(["done", "done"], [first.state, second.state])
+        self.assertIsNotNone(manager.start("scan", lambda p, e, c: ({}, [])))  # nothing stays reserved
+        _join_job_threads()
+
+    def test_a_click_whose_job_cannot_start_fails_and_the_next_one_runs(self) -> None:
+        queue, manager = DownloadQueue(), JobManager()
+        ran, runner = self._draining(queue)
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            held, job_id = asyncio.run(submit_download(queue, manager, _request("202"), runner))
+        self.assertIsNone(job_id)
+        self.assertEqual(("error", DOWNLOAD_HANDOVER_ERROR), (held.state, held.error))
+
+        held, job_id = asyncio.run(submit_download(queue, manager, _request("202"), runner))
+        _join_job_threads()
+        self.assertIsNotNone(job_id)
+        self.assertEqual(("done", ["version:202"]), (held.state, ran))
+
     def test_a_click_that_outlasts_a_closing_download_job_is_abandoned(self) -> None:
         queue = DownloadQueue()
 

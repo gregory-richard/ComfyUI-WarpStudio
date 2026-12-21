@@ -5,7 +5,6 @@ import copy
 from dataclasses import asdict
 import functools
 from datetime import datetime, timezone
-import ipaddress
 import os
 from urllib.parse import urlsplit
 from pathlib import Path
@@ -121,8 +120,8 @@ from .rename_store import RenameLog
 from .request_guard import THIS_PC_ERROR, guarded, this_pc_rejection
 from . import source_links
 from .fallback_http import FallbackHttp
-from .hashing import sha256_file
-from .sidecar import info_sidecar_path, preview_path_for, preview_sidecar_path, read_data_file, read_json, write_json
+from .hashing import HashCache, HashingCancelled, sha256_file
+from .sidecar import info_sidecar_path, preview_path_for, preview_sidecar_path, read_data_file, read_json
 from .updater_service import UpdaterService, sidecar_seed_item
 
 try:
@@ -183,7 +182,8 @@ def register_routes(
             {
                 "config": config,
                 "supportedModelTypes": list(SUPPORTED_MODEL_TYPES),
-                "effectiveRoots": updater_service.get_effective_roots(),
+                # A folder on a sleeping or offline drive takes its time to answer.
+                "effectiveRoots": await asyncio.to_thread(updater_service.get_effective_roots),
             }
         )
 
@@ -648,18 +648,6 @@ def _seed_items_for_new_files(files: list[dict], known_paths: set[str]) -> list[
     return seeded
 
 
-def _write_progress(progress_path, job_ref) -> None:
-    try:
-        write_json(progress_path, {
-            "jobId": job_ref.id,
-            "startedAt": job_ref.startedAt or "",
-            "progress": job_ref.progress,
-            "total": job_ref.total,
-        })
-    except Exception:  # noqa: BLE001
-        pass
-
-
 def _read_int_query(request, key: str, default: int, minimum: int, maximum: int) -> int:
     try:
         value = int(request.query.get(key, default))
@@ -884,14 +872,8 @@ def _register_check_routes(routes, config_store, updater_service, job_manager, n
         payload = _normalize_job_payload(payload)
 
         data_dir = config_store.data_dir
-        progress_path = data_dir / "progress.json"
         cache_path = data_dir / "last_check.json"
         archive_folder = _archive_folder(config_store)
-        item_count = 0
-        # The runner thread can emit items before job_manager.start() returns,
-        # so it reads the job record from this holder instead of a closure
-        # variable that may not be assigned yet.
-        job_holder: dict = {}
 
         # Seed the job with the previous check's results so the panel keeps
         # showing them (marked provisional) while models are re-checked. Every
@@ -909,17 +891,6 @@ def _register_check_routes(routes, config_store, updater_service, job_manager, n
         ]
 
         def runner(progress, item_cb, control):
-            # progress.json goes with the run however it ends: done, stopped or failed.
-            try:
-                return run_check(progress, item_cb, control)
-            finally:
-                try:
-                    progress_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-
-        def run_check(progress, item_cb, control):
-            nonlocal item_count
             # One client for the D walk, the archive pass and the naming: what it has fetched
             # about a model on the drive is not asked for again.
             client = updater_service.make_client(lambda: control.is_cancelled() or control.phase_stopped())
@@ -936,16 +907,8 @@ def _register_check_routes(routes, config_store, updater_service, job_manager, n
                     _seed_items_for_new_files(files, seeded_paths),
                 )
 
-            def item_cb_with_progress(item):
-                nonlocal item_count
-                item_cb(item)
-                item_count += 1
-                job_ref = job_holder.get("job")
-                if job_ref is not None and item_count % 5 == 0:
-                    _write_progress(progress_path, job_ref)
-
             summary, items = updater_service.run_check_updates(
-                payload, progress, item_cb_with_progress, control, files_callback=sync_seeds,
+                payload, progress, item_cb, control, files_callback=sync_seeds,
                 client=client,
             )
             # A check of a subset of types replaces only that subset in the
@@ -979,7 +942,7 @@ def _register_check_routes(routes, config_store, updater_service, job_manager, n
                     job_summary["archiveError"] = ARCHIVE_UNREACHABLE_ERROR
                 else:
                     archive_summary, fresh_items = updater_service.run_archive_check(
-                        payload, progress, item_cb_with_progress, control,
+                        payload, progress, item_cb, control,
                         archive_root=archive_root, client=client,
                     )
                     if archive_summary.get("archiveError"):
@@ -1022,25 +985,14 @@ def _register_check_routes(routes, config_store, updater_service, job_manager, n
         job_ref = job_manager.start("check-updates", runner, seed_items=seed_items + archive_rows)
         if not job_ref:
             return web.json_response({"error": "A job is already running."}, status=409)
-        job_holder["job"] = job_ref
-        _write_progress(progress_path, job_ref)
         return web.json_response({"jobId": job_ref.id})
 
     @routes.get("/warp-studio/updater/last-check")
     @_guarded
     async def get_last_check(request):  # noqa: ARG001
-        progress_path = config_store.data_dir / "progress.json"
-        progress_data = read_data_file(progress_path)
-
         active = job_manager.get_active()
-        # Only a running check is "in progress": a leftover progress.json must not
-        # make a download, scan or rename dry run look like one.
-        check_active = bool(
-            progress_data and active
-            and active.type == "check-updates"
-            and progress_data.get("jobId") == active.id
-        )
-        if check_active:
+        # A download, scan or rename dry run is not a check in progress.
+        if active is not None and active.type == "check-updates":
             return web.json_response({
                 "sidecarWarnings": active.summary.get("sidecarWarnings", []),
                 "data": {
@@ -1051,9 +1003,6 @@ def _register_check_routes(routes, config_store, updater_service, job_manager, n
                     "inProgress": True,
                 }
             })
-
-        if progress_data and not check_active:
-            progress_path.unlink(missing_ok=True)
 
         cache_path = config_store.data_dir / "last_check.json"
         data = await asyncio.to_thread(read_data_file, cache_path)
@@ -1190,16 +1139,9 @@ def _register_source_routes(routes, config_store, job_manager) -> None:
             return None, None, web.json_response({"error": "Only a model file on this drive can get a source."}, status=400)
         return path, item, None
 
-    def _sources_client() -> CivitaiClient:
-        config = config_store.get()
-        return CivitaiClient(
-            api_key=config.get("apiKey", ""),
-            timeout_seconds=int(config.get("requestTimeoutSeconds", 30)),
-            max_retries=int(config.get("maxRetries", 4)),
-        )
-
-    def _sources_http() -> FallbackHttp:
-        return FallbackHttp(timeout_seconds=int(config_store.get().get("requestTimeoutSeconds", 30)))
+    def _sources_http(should_stop=None) -> FallbackHttp:
+        timeout = int(config_store.get().get("requestTimeoutSeconds", 30))
+        return FallbackHttp(timeout_seconds=timeout, should_stop=should_stop)
 
     @routes.post("/warp-studio/updater/sources/find")
     @_guarded
@@ -1210,10 +1152,16 @@ def _register_source_routes(routes, config_store, job_manager) -> None:
         if problem:
             return problem
 
+        gone = threading.Event()
+
+        def unwanted() -> bool:
+            return gone.is_set() or getattr(request, "transport", True) is None
+
         def work():
             info = read_json(info_sidecar_path(path))
-            sha = _file_sha(path)
-            client, http = _sources_client(), _sources_http()
+            sha = _file_sha(path, config_store.data_dir, unwanted)
+            client = _civitai_client(config_store.get(), should_stop=unwanted)
+            http = _sources_http(unwanted)
             terms = source_links.search_terms(path.name, info)
             on_civitai = source_links.civitai_matches(client, sha, terms)
             descriptions = []
@@ -1232,8 +1180,14 @@ def _register_source_routes(routes, config_store, job_manager) -> None:
 
         try:
             return web.json_response(await asyncio.to_thread(work))
+        except HashingCancelled:
+            return web.json_response({"error": "Stopped"}, status=409)  # nobody reads it
+        except OSError as exc:
+            return web.json_response({"error": _short_error(f"{path.name} could not be read: {exc}")}, status=500)
         except CivitaiRequestError as exc:
             return web.json_response({"error": str(exc)}, status=502)
+        finally:
+            gone.set()  # the dialog was closed: stop hashing and asking
 
     @routes.post("/warp-studio/updater/sources/link")
     @_guarded
@@ -1250,8 +1204,8 @@ def _register_source_routes(routes, config_store, job_manager) -> None:
             return web.json_response({"error": "Paste a link to a Civitai model or version, or a Hugging Face repo or file."}, status=400)
 
         def work():
-            sha = _file_sha(path)
-            client = _sources_client()
+            sha = _file_sha(path, config_store.data_dir)
+            client = _civitai_client(config_store.get())
             source_links.write_link(
                 client=client, http=_sources_http(), target=target, sha=sha, url=url.strip(),
                 info_path=info_sidecar_path(path), preview_path=preview_sidecar_path(path), file_name=path.name,
@@ -1271,6 +1225,8 @@ def _register_source_routes(routes, config_store, job_manager) -> None:
             fresh = await in_held_thread(hold, work)
         except source_links.LinkRefused as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        except OSError as exc:
+            return web.json_response({"error": _short_error(f"The source could not be saved: {exc}")}, status=500)
         except CivitaiRequestError as exc:
             return web.json_response({"error": str(exc)}, status=502)
         finally:
@@ -1335,12 +1291,7 @@ def _register_rename_routes(
 
         def runner(progress, emit, control):
             roots = resolve_model_roots(config, list(RENAME_TYPES), include_custom_paths=True)
-            client = CivitaiClient(
-                api_key=config.get("apiKey", ""),
-                timeout_seconds=int(config.get("requestTimeoutSeconds", 30)),
-                max_retries=int(config.get("maxRetries", 4)),
-                should_stop=control.is_cancelled,
-            )
+            client = _civitai_client(config, should_stop=control.is_cancelled)
             generator = make_generator(control.is_cancelled)
             try:
                 return run_dry_run(
@@ -1553,20 +1504,35 @@ def _register_rename_routes(
                 # The model roots as the dry run finds them: an emptied folder that is one stays.
                 roots = renamed_roots(resolve_model_roots(config, list(RENAME_TYPES), include_custom_paths=True))
                 result = recover(journal, action, log=rename_log, roots=roots)
-                mapping = recovered_path_mapping(pending, result, action)
-                rewrite_saved_paths(config_store.data_dir, mapping)
-                update_check_job_paths(job_manager, mapping)
-                return warning, result
+                if action != "finish" or not pending:
+                    return warning, result, []
+                # What the apply would have done at its end. Its dry run may be gone: then the paths only.
+                dry_run = dry_run_job(str(pending.get("dryRunJobId") or ""))
+                followed = apply_followups(
+                    dry_run.items if dry_run is not None else [],
+                    pending["steps"],
+                    {"done": recovered_entries(pending, result)},
+                    data_dir=config_store.data_dir,
+                    decisions=decisions,
+                    base_codes=base_codes,
+                    check_jobs=job_manager,
+                )
+                return warning, result, followed["warnings"]
 
             try:
-                warning, result = await in_held_thread(hold, run)
+                warning, result, warnings = await in_held_thread(hold, run)
             except (OSError, ValueError) as exc:
                 return web.json_response(
                     {"error": _short_error(str(exc)), "journal": _journal_status(journal)}, status=500
                 )
         finally:
             hold.release()
-        response = {"done": result["done"], "skipped": result["skipped"], "journal": _journal_status(journal)}
+        response = {
+            "done": result["done"],
+            "skipped": result["skipped"],
+            "warnings": warnings,
+            "journal": _journal_status(journal),
+        }
         if warning:
             response["persistWarning"] = warning
         return web.json_response(response)
@@ -1662,13 +1628,23 @@ def _normalize_download_payload(payload: dict) -> dict:
     return cleaned
 
 
-def _lookup_client(config: dict) -> CivitaiClient:
-    """A client for a question the panel waits for: a few tries, not the patience of a check."""
+def _civitai_client(
+    config: dict, *, should_stop=None, max_timeout: Optional[int] = None, max_retries: Optional[int] = None
+) -> CivitaiClient:
+    """A Civitai client from the settings, its patience capped where somebody waits for the answer."""
+    timeout = int(config.get("requestTimeoutSeconds", 30))
+    retries = int(config.get("maxRetries", 4))
     return CivitaiClient(
         api_key=config.get("apiKey", ""),
-        timeout_seconds=int(config.get("requestTimeoutSeconds", 30)),
-        max_retries=min(int(config.get("maxRetries", 4)), 1),
+        timeout_seconds=timeout if max_timeout is None else min(timeout, max_timeout),
+        max_retries=retries if max_retries is None else min(retries, max_retries),
+        should_stop=should_stop,
     )
+
+
+def _lookup_client(config: dict) -> CivitaiClient:
+    """A client for a question the panel waits for: a few tries, not the patience of a check."""
+    return _civitai_client(config, max_retries=1)
 
 
 def download_problem(active_job, *, journal_pending: bool) -> Optional[tuple]:
@@ -1962,9 +1938,9 @@ async def submit_download(
     and the download job's id. A job that has drained the queue is still
     active for a moment while it closes, so its successor's start is tried
     again meanwhile, up to ``attempts`` times ``delay`` apart. When a job of
-    another kind is running, the request waits (``waitingFor`` names the job)
-    and a finish listener starts the download job when that job ends; the id
-    is None until then.
+    another kind is running, or a delete or such holds the slot, the request
+    waits (``waitingFor`` names it) and a finish listener starts the download
+    job when that ends; the id is None until then.
     """
     held, needs_job = queue.submit(request)
     if not needs_job:
@@ -1972,9 +1948,10 @@ async def submit_download(
         if held.state != "waiting":
             # The finish listener's job already took it while this one was closing.
             return held, active.id if _is_model_download(active) else None
-        if active is not None and not _is_model_download(active):
+        taker = _slot_taker(job_manager, active)
+        if taker:
             job_manager.reserve(MODEL_DOWNLOAD_JOB)
-            queue.wait_for(active.type)
+            queue.wait_for(taker)
             _ensure_finish_listener(queue, job_manager, runner)
             # That job may have ended before the listener was there to hear it.
             job = _start_waiting(queue, job_manager, runner)
@@ -1983,16 +1960,23 @@ async def submit_download(
             active = job_manager.get_active()
         return held, active.id if _is_model_download(active) else None
     for attempt in range(max(1, attempts)):
-        job = job_manager.start(MODEL_DOWNLOAD_JOB, runner)
+        try:
+            job = job_manager.start(MODEL_DOWNLOAD_JOB, runner)
+        except Exception as exc:  # noqa: BLE001 - the queue would count on a job that never runs
+            print(f"Civitai updater: could not start the download job ({exc}).")
+            queue.abandon(held, DOWNLOAD_HANDOVER_ERROR)
+            job_manager.release_reservation()
+            return held, None
         if job is not None:
             return held, job.id
         active = job_manager.get_active()
         if held.state != "waiting":
             # The finish listener's job already took it while this one was closing.
             return held, active.id if _is_model_download(active) else None
-        if active is not None and not _is_model_download(active):
+        taker = _slot_taker(job_manager, active)
+        if taker:
             job_manager.reserve(MODEL_DOWNLOAD_JOB)
-            queue.wait_for(active.type)
+            queue.wait_for(taker)
             _ensure_finish_listener(queue, job_manager, runner)
             # That job may have ended before the listener was there to hear it.
             job = _start_waiting(queue, job_manager, runner)
@@ -2004,10 +1988,20 @@ async def submit_download(
     return held, None
 
 
+def _slot_taker(job_manager, active) -> str:
+    """What a download waits for: the type of the ``active`` job, or the name of a hold; "" for neither.
+
+    A download job counts as neither: it closes in a moment.
+    """
+    if active is not None:
+        return "" if _is_model_download(active) else active.type
+    return job_manager.held_by() or ""
+
+
 def _start_waiting(queue, job_manager, runner):
     """Start the download job for waiting requests; None when nothing waits or the slot is taken.
 
-    A different kind of job holding the slot becomes what the requests wait for.
+    What else has the slot becomes what the requests wait for.
     """
     if queue.waiting() == 0:
         job_manager.release_reservation()
@@ -2021,9 +2015,9 @@ def _start_waiting(queue, job_manager, runner):
         return None
     if job is not None:
         return job
-    active = job_manager.get_active()
-    if active is not None and not _is_model_download(active):
-        queue.wait_for(active.type)
+    taker = _slot_taker(job_manager, job_manager.get_active())
+    if taker:
+        queue.wait_for(taker)
     return None
 
 
@@ -2055,12 +2049,7 @@ def download_context(
     def make_client(should_stop):
         # A new client for every download: nothing of an earlier lookup is kept,
         # so early access is asked again.
-        return CivitaiClient(
-            api_key=config.get("apiKey", ""),
-            timeout_seconds=int(config.get("requestTimeoutSeconds", 30)),
-            max_retries=int(config.get("maxRetries", 4)),
-            should_stop=should_stop,
-        )
+        return _civitai_client(config, should_stop=should_stop)
 
     return DownloadContext(
         config=config,
@@ -2186,11 +2175,7 @@ def _register_model_action_routes(
         owned = await asyncio.to_thread(lambda: [owned_file(item) for item in variants])
         config = config_store.get()
         # Asked while Download spins: a short wait and one try, then the panel takes the main file.
-        client = CivitaiClient(
-            api_key=config.get("apiKey", ""),
-            timeout_seconds=min(int(config.get("requestTimeoutSeconds", 30)), RELEASE_FILES_TIMEOUT),
-            max_retries=0,
-        )
+        client = _civitai_client(config, max_timeout=RELEASE_FILES_TIMEOUT, max_retries=0)
         try:
             model = await asyncio.to_thread(client.get_model, model_id, raise_on_error=True)
         except CivitaiRequestError as exc:
@@ -2507,18 +2492,6 @@ def _listed_weights(item: dict, wanted: str) -> Optional[Path]:
 REVEAL_REMOTE_ERROR = "Show in folder works only on the computer ComfyUI runs on."
 
 
-def is_loopback(remote: Any) -> bool:
-    """Whether a request's peer address (aiohttp ``request.remote``) is this machine."""
-    if not isinstance(remote, str) or not remote.strip():
-        return False
-    try:
-        address = ipaddress.ip_address(remote.strip().split("%", 1)[0])
-    except ValueError:
-        return False
-    mapped = getattr(address, "ipv4_mapped", None)
-    return bool(address.is_loopback or (mapped is not None and mapped.is_loopback))
-
-
 def reveal_command(path: Path, platform: str) -> list:
     """The file manager command that shows ``path`` (an argument list, run without a shell)."""
     if platform.startswith("win"):
@@ -2639,17 +2612,15 @@ def _same_path(a: str, b: str) -> bool:
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
-# A file's SHA256 by path, size and change time: the Source dialog finds, then links, without hashing twice.
-_SHA_CACHE: dict[tuple[str, int, int], str] = {}
+def _file_sha(path: Path, data_dir: Path, should_stop: Optional[Callable[[], bool]] = None) -> str:
+    """The file's real SHA256, not its info file's: what a link is checked against.
 
-
-def _file_sha(path: Path) -> str:
-    """The file's real SHA256, not its info file's: what a link is checked against."""
-    stat = path.stat()
-    key = (str(path), stat.st_size, stat.st_mtime_ns)
-    if key not in _SHA_CACHE:
-        _SHA_CACHE[key] = sha256_file(path).lower()
-    return _SHA_CACHE[key]
+    Kept with the checks' hashes: the Source dialog finds, then links, without hashing twice.
+    """
+    hashes = HashCache(data_dir)
+    sha = hashes.sha256(path, lambda: sha256_file(path, should_stop=should_stop))
+    hashes.save()
+    return sha
 
 
 def _job_entry(job, wanted: str) -> Optional[tuple[str, dict]]:
@@ -2722,6 +2693,11 @@ async def reveal_response(request, get_job, *, launch=_launch_detached, platform
     """
     if this_pc_rejection(request):
         return web.json_response({"error": REVEAL_REMOTE_ERROR}, status=403)
+
+    async def there(file) -> bool:
+        # An archive drive that sleeps takes seconds to answer: off the event loop.
+        return await asyncio.to_thread(os.path.lexists, file)
+
     payload = await _read_json(request)
     job_id = payload.get("jobId")
     key = payload.get("key")
@@ -2739,7 +2715,7 @@ async def reveal_response(request, get_job, *, launch=_launch_detached, platform
         target, item = entry
         info = item.get("modelPath")
         # The weights of an info file alone on the drive aren't there: show the info file.
-        if target == item.get("filePath") and isinstance(info, str) and info and not os.path.lexists(target):
+        if target == item.get("filePath") and isinstance(info, str) and info and not await there(target):
             target = info
     else:
         row = next((item for item in job.items if isinstance(item, dict) and item.get("key") == key), None)
@@ -2754,13 +2730,13 @@ async def reveal_response(request, get_job, *, launch=_launch_detached, platform
     if not isinstance(target, str) or not target:
         return web.json_response({"error": "That row has no file."}, status=400)
     path = Path(target)
-    if not os.path.lexists(path):
+    if not await there(path):
         return web.json_response(
             {"error": f"{path.name} is not there any more. Run a new dry run to see your files as they are now."},
             status=404,
         )
     try:
-        launch(reveal_command(path, platform))
+        await asyncio.to_thread(launch, reveal_command(path, platform))
     except (OSError, ValueError) as exc:
         return web.json_response({"error": _short_error(f"Could not open the folder: {exc}")}, status=500)
     return web.json_response({"ok": True})
@@ -3381,13 +3357,14 @@ def apply_followups(
     done = set(result.get("done") or [])
     rows_by_key = {row.get("key"): row for row in rows}
     rename_steps = [step for step in steps if step.get("kind") == "rename" and step.get("entry") in done]
-    renamed = list(dict.fromkeys(step["entry"] for step in rename_steps))
-    removed = list(
-        dict.fromkeys(
-            step["entry"] for step in steps
-            if step.get("kind") == "trash" and step.get("entry") in done and step["entry"] not in renamed
-        )
-    )
+    steps_of: dict = {}
+    for step in rename_steps:
+        steps_of.setdefault(step["entry"], []).append(step)
+    renamed = list(steps_of)
+    removed = {
+        step["entry"] for step in steps
+        if step.get("kind") == "trash" and step.get("entry") in done and step["entry"] not in steps_of
+    }
     warnings: list = []
 
     def attempt(what: str, action: Callable[[], Any]) -> None:
@@ -3407,8 +3384,8 @@ def apply_followups(
         live_title = row.get("liveTitle")
         if not isinstance(live_title, str) or not live_title:
             continue  # Never fetched here: without the dry run's title the sidecar keeps its own.
-        for step in rename_steps:
-            if step["entry"] == entry and str(step["to"]).lower().endswith(INFO_SIDECAR_SUFFIX):
+        for step in steps_of[entry]:
+            if str(step["to"]).lower().endswith(INFO_SIDECAR_SUFFIX):
                 info_path = Path(step["to"])
                 attempt(
                     f"The title in {info_path.name} was not updated",
@@ -3417,54 +3394,62 @@ def apply_followups(
 
     # A version whose files carry different version parts is remembered per file.
     versions_seen: dict = {}
+    own_of_model: dict = {}
     for row in rows:
         if _named_by_civitai_or_you(row):
             versions_seen.setdefault(str(row.get("versionId")), set()).add((row.get("parts") or {}).get("version", ""))
+        if _keeps_own_name(row):
+            own_of_model.setdefault(str(row.get("modelId")), []).append(row)
     by_model: dict = {}
     for entry in renamed:
         row = rows_by_key.get(entry)
         if row and row.get("modelId"):
             by_model.setdefault(str(row["modelId"]), []).append(row)
-    for model_id, model_rows in by_model.items():
-        # Only names that came from Civitai (or the info found elsewhere) or from the user are
-        # remembered: a file that keeps its own name says nothing about the model's.
-        named = [row for row in model_rows if _named_by_civitai_or_you(row)]
-        if named:
-            parts = named[0].get("parts") or {}
-            versions: dict = {}
-            files: dict = {}
-            for row in named:
-                version = (row.get("parts") or {}).get("version", "")
-                version_id = str(row.get("versionId"))
-                if len(versions_seen.get(version_id, ())) > 1:
-                    files[str(row.get("fileKey"))] = version
-                else:
-                    versions[version_id] = version
-            attempt(
-                f"The names of model {model_id} were not remembered",
-                lambda m=model_id, p=parts, v=versions, f=files: decisions.lock_applied(
-                    m, p.get("title", ""), p.get("creator", ""), versions=v, files=f
-                ),
-            )
-        # A file that keeps its own name keeps it per file, never as the model's: the ones renamed, and,
-        # once the model's name is locked (which would end them), all the model's others, applied or not:
-        # the lock only keeps the name you were shown.
-        own = [row for row in model_rows if _keeps_own_name(row)]
-        if named:
-            own += [row for row in rows if str(row.get("modelId")) == model_id and _keeps_own_name(row)]
-        if own:
-            attempt(
-                f"The own names of model {model_id}'s files were not remembered",
-                lambda keys=sorted({str(row.get("fileKey")) for row in own}): decisions.lock_own_names(keys),
-            )
-        for row in model_rows:
-            base_model = row.get("baseModel") or ""
-            code = (row.get("parts") or {}).get("base", "")
-            if "new-base-code" in (row.get("flags") or []) and base_model and code and base_codes.code(base_model) is None:
+
+    @decisions.saved_once()
+    def remember_names() -> None:
+        for model_id, model_rows in by_model.items():
+            # Only names that came from Civitai (or the info found elsewhere) or from the user are
+            # remembered: a file that keeps its own name says nothing about the model's.
+            named = [row for row in model_rows if _named_by_civitai_or_you(row)]
+            if named:
+                parts = named[0].get("parts") or {}
+                versions: dict = {}
+                files: dict = {}
+                for row in named:
+                    version = (row.get("parts") or {}).get("version", "")
+                    version_id = str(row.get("versionId"))
+                    if len(versions_seen.get(version_id, ())) > 1:
+                        files[str(row.get("fileKey"))] = version
+                    else:
+                        versions[version_id] = version
                 attempt(
-                    f"The base code for {base_model} was not saved",
-                    lambda b=base_model, c=code: base_codes.learn(b, c),
+                    f"The names of model {model_id} were not remembered",
+                    lambda m=model_id, p=parts, v=versions, f=files: decisions.lock_applied(
+                        m, p.get("title", ""), p.get("creator", ""), versions=v, files=f
+                    ),
                 )
+            # A file that keeps its own name keeps it per file, never as the model's: the ones renamed, and,
+            # once the model's name is locked (which would end them), all the model's others, applied or not:
+            # the lock only keeps the name you were shown.
+            own = [row for row in model_rows if _keeps_own_name(row)]
+            if named:
+                own += own_of_model.get(model_id, [])
+            if own:
+                attempt(
+                    f"The own names of model {model_id}'s files were not remembered",
+                    lambda keys=sorted({str(row.get("fileKey")) for row in own}): decisions.lock_own_names(keys),
+                )
+            for row in model_rows:
+                base_model = row.get("baseModel") or ""
+                code = (row.get("parts") or {}).get("base", "")
+                if "new-base-code" in (row.get("flags") or []) and base_model and code and base_codes.code(base_model) is None:
+                    attempt(
+                        f"The base code for {base_model} was not saved",
+                        lambda b=base_model, c=code: base_codes.learn(b, c),
+                    )
+
+    attempt("The names were not remembered", remember_names)
 
     return {
         "renamed": len(renamed),
@@ -3474,27 +3459,19 @@ def apply_followups(
     }
 
 
-def recovered_path_mapping(pending: Optional[dict], result: dict, action: str) -> dict:
-    """Old -> new paths of the renames a "finish" completed, for the saved records."""
-    if action != "finish" or not pending:
-        return {}
-    steps = [step for step in pending.get("steps", []) if isinstance(step, dict)]
-    finished = set(result.get("done") or [])
+def recovered_entries(pending: dict, result: dict) -> set:
+    """The entries of an interrupted apply that went through, before the interruption or by its "finish"."""
     by_entry: dict = {}
-    for step in steps:
+    for step in pending.get("steps", []):
         by_entry.setdefault(step.get("entry"), []).append(step)
-    for entry, entry_steps in by_entry.items():
-        # Entries done before the interruption never reached the saved records either. "Done"
-        # alone also marks an entry given up and put back under its old names: only one whose
-        # renames carry ``applied`` really moved.
-        renames = [step for step in entry_steps if step.get("kind") == "rename"]
-        if all(step.get("done") for step in entry_steps) and all(step.get("applied") for step in renames):
-            finished.add(entry)
-    return {
-        step["from"]: step["to"]
-        for step in steps
-        if step.get("kind") == "rename" and step.get("entry") in finished and step.get("from") and step.get("to")
+    # Those done before the interruption never got their follow-ups either. "Done" alone also
+    # marks an entry given up and put back under its old names: only one whose renames carry
+    # ``applied`` really moved.
+    moved = {
+        entry for entry, entry_steps in by_entry.items()
+        if all(step.get("done") and (step.get("applied") or step.get("kind") != "rename") for step in entry_steps)
     }
+    return (moved - {item.get("entry") for item in result.get("skipped") or []}) | set(result.get("done") or [])
 
 
 def _is_naming_model_url(url: str) -> bool:

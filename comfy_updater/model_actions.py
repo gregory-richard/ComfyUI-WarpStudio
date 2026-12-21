@@ -212,6 +212,8 @@ def _gallery(request: DownloadRequest, report, should_stop, ctx: DownloadContext
         file = pick_file(version)
         if file is None:
             raise DownloadError(NO_FILE_ERROR)
+    if file_problem(file) == FLAGGED_REASON:
+        raise DownloadError(FLAGGED_REASON)
     sha = file_sha256(file)
     if not sha:
         raise DownloadError(NO_SHA_MESSAGE)
@@ -532,7 +534,7 @@ def _remove_if_empty(folder: Path) -> None:
 
 
 def _learn_base_code(ctx, request, base_model: str, code: str) -> None:
-    """Keep the AI's code for a new base, so the next release of that base gets the same one."""
+    """Keep the code a new base got, so the next release of that base gets the same one."""
     try:
         ctx.base_codes.learn(base_model, code)
     except OSError as exc:
