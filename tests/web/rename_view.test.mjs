@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { canEditName, cardIdOf, flagInfo, folderMoveText, folderMoves, foundLink, isFound, keepUnticked, listsFlags, modelCards, namingModelChoices, perFileUnticked, reasonText, recoverMarkup, sectionOf, tagChoiceText, tagPayload } from "../../web/rename_view.js";
+import { canEditName, cardIdOf, flagInfo, folderMoveText, folderMoves, foundLink, isFound, keepUnticked, listsFlags, modelCards, perFileUnticked, reasonText, sectionOf, tagChoiceText, tagPayload } from "../../web/rename_core.js";
+import { namingModelChoices, recoverMarkup } from "../../web/rename_view.js";
 
 const row = (key, folder, oldStem, newStem) => ({
   key,
