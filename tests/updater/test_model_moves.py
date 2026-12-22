@@ -16,7 +16,7 @@ from unittest import mock
 
 from comfy_updater import path_identity
 from comfy_updater import model_moves
-from comfy_updater import routes as routes_module
+from comfy_updater import download_requests
 from comfy_updater.archive import ARCHIVE_RESULTS_FILENAME, save_archive_results
 from comfy_updater.config_store import ConfigStore
 from comfy_updater.constants import CACHE_SCHEMA_VERSION
@@ -50,15 +50,11 @@ from comfy_updater.model_moves import (
 )
 from comfy_updater.rename_apply import send_to_trash
 from comfy_updater.rename_store import AnswerCache, BaseCodeStore, DecisionStore, RenameJournal
-from comfy_updater.routes import (
-    ARCHIVE_OVERLAP_ERROR,
-    ARCHIVE_UNREACHABLE_ERROR,
-    FILE_GONE_ERROR,
-    JOURNAL_PENDING_ERROR,
-    UNLISTED_FILE_ERROR,
-    _register_model_action_routes,
-    recheck,
-)
+from comfy_updater.archive import ARCHIVE_OVERLAP_ERROR
+from comfy_updater.download_requests import UNLISTED_FILE_ERROR, recheck
+from comfy_updater.model_moves import ARCHIVE_UNREACHABLE_ERROR, FILE_GONE_ERROR
+from comfy_updater.rename_status import JOURNAL_PENDING_ERROR
+from comfy_updater.routes_models import _register_model_action_routes
 from comfy_updater.sidecar import read_data_file, write_json
 
 from test_archive_routes import _join_job_threads, _Request, _Routes, _strings
@@ -345,9 +341,9 @@ class TargetTests(_MoveCase):
     def test_the_moves_speak_the_routes_words(self) -> None:
         self.assertEqual(("archive", "unarchive"), MOVE_SOURCES)
         # One definition, so the two can't drift apart.
-        self.assertIs(routes_module.FILE_GONE_ERROR, model_moves.FILE_GONE_ERROR)
+        self.assertIs(download_requests.FILE_GONE_ERROR, model_moves.FILE_GONE_ERROR)
         self.assertIs(
-            routes_module.ARCHIVE_UNREACHABLE_ERROR, model_moves.ARCHIVE_UNREACHABLE_ERROR
+            download_requests.ARCHIVE_UNREACHABLE_ERROR, model_moves.ARCHIVE_UNREACHABLE_ERROR
         )
 
 
@@ -917,9 +913,9 @@ class MoveRouteTests(_MoveCase):
 
         self.can_trash = True
         patches = [
-            mock.patch("comfy_updater.routes.move_one", fake_move),
+            mock.patch("comfy_updater.routes_models.move_one", fake_move),
             mock.patch(
-                "comfy_updater.routes.send2trash_available", side_effect=lambda: self.can_trash
+                "comfy_updater.routes_models.send2trash_available", side_effect=lambda: self.can_trash
             ),
         ]
         for patch in patches:

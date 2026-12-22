@@ -17,6 +17,7 @@ from __future__ import annotations
 import errno
 import os
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -50,6 +51,7 @@ from .naming_ai import without_precision
 from .naming_check import needs_review
 from .naming_scheme import NameParts, assemble, bare_name, format_part, parse_stem
 from .new_model import GONE_ERROR, TAKEN_ERROR, precision_of, propose, stem_of, tag_of
+from .preview_fallback import SOURCE_TAG
 from .release_files import FLAGGED_REASON, NAME_PRECISIONS, file_by_id, file_problem
 from .renamer import PRECISION_TYPES
 from .rename_apply import send_to_trash
@@ -72,8 +74,8 @@ KEPT_WITHOUT_INFO_WARNING = (
     "The old version was kept because the new version's info file could not be written."
 )
 # The reason when sending the old weights raised nothing but left them in place.
+NOT_BINNED = "Could not send {name} to the Recycle Bin: {reason}"
 WEIGHTS_STILL_THERE = "it is still there"
-_INFO_SOURCE = "comfy-civitai-updater"
 
 
 def release_is_paid(version: dict) -> bool:
@@ -97,7 +99,7 @@ def info_payload(version: dict, file: dict) -> dict:
         if entry is not file and entry != file
     ]
     payload["files"] = [file, *others]
-    payload["extensions"] = {"source": _INFO_SOURCE, "updatedAt": _utc_now()}
+    payload["extensions"] = {"source": SOURCE_TAG, "updatedAt": _utc_now()}
     return payload
 
 
@@ -166,13 +168,8 @@ def _updates(request: DownloadRequest, report, should_stop, ctx: DownloadContext
         raise DownloadError(f"Could not look in the model folder: {_reason(exc)}") from exc
     request.file_name = target.path.name
 
-    made = _make_folder(target.folder)
-    try:
+    with _folder_made(target.folder):
         seen = _download(client, target.path, file, sha, report, should_stop, ctx)
-    except BaseException:
-        if made:
-            _remove_if_empty(target.folder)
-        raise
 
     # The new weights are in place and checked; nothing below raises.
     if target.named and named is not None and named.new_base:
@@ -212,19 +209,10 @@ def _gallery(request: DownloadRequest, report, should_stop, ctx: DownloadContext
     client = ctx.make_client(should_stop)
     version = _release(client, str(info.get("id")), report, should_stop)
     wanted = stored_sha256(info)
-    if wanted:
-        file = pick_file(version, wanted)
-        if file is None:
-            raise DownloadError(FILE_GONE_ERROR)
-    else:
-        file = pick_file(version)
-        if file is None:
-            raise DownloadError(NO_FILE_ERROR)
-    if file_problem(file) == FLAGGED_REASON:
-        raise DownloadError(FLAGGED_REASON)
-    sha = file_sha256(file)
-    if not sha:
-        raise DownloadError(NO_SHA_MESSAGE)
+    file = pick_file(version, wanted)
+    if file is None:
+        raise DownloadError(FILE_GONE_ERROR if wanted else NO_FILE_ERROR)
+    sha = _usable_sha(file)
     name = file.get("name") if isinstance(file.get("name"), str) else ""
     suffix = os.path.splitext(name)[1]
     if suffix.lower() not in SUPPORTED_MODEL_EXTENSIONS:
@@ -261,42 +249,19 @@ def _new(request: DownloadRequest, report, should_stop, ctx: DownloadContext) ->
     _, suffix = civitai_name(file)
 
     if request.reference_path:
-        # The user's info file of this version, whose weights are gone: they go back under its name.
-        info_path = Path(request.reference_path)
-        info = read_json(info_path) if inside_roots(info_path, roots) else None
-        if not isinstance(info, dict) or str(info.get("id") or "") != request.version_id:
-            raise DownloadError(INFO_GONE_ERROR)
-        folder, stem = info_path.parent, info_path.name[: -len(INFO_SIDECAR_SUFFIX)]
-        if any(os.path.lexists(folder / (stem + known)) for known in SUPPORTED_MODEL_EXTENSIONS):
-            raise DownloadError(INFO_GONE_ERROR)
         name = {}
+        info_path = _info_without_weights(request, roots)
     else:
-        folder = Path(request.folder)
         name = request.new_name if _is_whole(request.new_name) else _new_name(request, model, file, report, should_stop, ctx)
-        stem = stem_of(name, precision_of(file, request.model_type))
-        if not bare_name(stem + suffix):
-            raise DownloadError(NO_NAME_ERROR)
-        if not inside_roots(folder, roots) or not (folder.is_dir() or inside_roots(folder.parent, roots)):
-            raise DownloadError(OUTSIDE_ROOTS_MESSAGE)
-        if not request.new_folder and not folder.is_dir():
-            # Renamed or removed while the request waited, by a rename for one: never made again.
-            raise DownloadError(FOLDER_GONE_ERROR.format(folder=folder.name))
-        if stem_taken(folder, stem):
-            raise DownloadError(TAKEN_ERROR.format(stem=stem))
-        info_path = folder / (stem + INFO_SIDECAR_SUFFIX)
-    target = folder / (stem + suffix)
+        info_path = _new_info_path(request, stem_of(name, precision_of(file, request.model_type)), suffix, roots)
+    target = info_path.with_name(info_path.name[: -len(INFO_SIDECAR_SUFFIX)] + suffix)
     request.file_name = target.name
     _stop_if_asked(should_stop)
 
-    made = _make_folder(folder)
-    try:
+    with _folder_made(info_path.parent):
         if not request.reference_path:
             _try_name(info_path)
         _download(client, target, file, sha, report, should_stop, ctx)
-    except BaseException:
-        if made:
-            _remove_if_empty(folder)
-        raise
 
     # The weights are in place and checked; nothing below raises.
     if not request.reference_path:
@@ -315,6 +280,33 @@ def _new(request: DownloadRequest, report, should_stop, ctx: DownloadContext) ->
 
 
 # --- the steps of a new model ----------------------------------------------------
+
+
+def _info_without_weights(request: DownloadRequest, roots: list) -> Path:
+    """The user's info file of this version, whose weights are gone: they go back under its name."""
+    info_path = Path(request.reference_path)
+    info = read_json(info_path) if inside_roots(info_path, roots) else None
+    if not isinstance(info, dict) or str(info.get("id") or "") != request.version_id:
+        raise DownloadError(INFO_GONE_ERROR)
+    folder, stem = info_path.parent, info_path.name[: -len(INFO_SIDECAR_SUFFIX)]
+    if any(os.path.lexists(folder / (stem + known)) for known in SUPPORTED_MODEL_EXTENSIONS):
+        raise DownloadError(INFO_GONE_ERROR)
+    return info_path
+
+
+def _new_info_path(request: DownloadRequest, stem: str, suffix: str, roots: list) -> Path:
+    """Where the info file of a new model goes, once its folder and its name can be used."""
+    folder = Path(request.folder)
+    if not bare_name(stem + suffix):
+        raise DownloadError(NO_NAME_ERROR)
+    if not inside_roots(folder, roots) or not (folder.is_dir() or inside_roots(folder.parent, roots)):
+        raise DownloadError(OUTSIDE_ROOTS_MESSAGE)
+    if not request.new_folder and not folder.is_dir():
+        # Renamed or removed while the request waited, by a rename for one: never made again.
+        raise DownloadError(FOLDER_GONE_ERROR.format(folder=folder.name))
+    if stem_taken(folder, stem):
+        raise DownloadError(TAKEN_ERROR.format(stem=stem))
+    return folder / (stem + INFO_SIDECAR_SUFFIX)
 
 
 def _is_whole(name: dict) -> bool:
@@ -455,12 +447,17 @@ def _picked_file(version: dict, file_id: str) -> tuple[dict, str]:
         file = pick_file(version)
         if file is None:
             raise DownloadError(NO_FILE_ERROR)
+    return file, _usable_sha(file)
+
+
+def _usable_sha(file: dict) -> str:
+    """The file's SHA-256; refused when Civitai flagged the file, or gives no hash to check it by."""
     if file_problem(file) == FLAGGED_REASON:
         raise DownloadError(FLAGGED_REASON)
     sha = file_sha256(file)
     if not sha:
         raise DownloadError(NO_SHA_MESSAGE)
-    return file, sha
+    return sha
 
 
 def _with_precision(named, version: dict, file: dict, model_type: str):
@@ -519,6 +516,18 @@ def _ai_name(request, version, file, reference, client, report, should_stop, ctx
     except Exception as exc:  # noqa: BLE001 - no AI name is not a failed download
         print(f"Civitai updater: could not name {file_name} with the AI ({exc})")
         return None
+
+
+@contextmanager
+def _folder_made(folder: Path):
+    """Make the folder a download goes to when it isn't there, and remove it again when nothing came."""
+    made = _make_folder(folder)
+    try:
+        yield
+    except BaseException:
+        if made:
+            _remove_if_empty(folder)
+        raise
 
 
 def _make_folder(folder: Path) -> bool:
@@ -616,25 +625,32 @@ def _trash_old(old: Path, new_files: list, request: DownloadRequest, ctx: Downlo
     weights, sidecars = files[0], files[1:]
     if _norm(weights) in keep:
         return  # Never the case (the new name was free); nothing of it is touched.
+    refused = _trash_weights(weights, ctx.trash)
+    if refused:  # the old version stays whole
+        request.warnings.append(NOT_BINNED.format(name=weights.name, reason=refused))
+        return
+    _trash_sidecars([path for path in sidecars if _norm(path) not in keep], ctx.trash, request.warnings)
+
+
+def _trash_weights(weights: Path, trash: Callable[[str], None]) -> str:
+    """Send a weights file to the Recycle Bin; why it is still there, or ""."""
     try:
-        ctx.trash(str(weights))
-    except Exception as exc:  # noqa: BLE001 - a warning; the old version stays whole
-        request.warnings.append(f"Could not send {weights.name} to the Recycle Bin: {_reason(exc)}")
-        return
-    if os.path.lexists(weights):
-        request.warnings.append(
-            f"Could not send {weights.name} to the Recycle Bin: {WEIGHTS_STILL_THERE}"
-        )
-        return
-    for path in sidecars:
-        if _norm(path) in keep:
-            continue
+        trash(str(weights))
+    except Exception as exc:  # noqa: BLE001 - the caller says so
+        return _reason(exc)
+    return WEIGHTS_STILL_THERE if os.path.lexists(weights) else ""
+
+
+def _trash_sidecars(paths: list, trash: Callable[[str], None], warnings: list) -> list[str]:
+    """Send the files beside deleted weights after them; the names of those that went."""
+    removed = []
+    for path in paths:
         try:
-            ctx.trash(str(path))
+            trash(str(path))
+            removed.append(path.name)
         except Exception as exc:  # noqa: BLE001 - the rest still go
-            request.warnings.append(
-                f"Could not send {path.name} to the Recycle Bin: {_reason(exc)}"
-            )
+            warnings.append(NOT_BINNED.format(name=path.name, reason=_reason(exc)))
+    return removed
 
 
 def _record(
@@ -689,24 +705,11 @@ def delete_model(
     if not files:
         return {"removed": [], "warnings": []}
     weights = files[0]
-    try:
-        trash(str(weights))
-    except Exception as exc:  # noqa: BLE001 - the card shows the reason
-        raise DownloadError(
-            f"Could not send {weights.name} to the Recycle Bin: {_reason(exc)}"
-        ) from exc
-    if os.path.lexists(weights):
-        raise DownloadError(
-            f"Could not send {weights.name} to the Recycle Bin: {WEIGHTS_STILL_THERE}"
-        )
-    removed = [weights.name]
+    refused = _trash_weights(weights, trash)
+    if refused:
+        raise DownloadError(NOT_BINNED.format(name=weights.name, reason=refused))
     warnings: list[str] = []
-    for path in files[1:]:
-        try:
-            trash(str(path))
-            removed.append(path.name)
-        except Exception as exc:  # noqa: BLE001 - the rest still go
-            warnings.append(f"Could not send {path.name} to the Recycle Bin: {_reason(exc)}")
+    removed = [weights.name, *_trash_sidecars(files[1:], trash, warnings)]
     try:
         update_check_records(
             job_manager, data_dir, remove=[str(weights)], add=[], archive_folder=archive_folder

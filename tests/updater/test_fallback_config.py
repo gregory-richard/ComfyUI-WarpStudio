@@ -63,7 +63,7 @@ class FallbackSettingsRouteTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def save(self, payload: dict) -> dict:
-        from comfy_updater.routes import _normalize_config_payload
+        from comfy_updater.routes_config import _normalize_config_payload
 
         return self.store.update(_normalize_config_payload(payload))
 

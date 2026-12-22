@@ -17,7 +17,7 @@ from comfy_updater.naming_ai import GROUP_INTRO
 from comfy_updater.new_model import tag_of
 from comfy_updater.rename_apply import apply_steps, plan
 from comfy_updater.rename_store import AnswerCache, BaseCodeStore, DecisionStore, RenameJournal
-from comfy_updater.routes import rename_status
+from comfy_updater.rename_status import rename_status
 from comfy_updater import renamer
 from comfy_updater.renamer import collect_entries, name_groups, run_dry_run
 

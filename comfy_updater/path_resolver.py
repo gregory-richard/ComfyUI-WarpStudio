@@ -139,7 +139,7 @@ def list_model_files(
                     "path": info_path,
                     "filePath": model_file_path(info_path, info),
                     "infoPath": info_path,
-                    "previewPath": _preview_path_for_info(info_path),
+                    "previewPath": preview_path_for(info_path),
                     "metadataOnly": True,
                 }
             )
@@ -191,10 +191,6 @@ def _info_stem_key(info_path: Path) -> str:
     return path_key(str(info_path.with_name(info_path.name[: -len(INFO_SIDECAR_SUFFIX)])))
 
 
-def _preview_path_for_info(info_path: Path) -> Path:
-    return preview_path_for(info_path)
-
-
 def _read_identifying_sidecar(info_path: Path, sidecar_warnings: list[dict] | None = None) -> dict | None:
     payload, error = read_json_diagnostic(info_path)
     if error and sidecar_warnings is not None:
@@ -209,7 +205,6 @@ def _read_identifying_sidecar(info_path: Path, sidecar_warnings: list[dict] | No
 def _append_sidecar_warning(warnings: list[dict], info_path: Path, error: str) -> None:
     path = str(info_path)
     if any(path_key(str(warning.get("path", ""))) == path_key(path) for warning in warnings):
-
         return
 
     messages = {
@@ -271,17 +266,9 @@ def _resolve_extra_yaml_paths(model_type: str) -> list[Path]:
     if yaml is None:
         return []
 
-    yaml_paths = _discover_extra_yaml_paths()
-    if not yaml_paths:
-        return []
-
-    acceptable_keys = set(MODEL_TYPE_TO_COMFY_KEYS.get(model_type, ()))
-    # keep legacy spelling in case a user writes "unet" in yaml
-    if model_type == "unet":
-        acceptable_keys.add("unet")
-
+    acceptable_keys = MODEL_TYPE_TO_COMFY_KEYS.get(model_type, ())
     results: list[Path] = []
-    for yaml_path in yaml_paths:
+    for yaml_path in _discover_extra_yaml_paths():
         parsed = _parse_extra_model_yaml(yaml_path)
         for key, paths in parsed.items():
             if key not in acceptable_keys:
@@ -323,17 +310,16 @@ def _parse_extra_model_yaml(yaml_path: Path) -> dict[str, list[Path]]:
     by_key: dict[str, list[Path]] = {}
     yaml_dir = yaml_path.parent
 
-    for _, conf in raw.items():
+    for conf in raw.values():
         if not isinstance(conf, dict):
             continue
 
+        base = yaml_dir
         base_path = conf.get("base_path")
         if isinstance(base_path, str) and base_path.strip():
             base = Path(base_path).expanduser()
             if not base.is_absolute():
                 base = (yaml_dir / base).resolve()
-        else:
-            base = None
 
         for key, raw_paths in conf.items():
             if key in ("base_path", "is_default"):
@@ -347,14 +333,7 @@ def _parse_extra_model_yaml(yaml_path: Path) -> dict[str, list[Path]]:
                 if not line:
                     continue
 
-                candidate = Path(line).expanduser()
-                if base is not None:
-                    candidate = (base / candidate).resolve()
-                elif not candidate.is_absolute():
-                    candidate = (yaml_dir / candidate).resolve()
-                else:
-                    candidate = candidate.resolve()
-
+                candidate = (base / Path(line).expanduser()).resolve()
                 if candidate not in key_paths:
                     key_paths.append(candidate)
 

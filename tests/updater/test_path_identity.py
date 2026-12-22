@@ -20,7 +20,7 @@ from comfy_updater.archive import list_archive_entries
 from comfy_updater.download_target import stem_taken
 from comfy_updater.model_files import missing_loras, stem_files
 from comfy_updater.model_moves import taken_name
-from comfy_updater.path_identity import path_key, same_path
+from comfy_updater.path_identity import path_key
 from comfy_updater.path_resolver import list_model_files
 from comfy_updater.rename_apply import TARGET_EXISTS, apply_steps, assign_siblings, plan, recover
 from comfy_updater.rename_folders import recheck_folder_flags
@@ -94,14 +94,11 @@ def test_path_key_is_lower_where_case_does_not_count(monkeypatch) -> None:
     monkeypatch.setattr(path_identity, "CASE_SENSITIVE", False)
     assert path_key(r"D:\Loras\Foo.safetensors") == r"d:\loras\foo.safetensors"
     assert path_key("Straße/Foo") == "Straße/Foo".lower()  # exactly lower(), not casefold()
-    assert same_path("a/Foo", "A/foo")
 
 
 def test_path_key_keeps_case_where_it_counts(monkeypatch) -> None:
     monkeypatch.setattr(path_identity, "CASE_SENSITIVE", True)
     assert path_key("/models/Foo.safetensors") == "/models/Foo.safetensors"
-    assert not same_path("a/Foo", "a/foo")
-    assert same_path("a/./Foo", "a/Foo")
 
 
 def test_the_platform_decides_the_default() -> None:

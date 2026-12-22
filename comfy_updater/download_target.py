@@ -265,15 +265,8 @@ def ai_stems(
     model: dict,
     releases: list[tuple[dict, dict]],
     *,
-    model_type: str,
     reference: Path,
-    own: tuple[str, str] | None,
-    generator,
-    decisions,
-    base_codes,
-    cache,
-    clip_name: str,
-    should_stop: Callable[[], bool],
+    **naming,
 ) -> dict[str, NamedRelease]:
     """The names of a model's releases as a dry run gives them, keyed by version id.
 
@@ -281,22 +274,11 @@ def ai_stems(
     gave the version they have, so the renamer reads a creator from it when Civitai has
     none and judges an official file by it (``release_rows``). A release gets no name when
     the renamer skips the type, the name needs a look, a new base has no code, the name is
-    the reference's own, or another release has the same name.
+    the reference's own, or another release has the same name. ``naming`` is what
+    ``release_rows`` takes besides.
     """
     rows = release_rows(
-        model_id,
-        model,
-        releases,
-        model_type=model_type,
-        folder=reference.parent,
-        stem=_reference_stem(reference),
-        own=own,
-        generator=generator,
-        decisions=decisions,
-        base_codes=base_codes,
-        cache=cache,
-        clip_name=clip_name,
-        should_stop=should_stop,
+        model_id, model, releases, folder=reference.parent, stem=_reference_stem(reference), **naming
     )
     names: dict[str, NamedRelease] = {}
     for row in rows:
@@ -324,19 +306,14 @@ def ai_stem(
     model_type: str,
     reference: Path,
     client,
-    generator,
-    decisions,
-    base_codes,
-    cache,
-    clip_name: str,
-    should_stop: Callable[[], bool],
+    **naming,
 ) -> AiName | None:
     """The new stem and base code for one release as a dry run names it, else None.
 
     None when the renamer skips the type or the name needs a look. A base with
     no code yet is no reason to look: the tag of its name, else the AI's code, is
-    used (``new_base`` says so), unless there is neither. See ``ai_stems``. A Civitai or naming-model error
-    propagates.
+    used (``new_base`` says so), unless there is neither. See ``ai_stems``, whose ``naming`` this takes
+    but ``own``. A Civitai or naming-model error propagates.
     """
     if model_type not in RENAME_TYPES:
         return None
@@ -344,18 +321,7 @@ def ai_stem(
     if not isinstance(model, dict):
         return None
     named = ai_stems(
-        model_id,
-        model,
-        [(version, file)],
-        model_type=model_type,
-        reference=reference,
-        own=None,
-        generator=generator,
-        decisions=decisions,
-        base_codes=base_codes,
-        cache=cache,
-        clip_name=clip_name,
-        should_stop=should_stop,
+        model_id, model, [(version, file)], model_type=model_type, reference=reference, own=None, **naming
     ).get(str(version["id"]))
     return AiName(named.stem, named.parts.base, named.new_base) if named else None
 

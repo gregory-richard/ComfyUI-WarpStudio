@@ -7,13 +7,13 @@ from pathlib import Path
 from comfy_updater.path_identity import path_key
 from comfy_updater.config_store import ConfigStore
 from comfy_updater.constants import CACHE_SCHEMA_VERSION
-from comfy_updater.routes import (
+from comfy_updater.routes_check import (
     _merge_check_items,
-    _normalize_archive_payload,
-    _normalize_config_payload,
     _seed_items_for_new_files,
     _seed_items_from_cache,
 )
+from comfy_updater.routes_config import _normalize_config_payload
+from comfy_updater.routes_jobs import _normalize_archive_payload
 from comfy_updater.sidecar import write_json
 from comfy_updater.updater_service import _version_date
 

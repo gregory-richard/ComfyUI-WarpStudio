@@ -27,30 +27,33 @@ from comfy_updater.model_moves import MOVE_BUSY_ERROR
 from comfy_updater.naming_ai import SYSTEM_PROMPT
 from comfy_updater.release_names import ReleaseNameStore
 from comfy_updater.rename_store import AnswerCache, BaseCodeStore, DecisionStore, RenameJournal
-from comfy_updater.routes import (
-    _PAUSE_ERRORS,
+from comfy_updater.download_requests import (
     ARCHIVE_READ_ONLY_ERROR,
-    ARCHIVE_UNREACHABLE_ERROR,
     DOWNLOAD_BUSY_ERROR,
-    DOWNLOAD_HANDOVER_ERROR,
-    DOWNLOAD_PAUSE_ERROR,
-    FILE_GONE_ERROR,
-    JOURNAL_PENDING_ERROR,
-    MODEL_DOWNLOAD_PAUSE_ERROR,
-    NAMING_MODEL_DOWNLOAD_JOB,
     REPLACE_HELD_ERROR,
     REPLACE_MOVED_ERROR,
     UNLISTED_FILE_ERROR,
-    _normalize_download_payload,
-    _register_model_action_routes,
-    _unpausable,
-    download_context,
     delete_problem,
     download_problem,
     gallery_request,
     recheck,
-    submit_download,
     updates_request,
+)
+from comfy_updater.model_moves import ARCHIVE_UNREACHABLE_ERROR, FILE_GONE_ERROR
+from comfy_updater.naming_model_download import NAMING_MODEL_DOWNLOAD_JOB
+from comfy_updater.rename_status import JOURNAL_PENDING_ERROR
+from comfy_updater.routes_jobs import (
+    _PAUSE_ERRORS,
+    DOWNLOAD_PAUSE_ERROR,
+    MODEL_DOWNLOAD_PAUSE_ERROR,
+    _unpausable,
+)
+from comfy_updater.routes_models import (
+    DOWNLOAD_HANDOVER_ERROR,
+    _normalize_download_payload,
+    _register_model_action_routes,
+    download_context,
+    submit_download,
 )
 
 
@@ -973,9 +976,9 @@ class DownloadHelperTests(_Dirs):
         stop = lambda: False  # noqa: E731
 
         with (
-            mock.patch("comfy_updater.routes.has_text_generation", return_value=False),
+            mock.patch("comfy_updater.rename_status.has_text_generation", return_value=False),
             mock.patch(
-                "comfy_updater.routes.list_naming_models", return_value=["llm/Q.safetensors"]
+                "comfy_updater.rename_status.list_naming_models", return_value=["llm/Q.safetensors"]
             ),
         ):
             ctx = download_context(config_store, "jobs", *stores, journal)
@@ -994,12 +997,12 @@ class DownloadHelperTests(_Dirs):
 
         lora_folders = {"lora": [self.folder]}
         with (
-            mock.patch("comfy_updater.routes.has_text_generation", return_value=True),
+            mock.patch("comfy_updater.rename_status.has_text_generation", return_value=True),
             mock.patch(
-                "comfy_updater.routes.list_naming_models", return_value=["llm/Q.safetensors"]
+                "comfy_updater.rename_status.list_naming_models", return_value=["llm/Q.safetensors"]
             ),
             mock.patch(
-                "comfy_updater.routes.resolve_model_roots", return_value=lora_folders
+                "comfy_updater.routes_models.resolve_model_roots", return_value=lora_folders
             ) as roots,
         ):
             ctx = download_context(config_store, "jobs", *stores, journal)
@@ -1093,10 +1096,10 @@ class DownloadRouteTests(_Dirs):
             self.release.wait(5)
 
         patches = [
-            mock.patch("comfy_updater.routes.download_one", fake_download),
-            mock.patch("comfy_updater.routes.send2trash_available", return_value=True),
-            mock.patch("comfy_updater.routes.list_naming_models", return_value=[]),
-            mock.patch("comfy_updater.routes.has_text_generation", return_value=False),
+            mock.patch("comfy_updater.routes_models.download_one", fake_download),
+            mock.patch("comfy_updater.routes_models.send2trash_available", return_value=True),
+            mock.patch("comfy_updater.rename_status.list_naming_models", return_value=[]),
+            mock.patch("comfy_updater.rename_status.has_text_generation", return_value=False),
         ]
         for patch in patches:
             patch.start()
@@ -1157,7 +1160,7 @@ class DownloadRouteTests(_Dirs):
     }
 
     def new_model(self, route: str, payload: dict, model=None):
-        with mock.patch("comfy_updater.routes.CivitaiClient.get_model", return_value=model or self.GLOW) as asked:
+        with mock.patch("comfy_updater.updater_service.CivitaiClient.get_model", return_value=model or self.GLOW) as asked:
             handler = self.routes.handlers[("POST", f"/warp-studio/updater/{route}")]
             response = asyncio.run(handler(_Request("POST", payload)))
         self.asked = asked.call_count
@@ -1166,7 +1169,7 @@ class DownloadRouteTests(_Dirs):
     def new_roots(self):
         loras = self.root / "new-loras"
         loras.mkdir(exist_ok=True)
-        patch = mock.patch("comfy_updater.routes.resolve_model_roots", return_value={"lora": [str(loras)]})
+        patch = mock.patch("comfy_updater.updater_service.resolve_model_roots", return_value={"lora": [str(loras)]})
         patch.start()
         self.addCleanup(patch.stop)
         return loras
@@ -1199,13 +1202,13 @@ class DownloadRouteTests(_Dirs):
             stops.append(should_stop)
             return None, ""
 
-        with mock.patch("comfy_updater.routes.naming_generator", generator):
+        with mock.patch("comfy_updater.routes_models.naming_generator", generator):
             self.new_model("new-model/name", {"modelId": "500", "versionId": "502", "modelType": "lora"})
         self.assertTrue(stops[0]())  # answered: whatever still asks may stop
 
     def test_a_quick_name_does_not_ask_the_naming_model(self) -> None:
         # The naming model waits behind a running workflow: the box shows Civitai's words until then.
-        with mock.patch("comfy_updater.routes.naming_generator", side_effect=AssertionError("asked")):
+        with mock.patch("comfy_updater.routes_models.naming_generator", side_effect=AssertionError("asked")):
             status, name = self.new_model(
                 "new-model/name", {"modelId": "500", "versionId": "502", "modelType": "lora", "quick": True}
             )
@@ -1308,7 +1311,7 @@ class DownloadRouteTests(_Dirs):
                 return model
 
         self.config_store.update({"apiKey": "k"})
-        with mock.patch("comfy_updater.routes.CivitaiClient", _Client):
+        with mock.patch("comfy_updater.updater_service.CivitaiClient", _Client):
             status, body = self.release_files()
         self.assertEqual(200, status, body)
         self.assertEqual(["2", "1"], [f["id"] for f in body["files"]])
@@ -1340,7 +1343,7 @@ class DownloadRouteTests(_Dirs):
                 {"id": 201, "name": "v1", "files": [weights(3, "bf16", "VA", "VAE")]},
             ],
         }
-        with mock.patch("comfy_updater.routes.CivitaiClient") as client:
+        with mock.patch("comfy_updater.updater_service.CivitaiClient") as client:
             client.return_value.get_model.return_value = model
             status, body = self.release_files()
         self.assertEqual(200, status, body)
@@ -1348,7 +1351,7 @@ class DownloadRouteTests(_Dirs):
         self.assertEqual("", body["like"])
 
     def test_release_files_only_for_a_release_the_results_offer(self) -> None:
-        with mock.patch("comfy_updater.routes.CivitaiClient") as client:
+        with mock.patch("comfy_updater.updater_service.CivitaiClient") as client:
             self.assertEqual(404, self.release_files(jobId="nope")[0])
             self.assertEqual(400, self.release_files(versionId="999")[0])
             self.assertEqual(400, self.release_files(modelId="")[0])
@@ -1364,7 +1367,7 @@ class DownloadRouteTests(_Dirs):
             def get_model(self, model_id, *, raise_on_error=False):
                 raise CivitaiRequestError("Civitai is down.", status=503)
 
-        with mock.patch("comfy_updater.routes.CivitaiClient", _Client):
+        with mock.patch("comfy_updater.updater_service.CivitaiClient", _Client):
             self.assertEqual((502, {"error": "Civitai is down."}), self.release_files())
 
     def test_the_routes_queue_follow_and_stop_downloads(self) -> None:
@@ -1556,7 +1559,7 @@ class DownloadRouteTests(_Dirs):
             (400, {"error": "That release is not one of this model's."}),
             self.post_download(versionId="999"),
         )
-        with mock.patch("comfy_updater.routes.lora_roots", return_value=[self.folder]):
+        with mock.patch("comfy_updater.routes_models.lora_roots", return_value=[self.folder]):
             self.assertEqual(
                 (404, {"error": "Its info file is gone, or its weights are already there."}),
                 self.post_download(source="gallery", name="glow.safetensors"),
@@ -1568,7 +1571,7 @@ class DownloadRouteTests(_Dirs):
     def test_a_gallery_download_is_queued_through_the_route(self) -> None:
         info = self.folder / "glow.civitai.info"
         info.write_text(json.dumps({"id": 202, "modelId": 101}), encoding="utf-8")
-        with mock.patch("comfy_updater.routes.lora_roots", return_value=[self.folder]):
+        with mock.patch("comfy_updater.routes_models.lora_roots", return_value=[self.folder]):
             status, body = self.post_download(source="gallery", name="glow.safetensors")
         self.assertEqual(200, status, body)
         self.assertEqual("gallery:glow.safetensors", body["request"]["key"])
@@ -1585,9 +1588,9 @@ class DownloadRouteTests(_Dirs):
         by_kind = roots if roots is not None else {"loras": [self.folder]}
         payload = {"name": name} if kind is None else {"name": name, "kind": kind}
         with mock.patch(
-            "comfy_updater.routes.folder_roots", side_effect=lambda k: by_kind.get(k, [])
+            "comfy_updater.routes_models.folder_roots", side_effect=lambda k: by_kind.get(k, [])
         ):
-            with mock.patch("comfy_updater.routes.send_to_trash", fake_trash):
+            with mock.patch("comfy_updater.routes_models.send_to_trash", fake_trash):
                 return self.call("POST", "/warp-studio/updater/delete-model", payload)
 
     # --- delete-file: a file the check lists ------------------------------
@@ -1599,8 +1602,8 @@ class DownloadRouteTests(_Dirs):
         def fake_trash(target: str) -> None:
             os.replace(target, bin_folder / Path(target).name)
 
-        with mock.patch("comfy_updater.routes.send_to_trash", fake_trash), mock.patch(
-            "comfy_updater.routes.resolve_model_roots", return_value={"lora": [self.folder]}
+        with mock.patch("comfy_updater.routes_models.send_to_trash", fake_trash), mock.patch(
+            "comfy_updater.updater_service.resolve_model_roots", return_value={"lora": [self.folder]}
         ):
             return self.call(
                 "POST", "/warp-studio/updater/delete-file", {"jobId": job_id, "path": path}
@@ -1688,7 +1691,7 @@ class DownloadRouteTests(_Dirs):
         self.listed_job(row)
         self.config_store.update({"archiveFolder": str(archive)})
 
-        with mock.patch("comfy_updater.routes._reachable", return_value=False):
+        with mock.patch("comfy_updater.download_requests.reachable", return_value=False):
             status, body = self.delete_file(str(info), job_id="check-2")
 
         self.assertEqual((409, ARCHIVE_UNREACHABLE_ERROR), (status, body["error"]))
@@ -1867,7 +1870,7 @@ class DownloadRouteTests(_Dirs):
         (self.folder / "glow.safetensors").write_bytes(b"x")
         for payload in (["glow.safetensors"], "glow.safetensors", 5):
             with self.subTest(payload=payload):
-                with mock.patch("comfy_updater.routes.folder_roots", return_value=[self.folder]):
+                with mock.patch("comfy_updater.routes_models.folder_roots", return_value=[self.folder]):
                     status, _body = self.call("POST", "/warp-studio/updater/delete-model", payload)
                 self.assertIn(status, (400, 404))
         for kind in (["loras"], {"loras": 1}, None):
@@ -1921,8 +1924,8 @@ class DownloadRouteTests(_Dirs):
         def refuse(path: str) -> None:
             raise OSError("in use")
 
-        with mock.patch("comfy_updater.routes.folder_roots", return_value=[self.folder]):
-            with mock.patch("comfy_updater.routes.send_to_trash", refuse):
+        with mock.patch("comfy_updater.routes_models.folder_roots", return_value=[self.folder]):
+            with mock.patch("comfy_updater.routes_models.send_to_trash", refuse):
                 status, body = self.call(
                     "POST", "/warp-studio/updater/delete-model", {"name": "glow.safetensors"}
                 )

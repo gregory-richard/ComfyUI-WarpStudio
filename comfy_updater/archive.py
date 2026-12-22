@@ -28,11 +28,19 @@ from .sidecar import model_file_path, read_data_file, write_json
 
 ARCHIVE_RESULTS_FILENAME = "archive_check.json"
 ARCHIVE_NO_MODEL_FOLDERS_ERROR = "No model folders found in the archive folder."
+ARCHIVE_OVERLAP_ERROR = "The archive folder overlaps a model folder."
 ARCHIVE_INCOMPLETE_ERROR = "The archive couldn't be read completely, so its last results were kept."
 
 
 class ArchiveListingError(OSError):
     """A folder in the archive couldn't be read, so the listing would be partial."""
+
+
+def reachable(folder: Path) -> bool:
+    try:
+        return folder.is_dir()
+    except OSError:
+        return False
 
 
 def archive_type_folders(

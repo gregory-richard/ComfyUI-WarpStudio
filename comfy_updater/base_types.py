@@ -207,19 +207,6 @@ def is_sdxl_based(base_model: str | None) -> bool:
     return found is not None and found.architecture == "SDXL"
 
 
-def lora_fits(lora_tag: str | None, model_tag: str | None) -> bool | None:
-    """Whether a LoRA of one type works on a model of another; None when either type is unknown.
-
-    True for the same type, and for a type whose LoRAs the model's type takes
-    in part (a recorded crossover, such as Pony LoRAs on SDXL).
-    """
-    lora_type = type_by_tag(lora_tag)
-    model_type = type_by_tag(model_tag)
-    if lora_type is None or model_type is None:
-        return None
-    return lora_type is model_type or lora_type.tag in model_type.lora_from
-
-
 def type_payload(base_type: BaseType | None) -> dict | None:
     """What the browser is told about a type."""
     if base_type is None:

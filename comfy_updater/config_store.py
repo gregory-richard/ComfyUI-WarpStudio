@@ -40,7 +40,28 @@ DEFAULT_CONFIG = {
     "customPaths": {model_type: [] for model_type in SUPPORTED_MODEL_TYPES},
 }
 
-_TEXT_SETTINGS = ("namingModel", "namingServerUrl", "namingServerModel", "llamaServerPath", "llamaModelPath")
+_NUMBER_RANGES = {
+    "cacheTtlMinutes": (0, 10080),
+    "requestTimeoutSeconds": (5, 300),
+    "maxRetries": (0, 10),
+    "requestDelayMs": (0, 3000),
+}
+_SWITCHES = (
+    "useComfyPaths",
+    "useExtraModelPaths",
+    "useCustomPaths",
+    "treatSidecarsAsInstalled",
+    "fallbackCivarchive",
+)
+_TEXT_SETTINGS = (
+    "namingModel",
+    "namingServerUrl",
+    "namingServerModel",
+    "llamaServerPath",
+    "llamaModelPath",
+    "fallbackOwnCreator",
+    "archiveFolder",
+)
 
 _HF_REPO_PATTERN = re.compile(r"^[A-Za-z0-9][\w.-]*(/[\w.-]+)?$")
 
@@ -91,22 +112,7 @@ class ConfigStore:
         if not isinstance(incoming, dict):
             return merged
 
-        for key in (
-            "apiKey",
-            "cacheTtlMinutes",
-            "requestTimeoutSeconds",
-            "maxRetries",
-            "requestDelayMs",
-            "useComfyPaths",
-            "useExtraModelPaths",
-            "useCustomPaths",
-            "treatSidecarsAsInstalled",
-            "matureMode",
-            *_TEXT_SETTINGS,
-            "fallbackCivarchive",
-            "fallbackOwnCreator",
-            "archiveFolder",
-        ):
+        for key in ("apiKey", "matureMode", *_NUMBER_RANGES, *_SWITCHES, *_TEXT_SETTINGS):
             if key in incoming:
                 merged[key] = incoming[key]
 
@@ -121,33 +127,22 @@ class ConfigStore:
                         if isinstance(path, str) and path.strip()
                     ]
 
-        merged["cacheTtlMinutes"] = _int_in_range(
-            merged["cacheTtlMinutes"], default=240, minimum=0, maximum=10080
-        )
-        merged["requestTimeoutSeconds"] = _int_in_range(
-            merged["requestTimeoutSeconds"], default=30, minimum=5, maximum=300
-        )
-        merged["maxRetries"] = _int_in_range(
-            merged["maxRetries"], default=4, minimum=0, maximum=10
-        )
-        merged["requestDelayMs"] = _int_in_range(
-            merged["requestDelayMs"], default=120, minimum=0, maximum=3000
-        )
-
+        for key, (minimum, maximum) in _NUMBER_RANGES.items():
+            merged[key] = _int_in_range(
+                merged[key], default=DEFAULT_CONFIG[key], minimum=minimum, maximum=maximum
+            )
+        for key in _SWITCHES:
+            merged[key] = bool(merged[key])
         if not isinstance(merged["apiKey"], str):
             merged["apiKey"] = ""
-        merged["useComfyPaths"] = bool(merged["useComfyPaths"])
-        merged["useExtraModelPaths"] = bool(merged["useExtraModelPaths"])
-        merged["useCustomPaths"] = bool(merged["useCustomPaths"])
-        merged["treatSidecarsAsInstalled"] = bool(merged["treatSidecarsAsInstalled"])
         if merged["matureMode"] not in ("show", "blur", "hide"):
             merged["matureMode"] = "show"
         for key in _TEXT_SETTINGS:
             if not isinstance(merged[key], str):
                 merged[key] = DEFAULT_CONFIG[key]
             merged[key] = merged[key].strip()
+        merged["fallbackOwnCreator"] = merged["fallbackOwnCreator"][:100]
 
-        merged["fallbackCivarchive"] = bool(merged["fallbackCivarchive"])
         hf_repos = incoming.get("fallbackHuggingFace")
         if isinstance(hf_repos, list):
             merged["fallbackHuggingFace"] = _clean_hf_repos(hf_repos)
@@ -158,12 +153,6 @@ class ConfigStore:
                 for folder in folders
                 if isinstance(folder, str) and folder.strip()
             ]
-        if not isinstance(merged["fallbackOwnCreator"], str):
-            merged["fallbackOwnCreator"] = ""
-        merged["fallbackOwnCreator"] = merged["fallbackOwnCreator"].strip()[:100]
-        if not isinstance(merged["archiveFolder"], str):
-            merged["archiveFolder"] = ""
-        merged["archiveFolder"] = merged["archiveFolder"].strip()
 
         return merged
 
