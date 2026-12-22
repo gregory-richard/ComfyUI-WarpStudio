@@ -9,6 +9,7 @@
 
 import { downloadRing, percent, recordMessage, waitingText } from "./model_actions.js";
 import { flagInfo, flagParts } from "./rename_core.js";
+import { isHttps } from "./text.js";
 import { fileSize, paidChip, sizedImage } from "./updates_card.js";
 
 export const NEW_MODEL_COPY = {
@@ -362,7 +363,7 @@ function headHtml(found, version, mature, picks, esc) {
     found.creator ? `by ${found.creator}` : "",
   ];
   const url = version?.url || found.url;
-  const title = /^https:\/\//i.test(url)
+  const title = isHttps(url)
     ? `<a class="cu-nm-title" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(found.name)}</a>`
     : `<span class="cu-nm-title">${esc(found.name)}</span>`;
   return (

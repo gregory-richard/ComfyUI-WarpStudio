@@ -4,6 +4,8 @@
 // Pure on purpose, so node can test it and rename_view.js only has to draw. A `store` here
 // is the view's state (createRenameStore), a `row` one file of the dry run.
 
+import { isHttps } from "./text.js";
+
 const NAMED = new Set(["change", "unchanged"]);
 
 const KEPT_REASONS = {
@@ -37,8 +39,6 @@ export function fileName(path) {
     .split(/[\\/]/)
     .pop();
 }
-
-export const isHttps = (url) => /^https:\/\//i.test(url || "");
 
 const lower = (text) => String(text ?? "").toLowerCase();
 const quoted = (items) => items.map((item) => `"${item}"`).join(", ");

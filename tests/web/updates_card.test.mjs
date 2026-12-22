@@ -709,7 +709,7 @@ const card = (item = makeItem(), fields, opts) => {
 
 test("updatesCardHtml: the pill, the N new tag and the names, with no line above the rows", () => {
   const out = card();
-  assert.match(out, /data-u-pill[^>]*>LoRA \| MiniMax H3 Image</);
+  assert.match(out, /data-u-pill[^>]*><span class="cu-g-ptype">LoRA \| <\/span>MiniMax H3 Image</);
   assert.match(out, /class="cu-u-new"[^>]*>2 new</);
   assert.match(out, /class="cu-g-title" title="glow lite">glow lite</);
   assert.match(out, /class="cu-g-creator" title="moss">moss</);

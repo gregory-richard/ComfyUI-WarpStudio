@@ -2,7 +2,8 @@
 // The online picture, else the file's local preview, else the holder's empty look. What to show
 // is on the row itself (data-pic, data-pic-type and data-local-path, see updates_card.js).
 
-import { CARD_COPY, PICTURE_WIDTH, THUMB_WIDTH, isHttps, sizedImage } from "./updates_card.js";
+import { isHttps } from "./text.js";
+import { CARD_COPY, PICTURE_WIDTH, THUMB_WIDTH, sizedImage } from "./updates_card.js";
 
 // Online pictures that failed to load: not asked for again.
 const deadPictures = new Set();

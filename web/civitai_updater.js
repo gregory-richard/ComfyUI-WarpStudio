@@ -28,8 +28,10 @@ import {
   cardRows,
   civitaiVersionUrl,
   openMenuHtml,
+  pillHtml,
   rowActionsHtml,
   shownAsking,
+  typeLabel,
   updatesCardHtml,
 } from "./updates_card.js";
 import { forgetDeadPictures, showCardPicture, showRowThumb } from "./card_picture.js";
@@ -333,7 +335,7 @@ function panelHtml() {
     <section id="cu-settings" class="cu-card cu-settings-card"${state.settingsOpen ? "" : " hidden"}>
       <div class="cu-settings-body">
         <div class="cu-label">Model Scope</div>
-        <div class="cu-row">${MODEL_TYPES.map((t) => `<label class="cu-chip" title="Include ${t} in jobs"><input type="checkbox" data-type="${t}"${state.scopeTypes.includes(t) ? " checked" : ""}><span>${capitalize(t)}</span></label>`).join("")}</div>
+        <div class="cu-row">${MODEL_TYPES.map((t) => `<label class="cu-chip" title="Include ${t} in jobs"><input type="checkbox" data-type="${t}"${state.scopeTypes.includes(t) ? " checked" : ""}><span>${typeLabel(t)}</span></label>`).join("")}</div>
         <div class="cu-label">Options</div>
         <label class="cu-option">
           <input id="cu-rehash" type="checkbox"${state.forceRehash ? " checked" : ""}>
@@ -347,7 +349,7 @@ function panelHtml() {
         </label>
         <div class="cu-divider"></div>
         <div class="cu-head">
-          <div class="cu-label">Resolved Roots</div>
+          <div class="cu-label">Model folders</div>
           <button id="cu-roots-toggle" class="cu-text-btn">Show</button>
         </div>
         <div id="cu-roots-summary" class="cu-roots-sum"></div>
@@ -1114,7 +1116,7 @@ const TICK_LISTS = {
   types: {
     title: "Types",
     all: () => state.facets.modelTypes,
-    label: capitalize,
+    label: typeLabel,
     ticked: () => state.filterTypes || [],
     take: (ticked) => { state.filterTypes = ticked; },
   },
@@ -1586,7 +1588,7 @@ function tellJobEnd(job, status, type, checked) {
     renderCacheInfo();
     // An archive that could not be checked is said here too, not only in the info popover.
     for (const [text, level] of checkDoneStatus(job.summary)) setStatus(text, level);
-  } else {
+  } else if (type === "scan") {
     setStatus("Scan complete");
   }
 }
@@ -1952,7 +1954,7 @@ function selectRow(row) {
   row.setAttribute("aria-current", "true");
   showCardPicture(card, row, fetchLocalPreview);
   const pill = card.querySelector("[data-u-pill]");
-  setText(pill, row.dataset.pill);
+  pill.innerHTML = pillHtml(row.dataset.pill, escapeHtml);
   pill.title = row.dataset.pill;
   state.cardSelection.set(card.dataset.cardKey, row.dataset.uRow);
 }
@@ -3118,10 +3120,6 @@ function onSettingsSaved(payload, data) {
     renderRoots();
     renderCacheInfo();
   }
-}
-
-function capitalize(str) {
-  return str.charAt(0).toUpperCase() + str.slice(1);
 }
 
 function shortDate(isoString) {

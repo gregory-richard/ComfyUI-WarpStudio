@@ -1,7 +1,8 @@
 // The full-size previews of a card, side by side over the whole page: its files' and its newest
 // release's. One box at a time.
 
-import { isHttps, paidChip } from "./updates_card.js";
+import { isHttps } from "./text.js";
+import { paidChip } from "./updates_card.js";
 
 // The open box: its element, the object URLs of its local previews, and its Escape listener.
 let box = null;

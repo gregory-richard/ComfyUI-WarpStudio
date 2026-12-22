@@ -17,6 +17,7 @@ import {
   versionKey,
   waitingText,
 } from "./model_actions.js";
+import { isHttps } from "./text.js";
 
 export const PICTURE_WIDTH = 450;
 export const THUMB_WIDTH = 64;
@@ -50,7 +51,6 @@ export const CARD_COPY = {
 };
 
 const SEP = " · ";
-export const isHttps = (url) => /^https:\/\//i.test(url || "");
 
 /* A smaller picture from Civitai's image service; any other https picture as it is. */
 export function sizedImage(url, width) {
@@ -501,6 +501,14 @@ const pillText = (item, row) => {
   return row?.base ? `${type} | ${row.base}` : type;
 };
 
+/* "LoRA | SDXL 1.0", where a narrow sidebar drops the type (.cu-g-ptype). */
+export function pillHtml(text, esc) {
+  const base = text.indexOf(" | ") + 3;
+  return base < 3
+    ? esc(text)
+    : `<span class="cu-g-ptype">${esc(text.slice(0, base))}</span>${esc(text.slice(base))}`;
+}
+
 function pictureHtml(row, esc) {
   const { url, type } = row?.picture || {};
   if (!isHttps(url))
@@ -623,7 +631,7 @@ export function updatesCardHtml(item, rows, ui, escapeHtml) {
     `<div class="cu-u-face">` +
     `<button type="button" class="cu-u-pic" data-u-pic aria-label="${esc(CARD_COPY.openPreview(title))}">` +
     `<span class="cu-g-thumb">${pictureHtml(selected, esc)}</span>` +
-    `<span class="cu-g-pills"><span class="cu-g-pill" data-u-pill title="${esc(pill)}">${esc(pill)}</span></span>` +
+    `<span class="cu-g-pills"><span class="cu-g-pill" data-u-pill title="${esc(pill)}">${pillHtml(pill, esc)}</span></span>` +
     newTagHtml(rows, esc) +
     `<span class="cu-g-info">` +
     `<span class="cu-g-by">${avatarHtml(item.modelStats?.creatorImage, creator, esc)}<span class="cu-g-creator" title="${esc(creator)}">${esc(creator)}</span></span>` +

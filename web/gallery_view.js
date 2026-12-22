@@ -49,7 +49,7 @@ import {
   setLoaderModel,
 } from "./prompt_target.js";
 import { listTargets } from "./prompt_writer_core.js";
-import { stemOf } from "./text.js";
+import { isHttps, stemOf } from "./text.js";
 
 const TYPE_KEY = "warpstudio.gallery.type";
 const ONLY_KEY = "warpstudio.gallery.onlyBase";
@@ -94,7 +94,7 @@ const initialOf = (creator) => Array.from(creator || "")[0]?.toUpperCase() ?? ""
 
 /* The creator's picture, or a disc with the initial. */
 function avatarHtml({ creatorImage, creator }, esc) {
-  return /^https:\/\//i.test(creatorImage || "")
+  return isHttps(creatorImage)
     ? `<img class="cu-g-avatar" src="${esc(creatorImage)}" alt="" loading="lazy" decoding="async">`
     : `<span class="cu-g-avatar">${esc(initialOf(creator))}</span>`;
 }

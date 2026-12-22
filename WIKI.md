@@ -2940,7 +2940,7 @@ usually originate from other custom nodes using old APIs. They are not automatic
 #### The panel finds no models
 
 1. Verify selected model types.
-2. Verify the effective root counts under `Resolved Roots` in the panel's settings and click `Show`.
+2. Verify the effective root counts under `Model folders` in the panel's settings and click `Show`.
 3. Check the path source toggles under **Civitai Path Sources**.
 4. Add custom paths under **Civitai Custom Paths**.
 5. Re-run scan/check.

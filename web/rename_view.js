@@ -9,10 +9,11 @@
 import {
   baseCodeEntries, canEditName, canRemoveDuplicates, canSelect, cardIdOf, cardInfo, count, deleteKeys, duplicateKeys,
   editPayload, fileHints, fileName, filterRows, folderMoveText, folderMoves, foundLink, groupCards, hasClash, isFound,
-  isHttps, isRemoving, keepUnticked, modelCards, nameDiff, perFileUnticked, plural, removalMarks, replaceRows,
+  isRemoving, keepUnticked, modelCards, nameDiff, perFileUnticked, plural, removalMarks, replaceRows,
   restoreSelection, rowFacets, selectedKeys, selectionState, setRows, shownRows, tagChoiceText, tagPayload,
 } from "./rename_core.js";
 import { carryOverStorage } from "./storage_migration.js";
+import { isHttps } from "./text.js";
 import { typeLabel } from "./updates_card.js";
 
 /* Before any key below is read: keep the choices made under Civitai Updater. */
