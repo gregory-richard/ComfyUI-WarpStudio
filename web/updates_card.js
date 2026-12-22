@@ -771,15 +771,6 @@ export const UPDATES_CARD_CSS = `
       color: var(--cu-ash);
     }
 
-    .cu-u-face .cu-g-vitem[aria-disabled="true"] {
-      opacity: 0.45;
-      cursor: not-allowed;
-    }
-
-    .cu-u-face .cu-g-vitem[aria-disabled="true"]:hover {
-      background: none;
-    }
-
     /* Download's file list. It hangs from the button on the page itself, over the card
        (whose rows are clipped), so it carries the panel's colours with it. */
     .cu-u-fpop {
@@ -835,11 +826,13 @@ export const UPDATES_CARD_CSS = `
       color: var(--cu-moss);
     }
 
+    .cu-u-face .cu-g-vitem[aria-disabled="true"],
     .cu-u-fpop .cu-g-vitem[aria-disabled="true"] {
       opacity: 0.45;
       cursor: not-allowed;
     }
 
+    .cu-u-face .cu-g-vitem[aria-disabled="true"]:hover,
     .cu-u-fpop .cu-g-vitem[aria-disabled="true"]:hover {
       background: none;
     }
@@ -878,7 +871,6 @@ export const UPDATES_CARD_CSS = `
       overflow: hidden;
       text-overflow: ellipsis;
     }
-
 
     .cu-u-rows {
       flex: 1 1 auto;
@@ -1021,11 +1013,6 @@ export const UPDATES_CARD_CSS = `
 
     .cu-u-dot[data-role="saved"] {
       border-color: #b7b4bd;
-    }
-
-    .cu-u-dot[data-role="metadata"],
-    .cu-u-dot[data-role="found"] {
-      border-color: var(--cu-dust);
     }
 
     .cu-u-dot[data-role="downloaded"] {
