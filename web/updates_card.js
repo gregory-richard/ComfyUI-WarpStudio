@@ -50,7 +50,7 @@ export const CARD_COPY = {
 };
 
 const SEP = " · ";
-const isHttps = (url) => /^https:\/\//i.test(url || "");
+export const isHttps = (url) => /^https:\/\//i.test(url || "");
 
 /* A smaller picture from Civitai's image service; any other https picture as it is. */
 export function sizedImage(url, width) {
@@ -249,48 +249,46 @@ function fileSlot(item, v) {
   };
 }
 
+/* What a release's row and a file's have in common. */
+const rowOf = (item, v) => ({
+  base: v.baseModel || "",
+  date: v.versionDate || v.publishedAt || "",
+  picture: {
+    url: v.previewUrl || item.previewUrl || "",
+    type: (v.previewUrl ? v.previewType : item.previewType) || "",
+  },
+  version: v,
+});
+
 function releaseRow(item, v, hidden) {
   const name = v.rowName || v.versionName || "?";
   return {
+    ...rowOf(item, v),
     key: `v:${v.versionId}`,
     kind: hidden ? "hidden" : "new",
     role: hidden ? "hidden" : "new",
     label: hidden ? CARD_COPY.notInterested : "New",
     name,
     nameTitle: v.fileStem || name,
-    base: v.baseModel || "",
-    date: v.versionDate || v.publishedAt || "",
-    picture: {
-      url: v.previewUrl || item.previewUrl || "",
-      type: (v.previewUrl ? v.previewType : item.previewType) || "",
-    },
     localPath: "",
     issue: false,
-    version: v,
     slot: releaseSlot(item, v, hidden),
   };
 }
 
 function fileRow(item, v) {
-  const path = v.filePath || v.modelPath || "";
   const { role, label } = rowLabel(v);
-  const name = v.rowName || v.versionName || fileStemOf(path) || "?";
+  const name = v.rowName || v.versionName || fileStemOf(v.filePath || v.modelPath) || "?";
   return {
+    ...rowOf(item, v),
     key: `f:${String(v.modelPath || "").toLowerCase()}`,
     kind: v.deleted ? "deleted" : v.archived ? "archive" : "drive",
     role,
     label,
     name,
     nameTitle: v.fileName || name,
-    base: v.baseModel || "",
-    date: v.versionDate || v.publishedAt || "",
-    picture: {
-      url: v.previewUrl || item.previewUrl || "",
-      type: (v.previewUrl ? v.previewType : item.previewType) || "",
-    },
-    localPath: v.hasLocalPreview && !v.archived ? v.modelPath || "" : "",
+    localPath: (v.hasLocalPreview && !v.archived && v.modelPath) || "",
     issue: Boolean(rowIssue(v)),
-    version: v,
     slot: fileSlot(item, v),
   };
 }
@@ -328,56 +326,44 @@ export function pickRowKey(rows, remembered, mode) {
   return rows.some((r) => r.key === remembered) ? remembered : defaultRowKey(rows, mode);
 }
 
+const rowDate = (row, { formatDate }) => (row.date && formatDate ? formatDate(row.date) : row.date);
+
+/* What a paid release costs, "" for any other row. */
+function rowPrice(row, { now, formatDate }) {
+  if (row.kind !== "new" || !row.slot.paid) return "";
+  return paidChip({ ...row.version, paid: row.slot.paidKind }, { now, formatDate })?.short ?? "";
+}
+
 /* Everything a row's status line could say: where the version is. It is the line's
    tooltip; the line itself shows the status, the date and rowMore. */
-export function infoLine(
-  row,
-  { mode = "updates", drive = "", formatDate = (iso) => iso, now, archiveOffline = false } = {}
-) {
-  if (mode === "issues" && row.issue) return issueMessage(row.version);
-  const date = row.date ? formatDate(row.date) : "";
-  let head = row.label;
-  let tail = "";
-  if (row.kind === "new") {
-    const chip = row.slot.paid
-      ? paidChip({ ...row.version, paid: row.slot.paidKind }, { now, formatDate })
-      : null;
-    tail = chip ? chip.short : CARD_COPY.notDownloaded;
-  } else if (row.kind === "hidden") {
-    tail = CARD_COPY.notDownloaded;
-  } else if (row.kind === "archive") {
-    // Civitai no longer having it is said first; where it is, after.
-    const problem = archivedProblem(row.version);
-    head = problem ? row.label : "Archived";
-    const where = drive ? `on ${drive}` : "";
-    tail = [
-      problem ? [CARD_COPY.archived, where].filter(Boolean).join(" ") : where,
-      archiveOffline ? CARD_COPY.offline(drive) : "",
-      problem ? issueMessage(row.version) : "",
-    ]
-      .filter(Boolean)
-      .join(SEP);
-  } else {
-    tail = row.version.fileName || fileName(row.version.filePath || row.version.modelPath);
+export function infoLine(row, ui = {}) {
+  if (ui.mode === "issues" && row.issue) return issueMessage(row.version);
+  // Civitai no longer having an archived version is said first; where it is, after.
+  const plainArchive = row.kind === "archive" && !archivedProblem(row.version);
+  const head = plainArchive ? "Archived" : row.label;
+  return [head, rowDate(row, ui), ...whereItIs(row, ui)].filter(Boolean).join(SEP);
+}
+
+function whereItIs(row, ui) {
+  if (row.kind === "new") return [rowPrice(row, ui) || CARD_COPY.notDownloaded];
+  if (row.kind === "hidden") return [CARD_COPY.notDownloaded];
+  if (row.kind !== "archive") {
+    return [row.version.fileName || fileName(row.version.filePath || row.version.modelPath)];
   }
-  return [head, date, tail].filter(Boolean).join(SEP);
+  const where = ui.drive ? `on ${ui.drive}` : "";
+  const offline = ui.archiveOffline ? CARD_COPY.offline(ui.drive) : "";
+  if (!archivedProblem(row.version)) return [where, offline];
+  return [`${CARD_COPY.archived} ${where}`.trim(), offline, issueMessage(row.version)];
 }
 
 /* What a row's status line adds after the date: the price of a paid release, or in
    Issues the issue itself; on an archived row, that its drive is offline, or that it
    is archived when its status word is a problem. The status word already says the rest. */
-function rowMore(
-  row,
-  { mode = "updates", formatDate = (iso) => iso, now, drive = "", archiveOffline = false } = {}
-) {
-  if (mode === "issues" && row.issue) return issueMessage(row.version);
-  if (row.kind === "archive") {
-    if (archiveOffline) return CARD_COPY.notConnected(drive);
-    return archivedProblem(row.version) ? CARD_COPY.archived : "";
-  }
-  if (row.kind !== "new" || !row.slot.paid) return "";
-  const chip = paidChip({ ...row.version, paid: row.slot.paidKind }, { now, formatDate });
-  return chip ? chip.short : "";
+function rowMore(row, ui) {
+  if (ui.mode === "issues" && row.issue) return issueMessage(row.version);
+  if (row.kind !== "archive") return rowPrice(row, ui);
+  if (ui.archiveOffline) return CARD_COPY.notConnected(ui.drive);
+  return archivedProblem(row.version) ? CARD_COPY.archived : "";
 }
 
 // --- the slot ------------------------------------------------------------------------
@@ -392,150 +378,120 @@ export function shownAsking(slot, asking, ui) {
 const cell = (inner = "") => `<span class="cu-u-cell">${inner}</span>`;
 
 /* An icon button whose tooltip says more than its screen-reader name. */
-const button = (icon, title, label, attrs = "", extraClass = "") =>
-  iconButton(icon, title, attrs, extraClass).replace(
-    `aria-label="${title}"`,
-    `aria-label="${label}"`
-  );
+const button = (icon, title, label, attrs = "") =>
+  iconButton(icon, title, attrs).replace(`aria-label="${title}"`, `aria-label="${label}"`);
 
 const glyph = (name, title, extraClass = "") =>
   `<span class="cu-dl-icon${extraClass}" title="${title}"><i class="pi ${name}" aria-hidden="true"></i></span>`;
 
 /* The two cells of a version row's action slot: always two, so no row ever changes width. */
 export function rowActionsHtml(slot, record, ui, escapeHtml) {
-  const esc = escapeHtml;
-  const two = (first, second) => cell(first) + cell(second);
-  if (!slot || slot.kind === "none") return two("", "");
-  const state = slotState(record);
-  const path = ` data-path="${esc(slot.path || "")}"`;
-  // The release's file list is on its way: Download (or Retry) spins until it is in.
-  const listing = () => slot.kind === "release" && Boolean(ui?.listing?.has?.(slot.dlKey));
-  const listingSpinner = () =>
-    iconButton("pi-spin pi-spinner", CARD_COPY.listing, ' aria-busy="true" disabled');
-  // While the archive drive is offline, what needs it stays in place but can't be pressed:
-  // it keeps its name, and its tooltip says why it waits.
-  const offline = Boolean(ui?.archiveOffline);
-  const waiting = (icon, label) =>
-    button(icon, esc(CARD_COPY.offline(ui?.drive)), label, ' aria-disabled="true" data-offline');
+  const [first, second] = actionCells(slot, record, ui ?? {}, escapeHtml);
+  return cell(first) + cell(second);
+}
 
-  const hideCell = () => {
-    const attrs = (action) =>
-      ` data-hide-action="${action}" data-model-id="${esc(slot.modelId || "")}" data-version-id="${esc(slot.versionId || "")}"`;
-    return slot.hidden
-      ? iconButton("pi-eye", CARD_COPY.showAgain, attrs("show"))
-      : iconButton("pi-eye-slash", CARD_COPY.notInterested, attrs("hide"));
-  };
-  const downloadCell = () => {
-    if (slot.paid) {
-      const chip = paidChip(
-        { paid: slot.paidKind, paidUntil: slot.paidUntil },
-        { now: ui?.now, formatDate: ui?.formatDate }
-      );
-      const title = esc(chip?.title || COPY.earlyAccess);
-      return `<span class="cu-u-buzz" data-paid="${esc(slot.paidKind)}" role="img" title="${title}" aria-label="${title}"><i class="pi pi-bolt" aria-hidden="true"></i></span>`;
-    }
-    if (listing()) return listingSpinner();
-    return button("pi-download", COPY.downloadTitle, COPY.download, ' data-dl-action="download"');
-  };
-  const deleteCell = () => {
-    if (!ui?.canTrash || !slot.canDelete) return "";
-    const own = ` data-row-action="delete"${path}`;
-    if (ui.asking === "deleting") {
-      return iconButton("pi-spin pi-spinner", COPY.deleting, `${own} data-deleting disabled`);
-    }
-    if (offline && slot.place === "archive") return waiting("pi-trash", COPY.delete);
-    if (ui.asking === "confirming") {
-      const ask = esc(
-        slot.place === "archive" ? CARD_COPY.deleteArchivedConfirmTitle : COPY.deleteConfirmTitle
-      );
-      return iconButton("pi-trash", ask, `${own} data-confirm`);
-    }
-    const title = esc(
-      slot.place === "archive" ? CARD_COPY.deleteArchivedTitle : COPY.deleteTitleFor("version")
-    );
-    return button("pi-trash", title, COPY.delete, own);
-  };
-  const moveCell = () => {
-    if (!ui?.archiveSet || !ui?.canTrash || !slot.canMove) return "";
-    if (offline) {
-      return slot.place === "archive"
-        ? waiting("pi-undo", CARD_COPY.unarchive)
-        : waiting("pi-box", CARD_COPY.archive);
-    }
-    return slot.place === "archive"
-      ? button(
-          "pi-undo",
-          CARD_COPY.unarchiveTitle,
-          CARD_COPY.unarchive,
-          ` data-row-action="unarchive"${path}`
-        )
-      : button(
-          "pi-box",
-          CARD_COPY.archiveTitle,
-          CARD_COPY.archive,
-          ` data-row-action="archive"${path}`
-        );
-  };
-  // The first cell and the second of a slot with nothing running.
+function actionCells(slot, record, ui, esc) {
+  if (!slot || slot.kind === "none") return ["", ""];
+  const release = slot.kind === "release";
+  // A slot with nothing running.
   const resting = () =>
-    slot.kind === "release" ? [downloadCell(), hideCell()] : [deleteCell(), moveCell()];
+    release
+      ? [downloadCell(slot, ui, esc), hideCell(slot, esc)]
+      : [deleteCell(slot, ui, esc), moveCell(slot, ui, esc)];
+  const stop = (icon, title) =>
+    iconButton(icon, title, ` data-dl-action="stop" data-request-id="${esc(record.id)}"`);
 
-  if (state === "waiting") {
-    const reason = esc(waitingText(record) || COPY.waiting);
-    return two(
-      glyph("pi-clock", reason),
-      iconButton(
-        "pi-times",
-        COPY.cancel,
-        ` data-dl-action="stop" data-request-id="${esc(record.id)}"`
-      )
-    );
-  }
-  if (state === "downloading") {
-    return two(
-      downloadRing(percent(record)),
-      iconButton(
-        "pi-stop-circle",
-        COPY.stop,
-        ` data-dl-action="stop" data-request-id="${esc(record.id)}"`
-      )
-    );
-  }
-  if (state === "done") {
-    const warning = (record?.warnings || []).join(" ");
-    // A move that kept both copies leaves the file where it was: it keeps its buttons,
-    // and the warning shows in place of its name.
-    if (warning && slot.kind === "file") {
-      const [first, second] = resting();
-      return two(first, second);
+  switch (slotState(record)) {
+    case "waiting":
+      return [
+        glyph("pi-clock", esc(waitingText(record) || COPY.waiting)),
+        stop("pi-times", COPY.cancel),
+      ];
+    case "downloading":
+      return [downloadRing(percent(record)), stop("pi-stop-circle", COPY.stop)];
+    case "done": {
+      const warning = (record.warnings || []).join(" ");
+      // A move that kept both copies leaves the file where it was: it keeps its buttons,
+      // and the warning shows in place of its name.
+      if (warning && slot.kind === "file") return resting();
+      if (warning) return [glyph("pi-exclamation-triangle", esc(warning), " is-warn"), ""];
+      const done = record.kind === "move" ? CARD_COPY.moved : COPY.downloaded;
+      return [glyph("pi-check", done, " is-done"), ""];
     }
-    return two(
-      warning
-        ? glyph("pi-exclamation-triangle", esc(warning), " is-warn")
-        : glyph(
-            "pi-check",
-            record?.kind === "move" ? CARD_COPY.moved : COPY.downloaded,
-            " is-done"
-          ),
-      ""
-    );
+    case "error":
+      return release
+        ? [fetchButton(slot, ui, "pi-refresh", COPY.retry, COPY.retry), hideCell(slot, esc)]
+        : [deleteCell(slot, ui, esc), retryMoveCell(slot, record, ui, esc)];
+    default:
+      return resting();
   }
-  if (state === "error") {
-    const retry = (attrs) => button("pi-refresh", COPY.retry, COPY.retry, attrs);
-    if (slot.kind === "release") {
-      return two(listing() ? listingSpinner() : retry(' data-dl-action="download"'), hideCell());
-    }
-    const action =
-      record?.to === "drive" || (record?.to !== "archive" && slot.place === "archive")
-        ? "unarchive"
-        : "archive";
-    return two(
-      deleteCell(),
-      offline ? waiting("pi-refresh", COPY.retry) : retry(` data-row-action="${action}"${path}`)
-    );
+}
+
+/* Download or Retry. While the release's file list is on its way, it spins. */
+function fetchButton(slot, ui, icon, title, label) {
+  if (ui.listing?.has(slot.dlKey)) {
+    return iconButton("pi-spin pi-spinner", CARD_COPY.listing, ' aria-busy="true" disabled');
   }
-  const [first, second] = resting();
-  return two(first, second);
+  return button(icon, title, label, ' data-dl-action="download"');
+}
+
+function downloadCell(slot, ui, esc) {
+  if (!slot.paid) return fetchButton(slot, ui, "pi-download", COPY.downloadTitle, COPY.download);
+  const chip = paidChip({ paid: slot.paidKind, paidUntil: slot.paidUntil }, ui);
+  const title = esc(chip?.title || COPY.earlyAccess);
+  return `<span class="cu-u-buzz" data-paid="${esc(slot.paidKind)}" role="img" title="${title}" aria-label="${title}"><i class="pi pi-bolt" aria-hidden="true"></i></span>`;
+}
+
+function hideCell(slot, esc) {
+  const [icon, title, action] = slot.hidden
+    ? ["pi-eye", CARD_COPY.showAgain, "show"]
+    : ["pi-eye-slash", CARD_COPY.notInterested, "hide"];
+  return iconButton(
+    icon,
+    title,
+    ` data-hide-action="${action}" data-model-id="${esc(slot.modelId || "")}" data-version-id="${esc(slot.versionId || "")}"`
+  );
+}
+
+const rowAction = (action, slot, esc) =>
+  ` data-row-action="${action}" data-path="${esc(slot.path || "")}"`;
+
+/* While the archive drive is offline, what needs it stays in place but can't be pressed:
+   it keeps its name, and its tooltip says why it waits. */
+const offlineButton = (icon, label, ui, esc) =>
+  button(icon, esc(CARD_COPY.offline(ui.drive)), label, ' aria-disabled="true" data-offline');
+
+function deleteCell(slot, ui, esc) {
+  if (!ui.canTrash || !slot.canDelete) return "";
+  const archived = slot.place === "archive";
+  const attrs = rowAction("delete", slot, esc);
+  if (ui.asking === "deleting") {
+    return iconButton("pi-spin pi-spinner", COPY.deleting, `${attrs} data-deleting disabled`);
+  }
+  if (archived && ui.archiveOffline) return offlineButton("pi-trash", COPY.delete, ui, esc);
+  if (ui.asking === "confirming") {
+    const ask = archived ? CARD_COPY.deleteArchivedConfirmTitle : COPY.deleteConfirmTitle;
+    return iconButton("pi-trash", esc(ask), `${attrs} data-confirm`);
+  }
+  const title = archived ? CARD_COPY.deleteArchivedTitle : COPY.deleteTitleFor("version");
+  return button("pi-trash", esc(title), COPY.delete, attrs);
+}
+
+function moveCell(slot, ui, esc) {
+  if (!ui.archiveSet || !ui.canTrash || !slot.canMove) return "";
+  const [icon, title, label, action] =
+    slot.place === "archive"
+      ? ["pi-undo", CARD_COPY.unarchiveTitle, CARD_COPY.unarchive, "unarchive"]
+      : ["pi-box", CARD_COPY.archiveTitle, CARD_COPY.archive, "archive"];
+  if (ui.archiveOffline) return offlineButton(icon, label, ui, esc);
+  return button(icon, title, label, rowAction(action, slot, esc));
+}
+
+function retryMoveCell(slot, record, ui, esc) {
+  if (ui.archiveOffline) return offlineButton("pi-refresh", COPY.retry, ui, esc);
+  const to = record.to || (slot.place === "archive" ? "drive" : "archive");
+  const action = to === "drive" ? "unarchive" : "archive";
+  return button("pi-refresh", COPY.retry, COPY.retry, rowAction(action, slot, esc));
 }
 
 // --- the card ------------------------------------------------------------------------
@@ -589,29 +545,26 @@ function statsHtml(raw, esc) {
   };
 }
 
+function nameHtml(row, ui, esc) {
+  if (row.kind !== "drive" && row.kind !== "archive") {
+    return `<span class="cu-u-name" title="${esc(row.nameTitle)}">${esc(row.name)}</span>`;
+  }
+  const path = row.version.filePath || row.version.modelPath || "";
+  const title = ui.copyTitle ? ui.copyTitle(path) : path;
+  return `<span class="cu-u-name cu-copy-path" data-path="${esc(path)}" title="${esc(title)}">${esc(row.name)}</span>`;
+}
+
 function rowHtml(item, row, ui, esc) {
-  const record = ui.records?.get(row.slot.dlKey);
+  const { slot } = row;
+  const record = ui.records?.get(slot.dlKey);
   const view = rowDownloadView(record);
-  const filePath = row.version.filePath || row.version.modelPath || "";
-  const copyable = row.kind === "drive" || row.kind === "archive";
-  const name = copyable
-    ? `<span class="cu-u-name cu-copy-path" data-path="${esc(filePath)}" title="${esc(ui.copyTitle ? ui.copyTitle(filePath) : filePath)}">${esc(row.name)}</span>`
-    : `<span class="cu-u-name" title="${esc(row.nameTitle)}">${esc(row.name)}</span>`;
   const failure = view.failure || view.warning;
-  const info = infoLine(row, ui);
+  const date = rowDate(row, ui);
   const more = rowMore(row, ui);
   const selected = row.key === ui.selectedKey ? ' aria-current="true"' : "";
-  const slot = esc(JSON.stringify(row.slot));
   // The panel keeps each file's Delete question by path; a row needs only its own.
-  const asking = shownAsking(
-    row.slot,
-    ui.asking instanceof Map
-      ? (row.slot.kind === "file" && ui.asking.get(row.slot.path)) || ""
-      : ui.asking || "",
-    ui
-  );
-  const slotUi = { ...ui, asking };
-  const date = row.date ? (ui.formatDate ? ui.formatDate(row.date) : row.date) : "";
+  const asked = (slot.kind === "file" && ui.asking?.get(slot.path)) || "";
+  const asking = shownAsking(slot, asked, ui);
   return (
     `<div class="cu-u-row" role="listitem" tabindex="0" data-u-row="${esc(row.key)}"` +
     ` data-pic="${esc(row.picture.url)}" data-pic-type="${esc(row.picture.type)}"` +
@@ -623,15 +576,28 @@ function rowHtml(item, row, ui, esc) {
     `<span class="cu-u-dot" data-role="${esc(row.role)}" aria-hidden="true"></span></span>` +
     // The name, and under it the status in words and the date: every row says both.
     // Nothing sits above the rows, so a paid release's price and an issue go here too.
-    `<span class="cu-u-main">${name}<span class="cu-u-fail"${failure ? ` title="${esc(failure)}"` : ""}>${esc(failure)}</span>` +
-    `<span class="cu-u-sub" title="${esc(info)}"><span class="cu-u-lb" data-role="${esc(row.role)}">${esc(row.label)}</span>` +
+    `<span class="cu-u-main">${nameHtml(row, ui, esc)}<span class="cu-u-fail"${failure ? ` title="${esc(failure)}"` : ""}>${esc(failure)}</span>` +
+    `<span class="cu-u-sub" title="${esc(infoLine(row, ui))}"><span class="cu-u-lb" data-role="${esc(row.role)}">${esc(row.label)}</span>` +
     `${date ? `<span class="cu-u-date"> · ${esc(date)}</span>` : ""}` +
     `${more ? `<span class="cu-u-more"> · ${esc(more)}</span>` : ""}</span>` +
     // Delete's question, in words: it takes the status line while it is asked.
     `<span class="cu-u-ask">${esc(CARD_COPY.deleteAsk)}</span></span>` +
-    `<span class="cu-dl cu-u-acts" data-dl-key="${esc(row.slot.dlKey)}" data-slot="${slot}">${rowActionsHtml(row.slot, record, slotUi, esc)}</span>` +
+    `<span class="cu-dl cu-u-acts" data-dl-key="${esc(slot.dlKey)}" data-slot="${esc(JSON.stringify(slot))}">${rowActionsHtml(slot, record, { ...ui, asking }, esc)}</span>` +
     `</div>`
   );
+}
+
+function avatarHtml(image, creator, esc) {
+  return isHttps(image)
+    ? `<img class="cu-g-avatar" src="${esc(image)}" alt="" loading="lazy" decoding="async">`
+    : `<span class="cu-g-avatar">${esc(Array.from(creator)[0]?.toUpperCase() ?? "")}</span>`;
+}
+
+function newTagHtml(rows, esc) {
+  const fresh = rows.filter((r) => r.kind === "new").length;
+  if (fresh < 2) return "";
+  const text = esc(CARD_COPY.newTag(fresh));
+  return `<span class="cu-u-new" title="${text}">${text}</span>`;
 }
 
 /* The inner HTML of an Updates or Issues card; the panel makes the <article>. */
@@ -646,17 +612,8 @@ export function updatesCardHtml(item, rows, ui, escapeHtml) {
     fileStemOf(item.localVersions?.[0]?.filePath || item.localVersions?.[0]?.modelPath) ||
     "?";
   const creator = item.creator || item.creatorName || "";
-  const stats = item.modelStats;
-  const avatar = isHttps(stats?.creatorImage)
-    ? `<img class="cu-g-avatar" src="${esc(stats.creatorImage)}" alt="" loading="lazy" decoding="async">`
-    : `<span class="cu-g-avatar">${esc(Array.from(creator)[0]?.toUpperCase() ?? "")}</span>`;
-  const { numbers, likes } = statsHtml(stats, esc);
+  const { numbers, likes } = statsHtml(item.modelStats, esc);
   const pill = pillText(item, selected);
-  const fresh = rows.filter((r) => r.kind === "new").length;
-  const tag =
-    fresh > 1
-      ? `<span class="cu-u-new" title="${esc(CARD_COPY.newTag(fresh))}">${esc(CARD_COPY.newTag(fresh))}</span>`
-      : "";
   // One icon on the picture; pressed, it offers Explorer and Civitai for the version shown.
   const modelUrl = isHttps(item.modelUrl) ? item.modelUrl : "";
   const link = `<button type="button" class="cu-g-open" data-u-open data-model-url="${esc(modelUrl)}" aria-haspopup="true" aria-expanded="false" title="${CARD_COPY.open}" aria-label="${esc(CARD_COPY.openFor(title))}">↗</button>`;
@@ -667,9 +624,9 @@ export function updatesCardHtml(item, rows, ui, escapeHtml) {
     `<button type="button" class="cu-u-pic" data-u-pic aria-label="${esc(CARD_COPY.openPreview(title))}">` +
     `<span class="cu-g-thumb">${pictureHtml(selected, esc)}</span>` +
     `<span class="cu-g-pills"><span class="cu-g-pill" data-u-pill title="${esc(pill)}">${esc(pill)}</span></span>` +
-    tag +
+    newTagHtml(rows, esc) +
     `<span class="cu-g-info">` +
-    `<span class="cu-g-by">${avatar}<span class="cu-g-creator" title="${esc(creator)}">${esc(creator)}</span></span>` +
+    `<span class="cu-g-by">${avatarHtml(item.modelStats?.creatorImage, creator, esc)}<span class="cu-g-creator" title="${esc(creator)}">${esc(creator)}</span></span>` +
     `<span class="cu-g-title" title="${esc(title)}">${esc(title)}</span>` +
     `<span class="cu-g-foot"><span class="cu-g-stats">${numbers}</span>${likes}</span>` +
     `</span></button>${link}</div>` +
