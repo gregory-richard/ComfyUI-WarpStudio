@@ -1,6 +1,16 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { fieldStyles, listEntries, listField, listSetting, pathField } from "./settings_fields.js";
+import { fieldStyles } from "./settings_fields.js";
+import {
+  HIDDEN_KEY,
+  MEDIUM_SETTINGS,
+  SETTINGS,
+  WIDE_SETTINGS,
+  configFromSettings,
+  localAiText,
+  settingDefinitions,
+  settingsFromConfig,
+} from "./panel_settings.js";
 import { renderRenameView, createRenameStore, namingModelChoices, RENAME_JOB_TYPES } from "./rename_view.js";
 import { renderGalleryView } from "./gallery_view.js";
 import { statusRowView } from "./status_row.js";
@@ -14,21 +24,18 @@ import {
   rowDownloadView,
 } from "./model_actions.js";
 import {
-  CARD_COPY,
-  PICTURE_WIDTH,
-  THUMB_WIDTH,
   archiveDriveLabel,
   cardRows,
   civitaiVersionUrl,
-  fileMenuHtml,
   openMenuHtml,
-  paidChip,
   pickRowKey,
   rowActionsHtml,
   shownAsking,
-  sizedImage,
   updatesCardHtml,
 } from "./updates_card.js";
+import { forgetDeadPictures, showCardPicture, showRowThumb } from "./card_picture.js";
+import { closeFileMenu, openFileMenu } from "./file_menu.js";
+import { openLightbox } from "./lightbox.js";
 import { CATEGORY_LABELS, NO_CATEGORY, galleryOnlyBases, matureNotice } from "./gallery_core.js";
 import { archiveResult, checkDoneStatus } from "./check_results.js";
 import { infoHtml, menuHtml, moreMenuItems, savedArchiveFolder, toolbarHtml, updateToolbar, wireToolbar } from "./panel_toolbar.js";
@@ -49,60 +56,6 @@ const POLL_MS = 800;
 const QUIET_RELOAD_MS = 3000;
 const RETRY_MS = 5000;
 const ETA_SMOOTHING = 0.25;
-
-const SETTINGS = {
-  apiKey: "WarpStudio.Updater.APIKey",
-  cacheTtlMinutes: "WarpStudio.Updater.CacheTtlMinutes",
-  requestTimeoutSeconds: "WarpStudio.Updater.RequestTimeoutSeconds",
-  maxRetries: "WarpStudio.Updater.MaxRetries",
-  requestDelayMs: "WarpStudio.Updater.RequestDelayMs",
-  treatSidecarsAsInstalled: "WarpStudio.Updater.TreatSidecarsAsInstalled",
-  useComfyPaths: "WarpStudio.Updater.PathSources.UseComfy",
-  useExtraModelPaths: "WarpStudio.Updater.PathSources.UseExtraModelPaths",
-  useCustomPaths: "WarpStudio.Updater.PathSources.UseCustom",
-  archiveFolder: "WarpStudio.Updater.ArchiveFolder",
-  customCheckpoint: "WarpStudio.Updater.CustomPaths.Checkpoint",
-  customLora: "WarpStudio.Updater.CustomPaths.Lora",
-  customVae: "WarpStudio.Updater.CustomPaths.VAE",
-  customUnet: "WarpStudio.Updater.CustomPaths.UNet",
-  customEmbedding: "WarpStudio.Updater.CustomPaths.Embedding",
-  matureMode: "WarpStudio.Updater.MatureContent",
-  namingModel: "WarpStudio.Updater.NamingModel",
-  namingServerUrl: "WarpStudio.Updater.NamingServer.Address",
-  namingServerModel: "WarpStudio.Updater.NamingServer.Model",
-  llamaServerPath: "WarpStudio.Updater.LlamaCpp.Program",
-  llamaModelPath: "WarpStudio.Updater.LlamaCpp.Model",
-  fallbackCivarchive: "WarpStudio.Updater.Fallback.Civarchive",
-  fallbackHuggingFace: "WarpStudio.Updater.Fallback.HuggingFace",
-  fallbackAiToolkitFolders: "WarpStudio.Updater.Fallback.AiToolkitFolders",
-  fallbackOwnCreator: "WarpStudio.Updater.Fallback.OwnCreator",
-};
-
-const DEFAULT_NAMING_SERVER = "http://127.0.0.1:1234/v1";
-// The settings of a naming AI ComfyUI can't run itself, by their name in the updater's config.
-const LOCAL_AI_SETTINGS = ["namingServerUrl", "namingServerModel", "llamaServerPath", "llamaModelPath"];
-
-// Paths and lists of them get a whole line in ComfyUI's settings, short texts a longer box.
-const WIDE_SETTINGS = [
-  SETTINGS.archiveFolder,
-  SETTINGS.customCheckpoint,
-  SETTINGS.customLora,
-  SETTINGS.customVae,
-  SETTINGS.customUnet,
-  SETTINGS.customEmbedding,
-  SETTINGS.llamaServerPath,
-  SETTINGS.llamaModelPath,
-  SETTINGS.fallbackHuggingFace,
-  SETTINGS.fallbackAiToolkitFolders,
-  "WarpStudio.PromptWriter.SystemPromptDir", // prompt_writer.js
-];
-const MEDIUM_SETTINGS = [
-  SETTINGS.apiKey,
-  SETTINGS.namingModel,
-  SETTINGS.namingServerUrl,
-  SETTINGS.namingServerModel,
-  SETTINGS.fallbackOwnCreator,
-];
 
 const GROUP_OPTIONS = [
   { value: "none", label: "Nothing", short: "None" },
@@ -275,7 +228,6 @@ const state = {
   // so syncing stays off until the backend's values have been loaded.
   suspendSettingsSync: true,
   progressEtaEl: null,
-  lightboxKeyHandler: null,
   recoveringJob: false,
 
   currentMessage: "",
@@ -317,7 +269,6 @@ const state = {
   localPreviewUrls: new Set(),
   localPreviewCache: new Map(),
   localPreviewJobId: null,
-  lightboxLocalUrls: null,
   // Downloads and moves: the newest record per key (version:ID, move:…), and
   // whether the server can send a file to the Recycle Bin.
   downloads: new Map(),
@@ -334,42 +285,7 @@ const state = {
 
 app.registerExtension({
   name: EXTENSION_NAME,
-  settings: [
-    { id: SETTINGS.apiKey, name: "API Key", type: "text", defaultValue: "", attrs: { type: "password", autocomplete: "off" }, tooltip: "Optional Civitai API key for restricted resources.", category: ["Warp Studio", "Civitai Network", "API Key"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.cacheTtlMinutes, name: "Cache Duration (minutes)", type: "number", defaultValue: 240, attrs: { min: 0, max: 10080, step: 30 }, tooltip: "How long to reuse cached check results before re-checking. 0 = always check fresh.", category: ["Warp Studio", "Civitai General", "Cache Duration"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.requestTimeoutSeconds, name: "Request Timeout (seconds)", type: "number", defaultValue: 30, attrs: { min: 5, max: 300, step: 1 }, category: ["Warp Studio", "Civitai Network", "Request Timeout"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.maxRetries, name: "Max Retries", type: "number", defaultValue: 4, attrs: { min: 0, max: 10, step: 1 }, category: ["Warp Studio", "Civitai Network", "Max Retries"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.requestDelayMs, name: "Delay Between Models (ms)", type: "number", defaultValue: 120, attrs: { min: 0, max: 3000, step: 10 }, tooltip: "Small delay between model checks to reduce request bursts.", category: ["Warp Studio", "Civitai Network", "Request Delay"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.treatSidecarsAsInstalled, name: "Treat .civitai.info as Installed", type: "boolean", defaultValue: true, tooltip: "Count valid .civitai.info files as installed model versions when the weight file is missing.", category: ["Warp Studio", "Civitai General", "Sidecar-only Models"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.useComfyPaths, name: "Use Comfy Default Paths", type: "boolean", defaultValue: true, category: ["Warp Studio", "Civitai Path Sources", "Comfy Defaults"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.useExtraModelPaths, name: "Use extra_model_paths.yaml", type: "boolean", defaultValue: true, category: ["Warp Studio", "Civitai Path Sources", "Extra Model Paths"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.useCustomPaths, name: "Use Custom Paths", type: "boolean", defaultValue: true, category: ["Warp Studio", "Civitai Path Sources", "Custom Paths"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.archiveFolder, name: "Archive Folder", type: pathField, defaultValue: "", tooltip: "A folder of models you moved off this drive. Check with archive, under ⋯ in Updates, looks for new versions of them. Archive and Unarchive on a card move a version between this drive and the archive.", category: ["Warp Studio", "Civitai Path Sources", "Archive Folder"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.customCheckpoint, name: "Checkpoint Paths", type: listField, defaultValue: "", tooltip: "Optional extra checkpoint roots. One per line.", category: ["Warp Studio", "Civitai Custom Paths", "Checkpoint"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.customLora, name: "LoRA Paths", type: listField, defaultValue: "", tooltip: "Optional extra LoRA roots. One per line.", category: ["Warp Studio", "Civitai Custom Paths", "LoRA"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.customVae, name: "VAE Paths", type: listField, defaultValue: "", tooltip: "Optional extra VAE roots. One per line.", category: ["Warp Studio", "Civitai Custom Paths", "VAE"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.customUnet, name: "UNet Paths", type: listField, defaultValue: "", tooltip: "Optional extra UNet roots. One per line.", category: ["Warp Studio", "Civitai Custom Paths", "UNet"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.customEmbedding, name: "Embedding Paths", type: listField, defaultValue: "", tooltip: "Optional extra embedding roots. One per line.", category: ["Warp Studio", "Civitai Custom Paths", "Embedding"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.matureMode, name: "Mature content", type: "combo", defaultValue: "show", options: [
-        { value: "show", text: "Show everything" },
-        { value: "blur", text: "Blur previews" },
-        { value: "hide", text: "Hide mature models" },
-      ], tooltip: "Blur hides the preview image only \u2014 titles stay readable so you can still identify a model. Hide removes mature models from results and reports how many were left out.", category: ["Warp Studio", "Civitai General", "Mature Content"], onChange: () => { scheduleSettingsSync(); onMatureModeChanged(); } },
-    // ComfyUI shows the last one defined first; sortOrder puts the choice above its fields.
-    { id: SETTINGS.namingModel, sortOrder: 0, name: "Naming model", type: "combo", defaultValue: "", options: (value) => namingModelOptions(value), tooltip: "The AI that proposes the new file names. The files are the text encoders in your text_encoders folders, run by ComfyUI's Generate Text. Or use an AI that runs on this PC outside ComfyUI: set it up in the fields below.", category: ["Warp Studio", "Civitai Rename", "Naming Model"], onChange: (value) => {
-      // Only a choice made here is sent: the backend picks the model itself after a download.
-      state.namingModelDirty = String(value ?? "") !== state.syncedNamingModel;
-      scheduleSettingsSync();
-    } },
-    { id: SETTINGS.namingServerUrl, sortOrder: -1, name: "Local AI server: address", type: "text", defaultValue: DEFAULT_NAMING_SERVER, tooltip: "For the naming model 'Local AI server'. Any OpenAI-compatible server on this PC: LM Studio is http://127.0.0.1:1234/v1, Ollama http://127.0.0.1:11434/v1, llama.cpp http://127.0.0.1:8080/v1.", category: ["Warp Studio", "Civitai Rename", "Server Address"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.namingServerModel, sortOrder: -2, name: "Local AI server: model", type: "text", defaultValue: "", tooltip: "The model's name as the server lists it, such as qwen3.5:9b. Empty: the first one it offers.", category: ["Warp Studio", "Civitai Rename", "Server Model"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.llamaServerPath, sortOrder: -3, name: "llama.cpp: program", type: pathField, defaultValue: "", tooltip: "For the naming model 'llama.cpp, started by Warp Studio'. The full path of llama-server (llama-server.exe on Windows).", category: ["Warp Studio", "Civitai Rename", "llama.cpp Program"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.llamaModelPath, sortOrder: -4, name: "llama.cpp: model file", type: pathField, defaultValue: "", tooltip: "The full path of a .gguf model. For one split into parts, the first part (-00001-of-...).", category: ["Warp Studio", "Civitai Rename", "llama.cpp Model"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.fallbackCivarchive, name: "Look up previews on civarchive", type: "boolean", defaultValue: false, tooltip: "Files Civitai can't serve are looked up on civarchive.com by their SHA256 hash. Only the hash is sent.", category: ["Warp Studio", "Civitai Preview Fallback", "Civarchive"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.fallbackHuggingFace, name: "Hugging Face authors and repos", type: listField, defaultValue: "malcolmrey", tooltip: "Matched by file hash. Authors (malcolmrey) or repos (owner/name), one per line. Leave empty to skip Hugging Face.", category: ["Warp Studio", "Civitai Preview Fallback", "Hugging Face"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.fallbackAiToolkitFolders, name: "ai-toolkit output folders", type: listField, defaultValue: "", tooltip: "Folders that hold your ai-toolkit training runs. Their sample images become previews for your own trainings. One per line.", category: ["Warp Studio", "Civitai Preview Fallback", "ai-toolkit Folders"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.fallbackOwnCreator, name: "Creator of your own trainings", type: "text", defaultValue: "", category: ["Warp Studio", "Civitai Preview Fallback", "Own Creator"], onChange: () => scheduleSettingsSync() },
-  ],
+  settings: settingDefinitions({ onChange: onSettingChanged, namingModelOptions }),
   async setup() {
     injectStyles();
     if (await hydrateSettingsFromBackend()) scheduleSettingsSync(true);
@@ -525,7 +441,7 @@ async function renderTab(el) {
     setNamingModels,
     reloadResults: reloadCheckResults,
     matureMode: () => state.matureMode,
-    openPreview: openLightbox,
+    openPreview,
     copyOrReveal,
     copyPathTitle,
     filter: sharedFilter,
@@ -1991,12 +1907,12 @@ function buildResultCard(item, cardIndex) {
   for (const el of card.querySelectorAll(".cu-copy-path")) {
     el.addEventListener("click", (e) => copyOrReveal(e.currentTarget, e.currentTarget.dataset.path || "", state.checkJobId));
   }
-  card.querySelector("[data-u-pic]")?.addEventListener("click", () => openLightbox(item));
+  card.querySelector("[data-u-pic]")?.addEventListener("click", () => openPreview(item));
   // Each picture falls back to its file's local preview, then to the empty look.
   const selected = card.querySelector('.cu-u-row[aria-current="true"]');
-  if (selected) showPicture(card.querySelector(".cu-g-thumb"), pictureOf(selected), PICTURE_WIDTH, noPreviewTile);
+  if (selected) showCardPicture(card, selected, fetchLocalPreview);
   for (const row of card.querySelectorAll(".cu-u-row")) {
-    showPicture(row.querySelector(".cu-u-tn"), pictureOf(row), THUMB_WIDTH, emptyTile);
+    showRowThumb(row, fetchLocalPreview);
   }
   // A Delete being asked keeps its question through a redraw.
   for (const acts of card.querySelectorAll(".cu-u-acts")) {
@@ -2099,7 +2015,7 @@ function selectRow(card, row) {
   if (cardMenu && card.contains(cardMenu.button)) closeCardMenu();
   for (const other of card.querySelectorAll('.cu-u-row[aria-current]')) other.removeAttribute("aria-current");
   row.setAttribute("aria-current", "true");
-  showPicture(card.querySelector(".cu-g-thumb"), pictureOf(row), PICTURE_WIDTH, noPreviewTile);
+  showCardPicture(card, row, fetchLocalPreview);
   setLine(card.querySelector("[data-u-pill]"), row.dataset.pill || "");
   if (card.dataset.cardKey && row.dataset.uRow) state.cardSelection.set(card.dataset.cardKey, row.dataset.uRow);
 }
@@ -2108,111 +2024,6 @@ function setLine(el, text) {
   if (!el) return;
   if (el.textContent !== text) el.textContent = text;
   el.title = text;
-}
-
-const pictureOf = (row) => ({
-  url: row.dataset.pic || "",
-  type: row.dataset.picType || "",
-  localPath: row.dataset.localPath || "",
-});
-
-const noPreviewTile = () => Object.assign(document.createElement("span"), {
-  className: "cu-g-noimg",
-  textContent: CARD_COPY.noPreview,
-  title: CARD_COPY.noPreview,
-});
-// A row's thumbnail without a picture is its empty tile.
-const emptyTile = () => null;
-
-// Online pictures that failed to load this session: not asked for again.
-const deadPictures = new Set();
-
-/* A version's picture in its holder (the card's big picture or a row's thumbnail): the
-   online one, else the file's local preview, else the holder's empty look. An img
-   already there is reused, so a swap keeps the old picture until the new one is in. */
-function showPicture(holder, { url, type, localPath }, width, empty) {
-  if (!holder) return;
-  const current = holder.firstElementChild;
-  const put = (el) => {
-    if (current) current.replaceWith(el);
-    else holder.append(el);
-    return el;
-  };
-  const online = /^https:\/\//i.test(url || "") ? url : "";
-  if (online && type === "video" && !deadPictures.has(online)) {
-    const src = `${online}#t=0.5`;
-    let video = current?.tagName === "VIDEO" && current.getAttribute("src") === src ? current : null;
-    if (!video) {
-      video = Object.assign(document.createElement("video"), { preload: "metadata", muted: true, playsInline: true });
-      video.src = src;
-      put(video);
-    }
-    video._cuLocal = localPath;
-    if (!video._cuWired) {
-      video._cuWired = true;
-      // A dead online video falls back the same way, to a picture.
-      video.addEventListener("error", () => {
-        if (!video.parentNode) return;
-        deadPictures.add(online);
-        const img = Object.assign(document.createElement("img"), { alt: "" });
-        video.replaceWith(img);
-        wireThumbImage(img, video._cuLocal || "", true, empty);
-      }, { once: true });
-    }
-    return;
-  }
-  // A dead video, or a picture: an img, at the holder's width.
-  let src = online && type !== "video" ? sizedImage(online, width) : "";
-  if (deadPictures.has(src)) src = "";
-  if (!src && !localPath) {
-    const blank = empty();
-    if (blank) {
-      if (!current?.classList.contains(blank.className)) put(blank);
-    } else {
-      current?.remove();
-    }
-    return;
-  }
-  let img = current?.tagName === "IMG" ? current : null;
-  if (!img) img = put(Object.assign(document.createElement("img"), { alt: "", decoding: "async" }));
-  const same = src && img.getAttribute("src") === src;
-  wireThumbImage(img, localPath, !src, empty);
-  if (same) return;
-  if (src) img.src = src;
-  else img.removeAttribute("src");
-}
-
-// The local copy is the last resort: try it once, then show the empty look.
-// `loadNow` skips the online picture (there is none, or it already failed).
-// Wiring the same img again (a row swap) silences what was pending for the last one.
-function wireThumbImage(img, localPath, loadNow, empty) {
-  const token = {};
-  img._cuWire = token;
-  const live = () => img._cuWire === token && Boolean(img.parentNode);
-  const showNoPreview = () => {
-    if (!live()) return;
-    const blank = empty();
-    if (blank) img.replaceWith(blank);
-    else img.remove();
-  };
-  let triedLocal = false;
-  const loadLocal = async () => {
-    triedLocal = true;
-    const url = await fetchLocalPreview(localPath);
-    if (!live()) return;
-    if (url) img.src = url;
-    else showNoPreview();
-  };
-  img.onerror = () => {
-    if (!live()) return;
-    const failed = img.getAttribute("src") || "";
-    if (/^https:\/\//i.test(failed)) deadPictures.add(failed);
-    if (localPath && !triedLocal) loadLocal();
-    else showNoPreview();
-  };
-  if (!loadNow) return;
-  if (localPath) loadLocal();
-  else showNoPreview();
 }
 
 // Delete on a card's version row, as in the Gallery: the first click asks, the ask
@@ -2364,7 +2175,7 @@ function renderResults() {
   // The rows picked on the cards belong to the check they were picked in.
   if (state.cardSelectionJobId !== state.checkJobId) {
     state.cardSelection.clear();
-    deadPictures.clear();
+    forgetDeadPictures();
     state.cardSelectionJobId = state.checkJobId;
   }
   renderViewSwitch();
@@ -2901,7 +2712,7 @@ async function onReleaseDownload(acts, slot) {
     : state.resultsEl?.querySelector(`.cu-u-acts[data-dl-key="${CSS.escape(slot.dlKey)}"]`);
   if (!now?.getClientRects().length) return;
   openFileMenu(now.querySelector('[data-dl-action="download"]') || now, listing, (fileId) =>
-    startDownload({ ...payload, fileId }, slot.dlKey),
+    startDownload({ ...payload, fileId }, slot.dlKey), escapeHtml,
   );
 }
 
@@ -2909,79 +2720,6 @@ function paintSlotsOf(dlKey) {
   for (const acts of state.resultsEl?.querySelectorAll(".cu-u-acts[data-dl-key]") || []) {
     if (acts.dataset.dlKey === dlKey) paintRowSlot(acts);
   }
-}
-
-/* The file list hangs from Download on the page itself, so the card's edge never cuts
-   it: below the button, or above it when there is no room. It closes on a pick, a click
-   elsewhere, Escape, or any scroll but its own. */
-let fileMenu = null; // { pop, anchor, onPick }
-
-function openFileMenu(anchor, listing, onPick) {
-  closeFileMenu();
-  const pop = document.createElement("div");
-  pop.className = "cu-u-fpop";
-  pop.setAttribute("role", "group");
-  pop.setAttribute("aria-label", "Files of this release");
-  pop.innerHTML = fileMenuHtml(listing, escapeHtml);
-  document.body.append(pop);
-  const at = anchor.getBoundingClientRect();
-  const margin = 8;
-  const left = Math.min(Math.max(margin, at.right - pop.offsetWidth), window.innerWidth - pop.offsetWidth - margin);
-  const below = at.bottom + 4;
-  const top = below + pop.offsetHeight <= window.innerHeight - margin ? below : Math.max(margin, at.top - pop.offsetHeight - 4);
-  pop.style.left = `${Math.round(left)}px`;
-  pop.style.top = `${Math.round(top)}px`;
-  pop.addEventListener("click", (ev) => {
-    const item = ev.target instanceof Element ? ev.target.closest("[data-u-file]") : null;
-    if (!item || item.getAttribute("aria-disabled") === "true") return;
-    const pick = fileMenu?.onPick;
-    // Focus goes back to the row, which stays while its buttons are redrawn.
-    const row = fileMenu?.anchor.closest(".cu-u-row");
-    closeFileMenu();
-    row?.focus({ preventScroll: true });
-    pick?.(item.dataset.uFile || "");
-  });
-  // Tabbing out of the list closes it, as a click elsewhere does.
-  pop.addEventListener("focusout", (ev) => {
-    if (fileMenu?.pop === pop && !pop.contains(ev.relatedTarget) && ev.relatedTarget !== anchor) closeFileMenu();
-  });
-  fileMenu = { pop, anchor, onPick };
-  document.addEventListener("click", onFileMenuOutside, true);
-  document.addEventListener("keydown", onFileMenuKey, true);
-  window.addEventListener("scroll", onFileMenuScroll, true);
-  window.addEventListener("resize", closeFileMenu);
-  pop.querySelector('[data-u-file]:not([aria-disabled="true"])')?.focus({ preventScroll: true });
-}
-
-function closeFileMenu() {
-  if (!fileMenu) return;
-  const { pop } = fileMenu;
-  fileMenu = null;
-  pop.remove();
-  document.removeEventListener("click", onFileMenuOutside, true);
-  document.removeEventListener("keydown", onFileMenuKey, true);
-  window.removeEventListener("scroll", onFileMenuScroll, true);
-  window.removeEventListener("resize", closeFileMenu);
-}
-
-function onFileMenuOutside(ev) {
-  const at = ev.target;
-  if (!fileMenu || !(at instanceof Node) || fileMenu.pop.contains(at)) return;
-  // Download again closes the list it opened, rather than asking for it once more.
-  if (fileMenu.anchor.contains(at)) ev.stopPropagation();
-  closeFileMenu();
-}
-
-function onFileMenuKey(ev) {
-  if (ev.key !== "Escape" || !fileMenu) return;
-  const { anchor } = fileMenu;
-  closeFileMenu();
-  if (anchor.isConnected) anchor.focus({ preventScroll: true });
-}
-
-function onFileMenuScroll(ev) {
-  if (fileMenu && ev.target instanceof Node && fileMenu.pop.contains(ev.target)) return;
-  closeFileMenu();
 }
 
 // Archive and Unarchive: payload = { jobId, path, to: "archive" | "drive" }.
@@ -3216,14 +2954,6 @@ function carryAllSelectionForward(selectionKey, previousOptions, nextOptions) {
   if (hadAllPreviousOptions) {
     state[selectionKey] = [...nextOptions];
   }
-}
-
-/* Buzz: downloading the release costs Buzz. Early access is free from its end
-   date (dashed badge); a permanent paywall has none (solid badge). Civitai's
-   public API gives no price. */
-function renderPaidBadge(version) {
-  const chip = paidChip(version, { formatDate: shortDate });
-  return chip ? `<span class="cu-buzz" data-paid="${chip.kind}" title="${escapeHtml(chip.title)}">${escapeHtml(chip.short)}</span>` : "";
 }
 
 function filterParams() {
@@ -3474,44 +3204,26 @@ function setSetting(id, value) {
   app.extensionManager.setting.set(id, value);
 }
 
+/* A setting was changed, here or by ComfyUI as it registers them. */
+function onSettingChanged(key, value) {
+  // Only a choice made here is sent: the backend picks the model itself after a download.
+  if (key === "namingModel") state.namingModelDirty = String(value ?? "") !== state.syncedNamingModel;
+  scheduleSettingsSync();
+  if (key === "matureMode") onMatureModeChanged();
+}
+
 async function hydrateSettingsFromBackend() {
   try {
     const data = await getJson("/warp-studio/updater/config");
-    const cfg = data.config || {};
-    if (cfg.hasApiKey) {
-      setSetting(SETTINGS.apiKey, "***HIDDEN***");
-    } else {
-      setSetting(SETTINGS.apiKey, "");
-    }
-    setSetting(SETTINGS.cacheTtlMinutes, Number(cfg.cacheTtlMinutes ?? 240));
-    setSetting(SETTINGS.requestTimeoutSeconds, Number(cfg.requestTimeoutSeconds ?? 30));
-    setSetting(SETTINGS.maxRetries, Number(cfg.maxRetries ?? 4));
-    setSetting(SETTINGS.requestDelayMs, Number(cfg.requestDelayMs ?? 120));
-    state.treatSidecarsAsInstalled = Boolean(cfg.treatSidecarsAsInstalled ?? true);
-    setSetting(SETTINGS.treatSidecarsAsInstalled, state.treatSidecarsAsInstalled);
-    setSetting(SETTINGS.useComfyPaths, Boolean(cfg.useComfyPaths ?? true));
-    setSetting(SETTINGS.useExtraModelPaths, Boolean(cfg.useExtraModelPaths ?? true));
-    setSetting(SETTINGS.useCustomPaths, Boolean(cfg.useCustomPaths ?? true));
-    setSetting(SETTINGS.archiveFolder, String(cfg.archiveFolder || ""));
+    const values = settingsFromConfig(data.config || {});
+    state.treatSidecarsAsInstalled = values.treatSidecarsAsInstalled;
     state.savedArchiveFolder = savedArchiveFolder(data);
-    const custom = cfg.customPaths || {};
-    setSetting(SETTINGS.customCheckpoint, listSetting(custom.checkpoint));
-    setSetting(SETTINGS.customLora, listSetting(custom.lora));
-    setSetting(SETTINGS.customVae, listSetting(custom.vae));
-    setSetting(SETTINGS.customUnet, listSetting(custom.unet));
-    setSetting(SETTINGS.customEmbedding, listSetting(custom.embedding));
-    setSetting(SETTINGS.fallbackCivarchive, Boolean(cfg.fallbackCivarchive ?? false));
-    setSetting(SETTINGS.fallbackHuggingFace, listSetting(cfg.fallbackHuggingFace));
-    setSetting(SETTINGS.fallbackAiToolkitFolders, listSetting(cfg.fallbackAiToolkitFolders));
-    setSetting(SETTINGS.fallbackOwnCreator, String(cfg.fallbackOwnCreator || ""));
-    state.matureMode = String(cfg.matureMode || "show");
-    setSetting(SETTINGS.matureMode, state.matureMode);
-    state.syncedNamingModel = String(cfg.namingModel || "");
-    if (state.syncedNamingModel && !state.namingModels.includes(state.syncedNamingModel)) state.namingModels.push(state.syncedNamingModel);
-    setSetting(SETTINGS.namingModel, state.syncedNamingModel);
+    state.matureMode = values.matureMode;
+    state.syncedNamingModel = values.namingModel;
+    if (values.namingModel && !state.namingModels.includes(values.namingModel)) state.namingModels.push(values.namingModel);
+    state.syncedLocalAI = localAiText(values);
+    for (const [key, value] of Object.entries(values)) setSetting(SETTINGS[key], value);
     state.namingModelDirty = false;
-    for (const key of LOCAL_AI_SETTINGS) setSetting(SETTINGS[key], String(cfg[key] || ""));
-    state.syncedLocalAI = LOCAL_AI_SETTINGS.map((key) => String(cfg[key] || "")).join("\n");
     state.roots = data.effectiveRoots || {};
     state.suspendSettingsSync = false;
     return true;
@@ -3549,79 +3261,54 @@ async function syncSettingsToBackend() {
   }
 }
 
+const namingModelSetting = () => String(getSetting(SETTINGS.namingModel, "") || "");
+
 async function syncSettingsOnce() {
-  const apiKeyVal = String(getSetting(SETTINGS.apiKey, "") || "");
-  const treatSidecarsAsInstalled = Boolean(getSetting(SETTINGS.treatSidecarsAsInstalled, true));
-  const sidecarSettingChanged = state.treatSidecarsAsInstalled !== null
-    && state.treatSidecarsAsInstalled !== treatSidecarsAsInstalled;
-  const payload = {
-    cacheTtlMinutes: Number(getSetting(SETTINGS.cacheTtlMinutes, 240)),
-    requestTimeoutSeconds: Number(getSetting(SETTINGS.requestTimeoutSeconds, 30)),
-    maxRetries: Number(getSetting(SETTINGS.maxRetries, 4)),
-    requestDelayMs: Number(getSetting(SETTINGS.requestDelayMs, 120)),
-    treatSidecarsAsInstalled,
-    matureMode: String(getSetting(SETTINGS.matureMode, "show") || "show"),
-    useComfyPaths: Boolean(getSetting(SETTINGS.useComfyPaths, true)),
-    useExtraModelPaths: Boolean(getSetting(SETTINGS.useExtraModelPaths, true)),
-    useCustomPaths: Boolean(getSetting(SETTINGS.useCustomPaths, true)),
-    fallbackCivarchive: Boolean(getSetting(SETTINGS.fallbackCivarchive, false)),
-    fallbackHuggingFace: listEntries(getSetting(SETTINGS.fallbackHuggingFace, "malcolmrey")),
-    fallbackAiToolkitFolders: listEntries(getSetting(SETTINGS.fallbackAiToolkitFolders, "")),
-    fallbackOwnCreator: String(getSetting(SETTINGS.fallbackOwnCreator, "") || "").trim(),
-    archiveFolder: String(getSetting(SETTINGS.archiveFolder, "") || "").trim(),
-    customPaths: {
-      checkpoint: listEntries(getSetting(SETTINGS.customCheckpoint, "")),
-      lora: listEntries(getSetting(SETTINGS.customLora, "")),
-      vae: listEntries(getSetting(SETTINGS.customVae, "")),
-      unet: listEntries(getSetting(SETTINGS.customUnet, "")),
-      embedding: listEntries(getSetting(SETTINGS.customEmbedding, "")),
-    },
-  };
-  for (const key of LOCAL_AI_SETTINGS) payload[key] = String(getSetting(SETTINGS[key], "") || "").trim();
-  if (apiKeyVal !== "***HIDDEN***") {
-    payload.apiKey = apiKeyVal;
-  }
-  if (state.namingModelDirty) {
-    payload.namingModel = String(getSetting(SETTINGS.namingModel, "") || "");
-  }
+  const payload = configFromSettings((key, fallback) => getSetting(SETTINGS[key], fallback));
+  const apiKey = String(getSetting(SETTINGS.apiKey, "") || "");
+  if (apiKey !== HIDDEN_KEY) payload.apiKey = apiKey;
+  if (state.namingModelDirty) payload.namingModel = namingModelSetting();
   try {
-    const data = await postJson("/warp-studio/updater/config", payload);
-    state.treatSidecarsAsInstalled = treatSidecarsAsInstalled;
-    if ("namingModel" in payload) {
-      // A pick made while this save was in flight still needs its own save.
-      if (String(getSetting(SETTINGS.namingModel, "") || "") === payload.namingModel) state.namingModelDirty = false;
-      state.syncedNamingModel = payload.namingModel;
-    }
-    const localAI = LOCAL_AI_SETTINGS.map((key) => payload[key]).join("\n");
-    if ("namingModel" in payload || localAI !== state.syncedLocalAI) {
-      state.syncedLocalAI = localAI;
-      // The Rename view says whether the new naming model is usable.
-      if (state.renameView && state.resultMode === "rename") state.renameView.refresh();
-    }
-    if (sidecarSettingChanged) {
-      state.cacheFilesChanged = true;
-    }
-    state.roots = data.effectiveRoots || state.roots;
-    // A refused folder is not in the answer: the ⋯ menu stops offering it.
-    const folderBefore = state.savedArchiveFolder;
-    state.savedArchiveFolder = savedArchiveFolder(data);
-    // The cards name the archive drive and offer Archive only with a folder.
-    if (state.savedArchiveFolder !== folderBefore) {
-      state.archiveOnline = true;
-      renderResults();
-      checkArchiveDrive();
-    }
-    const pathWarnings = Array.isArray(data.pathWarnings) ? data.pathWarnings : [];
-    if (pathWarnings.length) {
-      console.warn("Civitai updater:", pathWarnings.join(" "));
-      setStatus(pathWarnings.join(" "), "error");
-    }
-    if (state.rootEl) {
-      renderRoots();
-      renderCacheInfo();
-    }
+    onSettingsSaved(payload, await postJson("/warp-studio/updater/config", payload));
   } catch (error) {
     console.warn("Civitai updater: failed syncing settings", error);
+  }
+}
+
+function onSettingsSaved(payload, data) {
+  if (state.treatSidecarsAsInstalled !== null && state.treatSidecarsAsInstalled !== payload.treatSidecarsAsInstalled) {
+    state.cacheFilesChanged = true;
+  }
+  state.treatSidecarsAsInstalled = payload.treatSidecarsAsInstalled;
+  if ("namingModel" in payload) {
+    // A pick made while this save was in flight still needs its own save.
+    if (namingModelSetting() === payload.namingModel) state.namingModelDirty = false;
+    state.syncedNamingModel = payload.namingModel;
+  }
+  const localAI = localAiText(payload);
+  if ("namingModel" in payload || localAI !== state.syncedLocalAI) {
+    state.syncedLocalAI = localAI;
+    // The Rename view says whether the new naming model is usable.
+    if (state.resultMode === "rename") state.renameView?.refresh();
+  }
+  state.roots = data.effectiveRoots || state.roots;
+  // A refused folder is not in the answer: the ⋯ menu stops offering it.
+  const folderBefore = state.savedArchiveFolder;
+  state.savedArchiveFolder = savedArchiveFolder(data);
+  // The cards name the archive drive and offer Archive only with a folder.
+  if (state.savedArchiveFolder !== folderBefore) {
+    state.archiveOnline = true;
+    renderResults();
+    checkArchiveDrive();
+  }
+  if (data.pathWarnings?.length) {
+    const warning = data.pathWarnings.join(" ");
+    console.warn("Civitai updater:", warning);
+    setStatus(warning, "error");
+  }
+  if (state.rootEl) {
+    renderRoots();
+    renderCacheInfo();
   }
 }
 
@@ -3737,107 +3424,8 @@ function isTabVisible() {
   return Boolean(state.rootEl && state.rootEl.offsetParent !== null);
 }
 
-function openLightbox(item) {
-  closeLightbox();
-  const localVersions = item.localVersions || [];
-  const visibleNewVersions = item.newVersions || [];
-  const hiddenNewVersions = item.hiddenNewVersions || [];
-  const primaryNewVersion = visibleNewVersions[0] || hiddenNewVersions[0] || null;
-  const hasComparison = localVersions.some((v) => v.previewUrl) && primaryNewVersion?.previewUrl;
-
-  let sections = "";
-  // Same order as the card: the online preview, then the local one, then "No preview".
-  // `localFills[i]` is the file whose local preview the element marked `i` falls back to.
-  const localFills = [];
-  for (const v of localVersions) {
-    // Only an https address is loaded; a sidecar's other schemes would make the browser call that address.
-    const remote = /^https:\/\//i.test(v.previewUrl || "") ? v.previewUrl : "";
-    if (!remote && !v.hasLocalPreview) continue;
-    const base = v.baseModel ? ` <span class="cu-lb-base">${escapeHtml(v.baseModel)}</span>` : "";
-    const local = v.hasLocalPreview ? ` data-local-index="${localFills.length}"` : "";
-    if (v.hasLocalPreview) localFills.push(v.modelPath);
-    let media;
-    if (!remote) media = `<img${local} alt="">`;
-    else if (v.previewType === "video") media = `<video src="${escapeHtml(remote)}"${local} preload="auto" muted playsinline controls></video>`;
-    else media = `<img src="${escapeHtml(remote)}"${local} alt="">`;
-    sections += `<div class="cu-lb-card"><div class="cu-lb-label">Local</div><div class="cu-lb-vname">${escapeHtml(v.versionName || "?")}${base}</div>${media}</div>`;
-  }
-  if (/^https:\/\//i.test(primaryNewVersion?.previewUrl || "")) {
-    const latestBase = primaryNewVersion.baseModel ? ` <span class="cu-lb-base">${escapeHtml(primaryNewVersion.baseModel)}</span>` : "";
-    const media = primaryNewVersion.previewType === "video"
-      ? `<video src="${escapeHtml(primaryNewVersion.previewUrl)}" preload="auto" muted playsinline controls></video>`
-      : `<img src="${escapeHtml(primaryNewVersion.previewUrl)}" alt="">`;
-    sections += `<div class="cu-lb-card"><div class="cu-lb-label" data-role="new">Newest release</div><div class="cu-lb-vname">${escapeHtml(primaryNewVersion.versionName || "?")}${latestBase}${renderPaidBadge(primaryNewVersion)}</div>${media}</div>`;
-  }
-
-  const overlay = document.createElement("div");
-  overlay.className = "cu-lightbox";
-  overlay.id = "cu-lightbox";
-  overlay.innerHTML = `
-    <div class="cu-lb-backdrop"></div>
-    <div class="cu-lb-container">
-      <div class="cu-lb-header">
-        <span class="cu-lb-title">${escapeHtml(item.modelName || "Preview")}${item.creatorName ? ` <span class="cu-creator">by ${escapeHtml(item.creatorName)}</span>` : ""}</span>
-        <button class="cu-lb-close" title="Close">&times;</button>
-      </div>
-      <div class="cu-lb-body ${hasComparison ? "cu-lb-compare" : ""}">
-        ${sections || '<div style="color:#5a6a85;font-style:italic;padding:20px">No previews available</div>'}
-      </div>
-    </div>`;
-
-  document.body.appendChild(overlay);
-  const ownUrls = new Set();
-  state.lightboxLocalUrls = ownUrls;
-  const showNoPreview = (el) => el.replaceWith(Object.assign(document.createElement("div"), {
-    className: "cu-lb-empty",
-    textContent: "No preview",
-  }));
-  const loadLocal = (el, modelPath) => {
-    fetchLocalPreview(modelPath, ownUrls).then((url) => {
-      if (state.lightboxLocalUrls !== ownUrls) {
-        // Closed while the request was in flight.
-        if (url) URL.revokeObjectURL(url);
-        return;
-      }
-      if (!url) {
-        showNoPreview(el);
-        return;
-      }
-      const img = Object.assign(document.createElement("img"), { alt: "" });
-      img.addEventListener("error", () => showNoPreview(img), { once: true });
-      img.src = url;
-      el.replaceWith(img);
-    });
-  };
-  localFills.forEach((modelPath, index) => {
-    const el = overlay.querySelector(`[data-local-index="${index}"]`);
-    if (!el.getAttribute("src")) loadLocal(el, modelPath);
-    else el.addEventListener("error", () => loadLocal(el, modelPath), { once: true });
-  });
-  requestAnimationFrame(() => overlay.classList.add("cu-lb-open"));
-
-  overlay.querySelector(".cu-lb-backdrop").addEventListener("click", closeLightbox);
-  overlay.querySelector(".cu-lb-close").addEventListener("click", closeLightbox);
-
-  const onKey = (e) => { if (e.key === "Escape") closeLightbox(); };
-  document.addEventListener("keydown", onKey);
-  state.lightboxKeyHandler = onKey;
-}
-
-function closeLightbox() {
-  const el = document.getElementById("cu-lightbox");
-  if (el) el.remove();
-  if (state.lightboxLocalUrls) {
-    revokeLocalPreviews(state.lightboxLocalUrls);
-    state.lightboxLocalUrls = null;
-  }
-  // Every way of closing must drop the key handler, or one accumulates per
-  // open and they all fire on the next Escape.
-  if (state.lightboxKeyHandler) {
-    document.removeEventListener("keydown", state.lightboxKeyHandler);
-    state.lightboxKeyHandler = null;
-  }
-}
+const openPreview = (item) =>
+  openLightbox(item, { escapeHtml, formatDate: shortDate, loadLocal: fetchLocalPreview });
 
 async function getJson(path) {
   const response = await api.fetchApi(path, { headers: guardHeaders() });
