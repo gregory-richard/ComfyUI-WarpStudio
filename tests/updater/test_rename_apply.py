@@ -366,6 +366,23 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(2, len(result["done"]))
         self.assertIsNone(self.journal.pending())
 
+    def test_a_copy_of_a_file_in_a_swap_is_removed(self) -> None:
+        # The removal's "to" is the file it keeps, not a name it takes: that file is moved only afterwards.
+        for kept in ("a", "b"):
+            with self.subTest(kept=kept):
+                for stem in ("a", "b"):
+                    _make(self.folder, stem)
+                _make(self.folder, "copy", (".safetensors",))
+                _same_weights(self.folder, kept, "copy")
+                rows = [_row(self.folder, "a", "b"), _row(self.folder, "b", "a")]
+                survivor = path_key(str(self.folder / (kept + ".safetensors")))
+                rows.append(_row(self.folder, "copy", "copy", status="duplicate", survivorKey=survivor))
+                swapped = {rows[0]["key"], rows[1]["key"]}
+                result = self._run(rows, swapped, {rows[2]["key"]}, trash=_bin([]))
+                self.assertEqual([], result["skipped"])
+                self.assertEqual({"a" + s for s in SIDECARS} | {"b" + s for s in SIDECARS}, _names(self.folder))
+                self.assertEqual("b.civitai.info", self._content("a"))
+
     def test_a_ring_of_three(self) -> None:
         for stem in ("a", "b", "c"):
             _make(self.folder, stem)

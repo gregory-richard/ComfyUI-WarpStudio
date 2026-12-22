@@ -29,8 +29,8 @@ export function toolbarHtml(
   // Icon buttons: the tooltip and the accessible name say what each is and how it
   // is set; data-active draws a dot when a filter or a search narrows the list.
   const icon = (name) => `<i class="pi ${name}" aria-hidden="true"></i>`;
-  const button = (name, label, inner, extra = "") =>
-    `<button type="button" class="cu-tb-btn cu-tb-icon" data-tb="${name}" title="${esc(label)}" aria-label="${esc(label)}"${extra}>${inner}</button>`;
+  const button = (name, label, inner, extra = "", className = "") =>
+    `<button type="button" class="cu-tb-btn cu-tb-icon${className}" data-tb="${name}" title="${esc(label)}" aria-label="${esc(label)}"${extra}>${inner}</button>`;
   const find = search
     ? button(
         "search",
@@ -43,10 +43,10 @@ export function toolbarHtml(
   const fetchNew = add ? button("add", add, icon("pi-download"), ' aria-haspopup="dialog"') : "";
   const filterLabel = filtered > 0 ? `Filter: ${filtered} active` : "Filter";
   const hasSort = sortLabel != null;
-  const about = info
-    ? `<button type="button" class="cu-tb-btn cu-tb-icon cu-tb-info" data-tb="info" title="About this tab" aria-label="About this tab" aria-haspopup="true" aria-expanded="false">${icon("pi-info-circle")}</button>`
-    : "";
   const menu = ' aria-haspopup="true" aria-expanded="false"';
+  const about = info
+    ? button("info", "About this tab", icon("pi-info-circle"), menu, " cu-tb-info")
+    : "";
   return (
     `<div class="cu-tb">` +
     `<div class="cu-tb-row">` +

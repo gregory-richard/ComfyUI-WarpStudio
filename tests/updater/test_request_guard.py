@@ -13,7 +13,8 @@ from comfy_updater import civitai_client
 from comfy_updater.civitai_client import CivitaiClient, _refuse_foreign_redirect
 from comfy_updater.path_resolver import custom_path_problem, resolve_model_roots
 from comfy_updater.request_guard import request_rejection
-from comfy_updater.routes import _drop_refused_custom_paths, _guarded
+from comfy_updater.request_guard import guarded as _guarded
+from comfy_updater.routes_config import _drop_refused_custom_paths
 
 HOST = "127.0.0.1:8188"
 PANEL = {"X-Civitai-Updater": "1"}

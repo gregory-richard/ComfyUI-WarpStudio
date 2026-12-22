@@ -18,6 +18,9 @@ export function escapeAttr(value) {
   return escapeHTML(value).replace(/"/g, "&quot;");
 }
 
+/** Whether a stored address may be opened or shown as a picture. */
+export const isHttps = (url) => /^https:\/\//i.test(url || "");
+
 /** A model's bare filename: no folders, no extension. What a tag names. */
 export function stemOf(id) {
   return String(id ?? "")

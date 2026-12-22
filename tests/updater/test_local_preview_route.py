@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from comfy_updater.jobs import JobRecord
-from comfy_updater.routes import local_preview_response
+from comfy_updater.routes_files import local_preview_response
 from comfy_updater.sidecar import preview_path_for
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"fake image data"

@@ -10,7 +10,6 @@ from comfy_updater.base_types import (
     family_sort_key,
     group_label,
     is_sdxl_based,
-    lora_fits,
     tag_for_label,
     type_by_tag,
     type_of,
@@ -62,6 +61,12 @@ CIVITAI_LORA_RULES = [
     ("AuraFlow", "Pony V7"),
     ("LTXV 2.3", "LTXV 2.5"),
 ]
+
+
+def lora_fits(lora_tag, model_tag):
+    """Whether a LoRA of one type works on a model of another, by the table's crossovers."""
+    lora_type, model_type = type_by_tag(lora_tag), type_by_tag(model_tag)
+    return lora_type is model_type or lora_type.tag in model_type.lora_from
 
 
 def _civitai_names():
@@ -170,12 +175,6 @@ def test_civitai_crossovers_are_kept():
         assert lora_fits(type_of(lora_base).tag, type_of(model_base).tag) is True, (lora_base, model_base)
     # Civitai records Pony V7 taking AuraFlow LoRAs, not the other way round.
     assert lora_fits(type_of("Pony V7").tag, type_of("AuraFlow").tag) is False
-
-
-def test_lora_fits_same_type_and_unknown():
-    assert lora_fits("sdxl", "SDXL") is True
-    assert lora_fits(None, "sdxl") is None and lora_fits("sdxl", None) is None
-    assert lora_fits("brand-new-9", "sdxl") is None and lora_fits("sdxl", "") is None
 
 
 def test_lookup_tolerates_spelling():

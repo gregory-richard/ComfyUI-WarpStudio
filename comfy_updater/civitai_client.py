@@ -242,12 +242,8 @@ class CivitaiClient:
         if not _is_civitai_https_url(url):
             return False
         tmp_path = target_path.with_suffix(f"{target_path.suffix}.tmp")
-        self.request_count += 1
         try:
-            with self.session.get(
-                url, timeout=self.timeout_seconds, headers=self.default_headers, stream=True,
-                hooks={"response": _refuse_foreign_redirect},
-            ) as response:
+            with self._stream(url) as response:
                 if not response.ok:
                     return False
                 target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -367,11 +363,18 @@ class CivitaiClient:
             time.sleep(min(remaining, _COOLDOWN_SLICE_SECONDS))
 
     def _get_json(self, url: str, *, raise_on_error: bool = False) -> dict | None:
+        try:
+            return self._fetch_json(url)
+        except CivitaiRequestError:
+            if raise_on_error:
+                raise
+            return None
+
+    def _fetch_json(self, url: str) -> dict | None:
+        """The JSON Civitai answers with, asked again while it may still come."""
         # The API key goes with every call: only ever to Civitai, over https.
         if not _is_civitai_https_url(url):
-            if raise_on_error:
-                raise CivitaiRequestError(f"Refused to ask {url}: not Civitai over https")
-            return None
+            raise CivitaiRequestError(f"Refused to ask {url}: not Civitai over https")
         last_error = None
         for attempt in range(self.max_retries + 1):
             # Sitting out a cool-down another request set is not an attempt.
@@ -381,6 +384,7 @@ class CivitaiClient:
                 last_error = last_error or "stopped while waiting out Civitai's rate limit"
                 break
             self.request_count += 1
+            told_to_wait = None
             try:
                 response = self.session.get(
                     url,
@@ -390,7 +394,6 @@ class CivitaiClient:
                 )
             except requests.RequestException as exc:
                 last_error = str(exc)
-                response = None
             else:
                 if response.ok:
                     try:
@@ -398,43 +401,14 @@ class CivitaiClient:
                     except ValueError:
                         # An HTML page with status 200 (a Cloudflare check) is a
                         # failure, not an answer that the item does not exist.
-                        if raise_on_error:
-                            raise CivitaiRequestError(f"{url} :: {response.status_code} reply was not JSON")
-                        return None
-                if response.status_code in (401, 403):
-                    if "Authorization" in self.default_headers:
-                        detail = "Civitai rejected the API key. Verify it in the settings panel."
-                    else:
-                        detail = "Civitai denied the request. This resource may require an API key — set one in the settings panel."
-                    print(f"Civitai updater: {response.status_code} {response.reason} for {url}. {detail}")
-                    if raise_on_error:
-                        raise CivitaiRequestError(
-                            f"{response.status_code} {response.reason}. {detail}", status=response.status_code
-                        )
-                    return None
-                if response.status_code in (400, 404):
-                    if raise_on_error:
-                        raise CivitaiRequestError(
-                            f"{response.status_code} {response.reason}. The model may have been removed from Civitai.",
-                            status=response.status_code,
-                        )
-                    return None
+                        raise CivitaiRequestError(f"{url} :: {response.status_code} reply was not JSON")
+                self._raise_refusal(response, url)
                 last_error = f"{response.status_code} {response.reason}"
-
-            told_to_wait = None
-            if response is not None and (
-                response.status_code == 429 or response.status_code == 503
-            ):
-                told_to_wait = _retry_after_seconds(response)
-                if told_to_wait is None and response.status_code == 429 and attempt < self.max_retries:
-                    # A 429 that names no wait still means "everyone slow down":
-                    # the usual backoff becomes the shared cool-down, so the
-                    # other pending lookups do not each run into it as well.
-                    told_to_wait = _retry_delay_seconds(attempt)
-            if told_to_wait is not None:
-                # Recorded even on the last attempt: other requests of this
-                # client are still to be sent and should not hit the same wall.
-                self._extend_cooldown(told_to_wait)
+                told_to_wait = self._told_to_wait(response, attempt)
+                if told_to_wait is not None:
+                    # Recorded even on the last attempt: other requests of this
+                    # client are still to be sent and should not hit the same wall.
+                    self._extend_cooldown(told_to_wait)
 
             if self.should_stop and self.should_stop():
                 break
@@ -443,24 +417,48 @@ class CivitaiClient:
             # With a Retry-After the wait is the shared cool-down, which the
             # next pass through the loop sits out before sending.
 
-        if last_error:
-            print(f"Civitai updater request failed: {url} :: {last_error}")
-            if raise_on_error:
-                raise CivitaiRequestError(f"{url} :: {last_error}")
-        return None
+        if not last_error:
+            return None
+        print(f"Civitai updater request failed: {url} :: {last_error}")
+        raise CivitaiRequestError(f"{url} :: {last_error}")
+
+    def _raise_refusal(self, response, url: str) -> None:
+        """Raise for an answer that asking again won't change: 400, 401, 403 or 404."""
+        status, said = response.status_code, f"{response.status_code} {response.reason}"
+        if status in (401, 403):
+            if "Authorization" in self.default_headers:
+                detail = "Civitai rejected the API key. Verify it in the settings panel."
+            else:
+                detail = "Civitai denied the request. This resource may require an API key — set one in the settings panel."
+            print(f"Civitai updater: {said} for {url}. {detail}")
+            raise CivitaiRequestError(f"{said}. {detail}", status=status)
+        if status in (400, 404):
+            raise CivitaiRequestError(f"{said}. The model may have been removed from Civitai.", status=status)
+
+    def _told_to_wait(self, response, attempt: int) -> float | None:
+        """How long a 429 or 503 holds up every request of this client; None for the usual back-off."""
+        if response.status_code not in (429, 503):
+            return None
+        told = _retry_after_seconds(response)
+        if told is None and response.status_code == 429 and attempt < self.max_retries:
+            # A 429 that names no wait still means "everyone slow down":
+            # the usual backoff becomes the shared cool-down, so the
+            # other pending lookups do not each run into it as well.
+            return _retry_delay_seconds(attempt)
+        return told
+
+    def _stream(self, url: str):
+        self.request_count += 1
+        return self.session.get(
+            url, timeout=self.timeout_seconds, headers=self.default_headers, stream=True,
+            hooks={"response": _refuse_foreign_redirect},
+        )
 
     def _download_bytes(self, url: str, max_bytes: int) -> bytes | None:
         if not _is_civitai_https_url(url):
             return None
-        self.request_count += 1
         try:
-            with self.session.get(
-                url,
-                timeout=self.timeout_seconds,
-                headers=self.default_headers,
-                stream=True,
-                hooks={"response": _refuse_foreign_redirect},
-            ) as response:
+            with self._stream(url) as response:
                 if not response.ok:
                     return None
                 chunks: list[bytes] = []

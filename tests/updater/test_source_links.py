@@ -213,7 +213,7 @@ class SourceRoutes(unittest.TestCase):
         from comfy_updater.config_store import ConfigStore
         from comfy_updater.constants import CACHE_SCHEMA_VERSION
         from comfy_updater.jobs import JobManager
-        from comfy_updater import routes as routes_module
+        from comfy_updater import routes_sources, updater_service
         from test_archive_routes import _Routes
 
         self.tmp = tempfile.TemporaryDirectory()
@@ -236,12 +236,12 @@ class SourceRoutes(unittest.TestCase):
         )
         self.routes = _Routes()
         self.jobs = JobManager()
-        routes_module._register_source_routes(self.routes, self.config, self.jobs)
+        routes_sources._register_source_routes(self.routes, self.config, self.jobs)
         civitai = FakeCivitai(self.sha)
         patches = [
-            mock.patch.object(routes_module, "CivitaiClient", lambda **kwargs: civitai),
-            mock.patch.object(routes_module, "FallbackHttp", lambda **kwargs: FakeHf(self.sha)),
-            mock.patch.object(routes_module, "folder_roots", lambda kind: [self.model.parent]),
+            mock.patch.object(updater_service, "CivitaiClient", lambda **kwargs: civitai),
+            mock.patch.object(routes_sources, "FallbackHttp", lambda **kwargs: FakeHf(self.sha)),
+            mock.patch.object(routes_sources, "folder_roots", lambda kind: [self.model.parent]),
         ]
         for patch in patches:
             patch.start()
@@ -301,20 +301,20 @@ class SourceRoutes(unittest.TestCase):
         self.assertIsNone(self.jobs.get_active())
 
     def test_a_file_the_check_hashed_is_not_read_again(self) -> None:
-        from comfy_updater import routes as routes_module
+        from comfy_updater import routes_sources
         from comfy_updater.hashing import HashCache
 
         hashes = HashCache(self.config.data_dir)
         hashes.sha256(self.model, lambda: "ab" * 32)
         hashes.save()
-        with mock.patch.object(routes_module, "sha256_file", side_effect=AssertionError("read again")):
+        with mock.patch.object(routes_sources, "sha256_file", side_effect=AssertionError("read again")):
             status, body = self.call("/warp-studio/updater/sources/find", {"name": self.model.name, "kind": "diffusion_models"})
         self.assertEqual((200, "ab" * 32), (status, body["sha256"]))
 
     def test_a_closed_dialog_stops_the_hashing(self) -> None:
-        from comfy_updater import routes as routes_module
+        from comfy_updater import routes_sources
 
-        with mock.patch.object(routes_module, "sha256_file", side_effect=HashingCancelled("x")) as hashed:
+        with mock.patch.object(routes_sources, "sha256_file", side_effect=HashingCancelled("x")) as hashed:
             status, _body = self.call("/warp-studio/updater/sources/find", {"name": self.model.name, "kind": "diffusion_models"})
         self.assertEqual(409, status)
         # The handler has returned, so whatever still runs is told to stop.

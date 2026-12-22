@@ -10,7 +10,6 @@ import {
   KIND_WRITTEN,
   NEW_PROMPT,
   addHandVersion,
-  addNodeVersion,
   addVersion,
   adoptText,
   editVersion,
@@ -832,7 +831,10 @@ test("normalizeStore keeps a saved failure, and drops a broken one", () => {
 
 // --- kinds: written, hand and node versions -----------------------------------------
 
-test("addHandVersion and addNodeVersion", () => {
+/** A version taken from a node, as adoptText makes one. */
+const addNodeVersion = (chat, fields) => addVersion(chat, { ...fields, kind: KIND_NODE });
+
+test("addHandVersion", () => {
   const chat = chatWith("v1");
   const hand = addHandVersion(chat, { id: "h", now: 20, baseId: "v1", text: "tweaked" });
   assert.equal(hand.kind, KIND_HAND);
@@ -842,12 +844,7 @@ test("addHandVersion and addNodeVersion", () => {
   assert.equal(hand.model, "");
   assert.equal(hand.cost, null);
   assert.equal(hand.editedIn, null);
-  const node = addNodeVersion(chat, { id: "n", now: 21, text: "pasted", source: "🌀 Hero" });
-  assert.equal(node.kind, KIND_NODE);
-  assert.equal(node.n, 3);
-  assert.equal(node.baseId, null);
-  assert.equal(node.source, "🌀 Hero");
-  assert.equal(chat.updated, 21);
+  assert.equal(chat.updated, 20);
 });
 
 test("the first written version names the chat, not a node or hand version", () => {

@@ -1,6 +1,16 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { fieldStyles, listEntries, listField, listSetting, pathField } from "./settings_fields.js";
+import { fieldStyles } from "./settings_fields.js";
+import {
+  HIDDEN_KEY,
+  MEDIUM_SETTINGS,
+  SETTINGS,
+  WIDE_SETTINGS,
+  configFromSettings,
+  localAiText,
+  settingDefinitions,
+  settingsFromConfig,
+} from "./panel_settings.js";
 import { renderRenameView, createRenameStore, namingModelChoices, RENAME_JOB_TYPES } from "./rename_view.js";
 import { renderGalleryView } from "./gallery_view.js";
 import { statusRowView } from "./status_row.js";
@@ -14,22 +24,19 @@ import {
   rowDownloadView,
 } from "./model_actions.js";
 import {
-  CARD_COPY,
-  PICTURE_WIDTH,
-  THUMB_WIDTH,
-  UPDATES_CARD_CSS,
   archiveDriveLabel,
   cardRows,
   civitaiVersionUrl,
-  fileMenuHtml,
   openMenuHtml,
-  paidChip,
-  pickRowKey,
+  pillHtml,
   rowActionsHtml,
   shownAsking,
-  sizedImage,
+  typeLabel,
   updatesCardHtml,
 } from "./updates_card.js";
+import { forgetDeadPictures, showCardPicture, showRowThumb } from "./card_picture.js";
+import { closeFileMenu, openFileMenu } from "./file_menu.js";
+import { openLightbox } from "./lightbox.js";
 import { CATEGORY_LABELS, NO_CATEGORY, galleryOnlyBases, matureNotice } from "./gallery_core.js";
 import { archiveResult, checkDoneStatus } from "./check_results.js";
 import { infoHtml, menuHtml, moreMenuItems, savedArchiveFolder, toolbarHtml, updateToolbar, wireToolbar } from "./panel_toolbar.js";
@@ -38,33 +45,12 @@ import { createScrollMemory, findScroller } from "./scroll_memory.js";
 // The server refuses requests without this header (see request_guard.js).
 import { guardHeaders } from "./request_guard.js";
 import { SOURCE_COPY, chosenSourceUrl, sourceDialogHtml, sourceRowsHtml } from "./source_dialog.js";
-import { NEW_MODEL_COPY, NEW_MODEL_CSS, openNewModelBox } from "./new_model.js";
+import { NEW_MODEL_COPY, openNewModelBox } from "./new_model.js";
+import { PANEL_CSS, TAB_ICON_CLASS } from "./panel_styles.js";
 
 const TAB_ID = "warp-studio-updater";
 const EXTENSION_NAME = "warpstudio.updater";
-const TAB_ICON_CLASS = "cu-tab-icon";
 const TAB_ICON = `pi pi-refresh ${TAB_ICON_CLASS}`;
-const TAB_ICON_URL = new URL("./icon-monochrome.svg", import.meta.url).href;
-/* The panel's two fonts come with the pack (web/fonts/), so opening it asks no other server. */
-const FONT_RANGES = {
-  "latin-ext":
-    "U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF",
-  latin:
-    "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD",
-};
-const FONT_FACES = [
-  ["IBM Plex Mono", "ibm-plex-mono", 400],
-  ["IBM Plex Mono", "ibm-plex-mono", 500],
-  ["Space Grotesk", "space-grotesk", 500],
-  ["Space Grotesk", "space-grotesk", 700],
-]
-  .flatMap(([family, file, weight]) =>
-    Object.entries(FONT_RANGES).map(([subset, range]) => {
-      const url = new URL(`./fonts/${file}-${subset}-${weight}-normal.woff2`, import.meta.url).href;
-      return `@font-face { font-family: "${family}"; font-style: normal; font-weight: ${weight}; font-display: swap; src: url("${url}") format("woff2"); unicode-range: ${range}; }`;
-    })
-  )
-  .join("\n    ");
 const MODEL_TYPES = ["checkpoint", "lora", "vae", "unet", "embedding"];
 const PAGE_SIZES = [25, 50, 100];
 const POLL_MS = 800;
@@ -72,64 +58,10 @@ const QUIET_RELOAD_MS = 3000;
 const RETRY_MS = 5000;
 const ETA_SMOOTHING = 0.25;
 
-const SETTINGS = {
-  apiKey: "WarpStudio.Updater.APIKey",
-  cacheTtlMinutes: "WarpStudio.Updater.CacheTtlMinutes",
-  requestTimeoutSeconds: "WarpStudio.Updater.RequestTimeoutSeconds",
-  maxRetries: "WarpStudio.Updater.MaxRetries",
-  requestDelayMs: "WarpStudio.Updater.RequestDelayMs",
-  treatSidecarsAsInstalled: "WarpStudio.Updater.TreatSidecarsAsInstalled",
-  useComfyPaths: "WarpStudio.Updater.PathSources.UseComfy",
-  useExtraModelPaths: "WarpStudio.Updater.PathSources.UseExtraModelPaths",
-  useCustomPaths: "WarpStudio.Updater.PathSources.UseCustom",
-  archiveFolder: "WarpStudio.Updater.ArchiveFolder",
-  customCheckpoint: "WarpStudio.Updater.CustomPaths.Checkpoint",
-  customLora: "WarpStudio.Updater.CustomPaths.Lora",
-  customVae: "WarpStudio.Updater.CustomPaths.VAE",
-  customUnet: "WarpStudio.Updater.CustomPaths.UNet",
-  customEmbedding: "WarpStudio.Updater.CustomPaths.Embedding",
-  matureMode: "WarpStudio.Updater.MatureContent",
-  namingModel: "WarpStudio.Updater.NamingModel",
-  namingServerUrl: "WarpStudio.Updater.NamingServer.Address",
-  namingServerModel: "WarpStudio.Updater.NamingServer.Model",
-  llamaServerPath: "WarpStudio.Updater.LlamaCpp.Program",
-  llamaModelPath: "WarpStudio.Updater.LlamaCpp.Model",
-  fallbackCivarchive: "WarpStudio.Updater.Fallback.Civarchive",
-  fallbackHuggingFace: "WarpStudio.Updater.Fallback.HuggingFace",
-  fallbackAiToolkitFolders: "WarpStudio.Updater.Fallback.AiToolkitFolders",
-  fallbackOwnCreator: "WarpStudio.Updater.Fallback.OwnCreator",
-};
-
-const DEFAULT_NAMING_SERVER = "http://127.0.0.1:1234/v1";
-// The settings of a naming AI ComfyUI can't run itself, by their name in the updater's config.
-const LOCAL_AI_SETTINGS = ["namingServerUrl", "namingServerModel", "llamaServerPath", "llamaModelPath"];
-
-// Paths and lists of them get a whole line in ComfyUI's settings, short texts a longer box.
-const WIDE_SETTINGS = [
-  SETTINGS.archiveFolder,
-  SETTINGS.customCheckpoint,
-  SETTINGS.customLora,
-  SETTINGS.customVae,
-  SETTINGS.customUnet,
-  SETTINGS.customEmbedding,
-  SETTINGS.llamaServerPath,
-  SETTINGS.llamaModelPath,
-  SETTINGS.fallbackHuggingFace,
-  SETTINGS.fallbackAiToolkitFolders,
-  "WarpStudio.PromptWriter.SystemPromptDir", // prompt_writer.js
-];
-const MEDIUM_SETTINGS = [
-  SETTINGS.apiKey,
-  SETTINGS.namingModel,
-  SETTINGS.namingServerUrl,
-  SETTINGS.namingServerModel,
-  SETTINGS.fallbackOwnCreator,
-];
-
 const GROUP_OPTIONS = [
-  { value: "none", label: "Nothing", short: "None" },
-  { value: "type", label: "Model type", short: "Type" },
-  { value: "baseFamily", label: "Base model", short: "Base" },
+  { value: "none", label: "Nothing" },
+  { value: "type", label: "Model type" },
+  { value: "baseFamily", label: "Base model" },
 ];
 
 // The pill's progress ring: a circle of radius 8, and how long a result stays out.
@@ -227,7 +159,6 @@ const state = {
   resultRequestSeq: 0,
   pageSize: PAGE_SIZES[0],
   pageOffset: 0,
-  scanHint: "",
   filterTypes: null,
   filterBases: null,
   showHidden: false,
@@ -246,7 +177,11 @@ const state = {
   downloadWatch: null,
   renderedEntries: null,
   freshPaths: new Set(),
+  // The options of the Types and Bases menus, and the ones each view brings to them.
   facets: { modelTypes: [], baseModels: [] },
+  checkFacets: {},
+  renameFacets: {},
+  galleryFacets: { modelTypes: [], baseModels: [], categories: [] },
   scopeTypes: [...MODEL_TYPES],
   forceRehash: false,
   refetchMetadata: false,
@@ -261,60 +196,32 @@ const state = {
   modeCounts: { updates: 0, issues: 0 },
   stopRequested: false,
 
-  rootEl: null,
-  sidecarWarningsEl: null,
-  statusEl: null,
-  progressWrapEl: null,
-  progressFillEl: null,
-  progressTextEl: null,
-  scanReportEl: null,
-  viewSwitchEl: null,
-  jobBarEl: null,
-  jobTextEl: null,
-  checkEl: null,
-  moreEl: null,
+  // The panel's elements (rootEl and those of PANEL_ELEMENTS) join these when it is drawn.
   progressOn: false,
-  gearEl: null,
-  settingsEl: null,
+  flashUntil: 0,
+  flashTimer: null,
   settingsOpen: false,
   // One toolbar per tab: its element and its wiring.
   toolbarEls: {},
   toolbarWiring: {},
-  resultsEl: null,
-  pageInfoEl: null,
-  prevEl: null,
-  nextEl: null,
-  rootsSummaryEl: null,
-  rootsDetailsEl: null,
-  pauseEl: null,
-  stopEl: null,
-  jobControlsEl: null,
-
   settingsSyncTimer: null,
   // ComfyUI calls every setting's onChange as it registers, before setup().
   // Syncing then would post this install's stored values over the backend's
   // config (a fresh ComfyUI folder would erase the API key and custom paths),
   // so syncing stays off until the backend's values have been loaded.
   suspendSettingsSync: true,
-  progressEtaEl: null,
-  lightboxKeyHandler: null,
   recoveringJob: false,
+  startupLoading: false,
 
   currentMessage: "",
   // The Rename view keeps its rows and choices here, so they survive ComfyUI
   // rebuilding the tab each time it is opened.
   renameStore: createRenameStore(),
   renameView: null,
-  renamePaneEl: null,
-  updatesPaneEl: null,
-  // The Gallery view, its pane, its filter options, and whether it has loaded.
+  // The Gallery view and whether it has loaded.
   galleryView: null,
-  galleryPaneEl: null,
-  galleryFacets: { modelTypes: [], baseModels: [], categories: [] },
   filterCategories: null, // the Gallery's ticked categories ("" is No category); null for all
   galleryLoaded: false,
-  galleryTabEl: null,
-  renameTabEl: null,
   // The Gallery's search lasts the session; "Include downloadable" too, the arrangement is stored.
   galleryQuery: "",
   includeDownloadable: false,
@@ -339,7 +246,6 @@ const state = {
   localPreviewUrls: new Set(),
   localPreviewCache: new Map(),
   localPreviewJobId: null,
-  lightboxLocalUrls: null,
   // Downloads and moves: the newest record per key (version:ID, move:…), and
   // whether the server can send a file to the Recycle Bin.
   downloads: new Map(),
@@ -356,42 +262,7 @@ const state = {
 
 app.registerExtension({
   name: EXTENSION_NAME,
-  settings: [
-    { id: SETTINGS.apiKey, name: "API Key", type: "text", defaultValue: "", attrs: { type: "password", autocomplete: "off" }, tooltip: "Optional Civitai API key for restricted resources.", category: ["Warp Studio", "Civitai Network", "API Key"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.cacheTtlMinutes, name: "Cache Duration (minutes)", type: "number", defaultValue: 240, attrs: { min: 0, max: 10080, step: 30 }, tooltip: "How long to reuse cached check results before re-checking. 0 = always check fresh.", category: ["Warp Studio", "Civitai General", "Cache Duration"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.requestTimeoutSeconds, name: "Request Timeout (seconds)", type: "number", defaultValue: 30, attrs: { min: 5, max: 300, step: 1 }, category: ["Warp Studio", "Civitai Network", "Request Timeout"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.maxRetries, name: "Max Retries", type: "number", defaultValue: 4, attrs: { min: 0, max: 10, step: 1 }, category: ["Warp Studio", "Civitai Network", "Max Retries"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.requestDelayMs, name: "Delay Between Models (ms)", type: "number", defaultValue: 120, attrs: { min: 0, max: 3000, step: 10 }, tooltip: "Small delay between model checks to reduce request bursts.", category: ["Warp Studio", "Civitai Network", "Request Delay"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.treatSidecarsAsInstalled, name: "Treat .civitai.info as Installed", type: "boolean", defaultValue: true, tooltip: "Count valid .civitai.info files as installed model versions when the weight file is missing.", category: ["Warp Studio", "Civitai General", "Sidecar-only Models"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.useComfyPaths, name: "Use Comfy Default Paths", type: "boolean", defaultValue: true, category: ["Warp Studio", "Civitai Path Sources", "Comfy Defaults"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.useExtraModelPaths, name: "Use extra_model_paths.yaml", type: "boolean", defaultValue: true, category: ["Warp Studio", "Civitai Path Sources", "Extra Model Paths"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.useCustomPaths, name: "Use Custom Paths", type: "boolean", defaultValue: true, category: ["Warp Studio", "Civitai Path Sources", "Custom Paths"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.archiveFolder, name: "Archive Folder", type: pathField, defaultValue: "", tooltip: "A folder of models you moved off this drive. Check with archive, under ⋯ in Updates, looks for new versions of them. Archive and Unarchive on a card move a version between this drive and the archive.", category: ["Warp Studio", "Civitai Path Sources", "Archive Folder"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.customCheckpoint, name: "Checkpoint Paths", type: listField, defaultValue: "", tooltip: "Optional extra checkpoint roots. One per line.", category: ["Warp Studio", "Civitai Custom Paths", "Checkpoint"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.customLora, name: "LoRA Paths", type: listField, defaultValue: "", tooltip: "Optional extra LoRA roots. One per line.", category: ["Warp Studio", "Civitai Custom Paths", "LoRA"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.customVae, name: "VAE Paths", type: listField, defaultValue: "", tooltip: "Optional extra VAE roots. One per line.", category: ["Warp Studio", "Civitai Custom Paths", "VAE"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.customUnet, name: "UNet Paths", type: listField, defaultValue: "", tooltip: "Optional extra UNet roots. One per line.", category: ["Warp Studio", "Civitai Custom Paths", "UNet"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.customEmbedding, name: "Embedding Paths", type: listField, defaultValue: "", tooltip: "Optional extra embedding roots. One per line.", category: ["Warp Studio", "Civitai Custom Paths", "Embedding"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.matureMode, name: "Mature content", type: "combo", defaultValue: "show", options: [
-        { value: "show", text: "Show everything" },
-        { value: "blur", text: "Blur previews" },
-        { value: "hide", text: "Hide mature models" },
-      ], tooltip: "Blur hides the preview image only \u2014 titles stay readable so you can still identify a model. Hide removes mature models from results and reports how many were left out.", category: ["Warp Studio", "Civitai General", "Mature Content"], onChange: () => { scheduleSettingsSync(); onMatureModeChanged(); } },
-    // ComfyUI shows the last one defined first; sortOrder puts the choice above its fields.
-    { id: SETTINGS.namingModel, sortOrder: 0, name: "Naming model", type: "combo", defaultValue: "", options: (value) => namingModelOptions(value), tooltip: "The AI that proposes the new file names. The files are the text encoders in your text_encoders folders, run by ComfyUI's Generate Text. Or use an AI that runs on this PC outside ComfyUI: set it up in the fields below.", category: ["Warp Studio", "Civitai Rename", "Naming Model"], onChange: (value) => {
-      // Only a choice made here is sent: the backend picks the model itself after a download.
-      state.namingModelDirty = String(value ?? "") !== state.syncedNamingModel;
-      scheduleSettingsSync();
-    } },
-    { id: SETTINGS.namingServerUrl, sortOrder: -1, name: "Local AI server: address", type: "text", defaultValue: DEFAULT_NAMING_SERVER, tooltip: "For the naming model 'Local AI server'. Any OpenAI-compatible server on this PC: LM Studio is http://127.0.0.1:1234/v1, Ollama http://127.0.0.1:11434/v1, llama.cpp http://127.0.0.1:8080/v1.", category: ["Warp Studio", "Civitai Rename", "Server Address"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.namingServerModel, sortOrder: -2, name: "Local AI server: model", type: "text", defaultValue: "", tooltip: "The model's name as the server lists it, such as qwen3.5:9b. Empty: the first one it offers.", category: ["Warp Studio", "Civitai Rename", "Server Model"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.llamaServerPath, sortOrder: -3, name: "llama.cpp: program", type: pathField, defaultValue: "", tooltip: "For the naming model 'llama.cpp, started by Warp Studio'. The full path of llama-server (llama-server.exe on Windows).", category: ["Warp Studio", "Civitai Rename", "llama.cpp Program"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.llamaModelPath, sortOrder: -4, name: "llama.cpp: model file", type: pathField, defaultValue: "", tooltip: "The full path of a .gguf model. For one split into parts, the first part (-00001-of-...).", category: ["Warp Studio", "Civitai Rename", "llama.cpp Model"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.fallbackCivarchive, name: "Look up previews on civarchive", type: "boolean", defaultValue: false, tooltip: "Files Civitai can't serve are looked up on civarchive.com by their SHA256 hash. Only the hash is sent.", category: ["Warp Studio", "Civitai Preview Fallback", "Civarchive"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.fallbackHuggingFace, name: "Hugging Face authors and repos", type: listField, defaultValue: "malcolmrey", tooltip: "Matched by file hash. Authors (malcolmrey) or repos (owner/name), one per line. Leave empty to skip Hugging Face.", category: ["Warp Studio", "Civitai Preview Fallback", "Hugging Face"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.fallbackAiToolkitFolders, name: "ai-toolkit output folders", type: listField, defaultValue: "", tooltip: "Folders that hold your ai-toolkit training runs. Their sample images become previews for your own trainings. One per line.", category: ["Warp Studio", "Civitai Preview Fallback", "ai-toolkit Folders"], onChange: () => scheduleSettingsSync() },
-    { id: SETTINGS.fallbackOwnCreator, name: "Creator of your own trainings", type: "text", defaultValue: "", category: ["Warp Studio", "Civitai Preview Fallback", "Own Creator"], onChange: () => scheduleSettingsSync() },
-  ],
+  settings: settingDefinitions({ onChange: onSettingChanged, namingModelOptions }),
   async setup() {
     injectStyles();
     if (await hydrateSettingsFromBackend()) scheduleSettingsSync(true);
@@ -405,7 +276,7 @@ app.registerExtension({
       title: "Studio",
       tooltip: "Your models: gallery, updates and renaming",
       type: "custom",
-      render: (el) => renderTab(el),
+      render: renderTab,
     });
     window.addEventListener("warpstudio:open-gallery", (ev) => openGallery(ev?.detail));
     // Back from plugging in or waking the archive drive: the cards follow.
@@ -421,11 +292,41 @@ app.registerExtension({
   },
 });
 
-async function renderTab(el) {
-  el.innerHTML = "";
-  const root = document.createElement("div");
-  root.className = "cu-root";
-  root.innerHTML = `
+// The parts of the panel that change, by their name in `state` and their id.
+const PANEL_ELEMENTS = {
+  gearEl: "cu-gear",
+  settingsEl: "cu-settings",
+  rootsSummaryEl: "cu-roots-summary",
+  rootsDetailsEl: "cu-roots",
+  viewSwitchEl: "cu-view-switch",
+  loadingBarEl: "cu-loading-bar",
+  statusEl: "cu-status",
+  galleryTabEl: "cu-gallery-tab",
+  galleryPaneEl: "cu-gallery-pane",
+  renameTabEl: "cu-rename-tab",
+  renamePaneEl: "cu-rename-pane",
+  updatesPaneEl: "cu-updates-pane",
+  checkEl: "cu-check",
+  moreEl: "cu-more",
+  sidecarWarningsEl: "cu-sidecar-warnings",
+  scanReportEl: "cu-scan-report",
+  resultsEl: "cu-results",
+  prevEl: "cu-prev",
+  pageInfoEl: "cu-page",
+  nextEl: "cu-next",
+  jobBarEl: "cu-job-bar",
+  progressWrapEl: "cu-progress-wrap",
+  progressFillEl: "cu-progress-fill",
+  jobTextEl: "cu-job-text",
+  progressTextEl: "cu-progress-text",
+  progressEtaEl: "cu-progress-eta",
+  jobControlsEl: "cu-job-controls",
+  pauseEl: "cu-pause",
+  stopEl: "cu-stop",
+};
+
+function panelHtml() {
+  return `
     <header class="cu-hero">
       <div class="cu-hero-title">Warp Studio</div>
       <button type="button" id="cu-gear" class="cu-gear" title="Settings" aria-label="Settings" aria-controls="cu-settings" aria-expanded="${state.settingsOpen}">⚙︎</button>
@@ -434,7 +335,7 @@ async function renderTab(el) {
     <section id="cu-settings" class="cu-card cu-settings-card"${state.settingsOpen ? "" : " hidden"}>
       <div class="cu-settings-body">
         <div class="cu-label">Model Scope</div>
-        <div class="cu-row">${MODEL_TYPES.map((t) => `<label class="cu-chip" title="Include ${t} in jobs"><input type="checkbox" data-type="${t}"${state.scopeTypes.includes(t) ? " checked" : ""}><span>${t.charAt(0).toUpperCase() + t.slice(1)}</span></label>`).join("")}</div>
+        <div class="cu-row">${MODEL_TYPES.map((t) => `<label class="cu-chip" title="Include ${t} in jobs"><input type="checkbox" data-type="${t}"${state.scopeTypes.includes(t) ? " checked" : ""}><span>${typeLabel(t)}</span></label>`).join("")}</div>
         <div class="cu-label">Options</div>
         <label class="cu-option">
           <input id="cu-rehash" type="checkbox"${state.forceRehash ? " checked" : ""}>
@@ -448,7 +349,7 @@ async function renderTab(el) {
         </label>
         <div class="cu-divider"></div>
         <div class="cu-head">
-          <div class="cu-label">Resolved Roots</div>
+          <div class="cu-label">Model folders</div>
           <button id="cu-roots-toggle" class="cu-text-btn">Show</button>
         </div>
         <div id="cu-roots-summary" class="cu-roots-sum"></div>
@@ -504,37 +405,16 @@ async function renderTab(el) {
       </div>
     </div>
   `;
+}
+
+function renderTab(el) {
+  el.innerHTML = "";
+  const root = document.createElement("div");
+  root.className = "cu-root";
+  root.innerHTML = panelHtml();
 
   state.rootEl = root;
-  state.sidecarWarningsEl = root.querySelector("#cu-sidecar-warnings");
-  state.statusEl = root.querySelector("#cu-status");
-  state.checkEl = root.querySelector("#cu-check");
-  state.moreEl = root.querySelector("#cu-more");
-  state.jobBarEl = root.querySelector("#cu-job-bar");
-  state.jobTextEl = root.querySelector("#cu-job-text");
-  state.gearEl = root.querySelector("#cu-gear");
-  state.settingsEl = root.querySelector("#cu-settings");
-  state.progressWrapEl = root.querySelector("#cu-progress-wrap");
-  state.progressFillEl = root.querySelector("#cu-progress-fill");
-  state.progressTextEl = root.querySelector("#cu-progress-text");
-  state.progressEtaEl = root.querySelector("#cu-progress-eta");
-  state.scanReportEl = root.querySelector("#cu-scan-report");
-  state.viewSwitchEl = root.querySelector("#cu-view-switch");
-  state.loadingBarEl = root.querySelector("#cu-loading-bar");
-  state.resultsEl = root.querySelector("#cu-results");
-  state.pageInfoEl = root.querySelector("#cu-page");
-  state.prevEl = root.querySelector("#cu-prev");
-  state.nextEl = root.querySelector("#cu-next");
-  state.rootsSummaryEl = root.querySelector("#cu-roots-summary");
-  state.rootsDetailsEl = root.querySelector("#cu-roots");
-  state.pauseEl = root.querySelector("#cu-pause");
-  state.stopEl = root.querySelector("#cu-stop");
-  state.jobControlsEl = root.querySelector("#cu-job-controls");
-  state.galleryTabEl = root.querySelector("#cu-gallery-tab");
-  state.galleryPaneEl = root.querySelector("#cu-gallery-pane");
-  state.renameTabEl = root.querySelector("#cu-rename-tab");
-  state.renamePaneEl = root.querySelector("#cu-rename-pane");
-  state.updatesPaneEl = root.querySelector("#cu-updates-pane");
+  for (const [name, id] of Object.entries(PANEL_ELEMENTS)) state[name] = root.querySelector(`#${id}`);
   state.renameView = renderRenameView(state.renamePaneEl, {
     store: state.renameStore,
     getJson,
@@ -547,12 +427,12 @@ async function renderTab(el) {
     setNamingModels,
     reloadResults: reloadCheckResults,
     matureMode: () => state.matureMode,
-    openPreview: openLightbox,
+    openPreview,
     copyOrReveal,
     copyPathTitle,
     filter: sharedFilter,
     onFacets: onRenameFacets,
-    onCount: () => renderViewSwitch(),
+    onCount: renderViewSwitch,
     setLoading,
   });
   state.galleryLoaded = false;
@@ -574,14 +454,13 @@ async function renderTab(el) {
     downloads: () => state.downloads,
     canTrash: () => state.canTrash,
     onDownload: (name) => startDownload({ source: "gallery", name }, galleryKey(name)),
-    onStop: (requestId) => stopDownload(requestId),
-    onDelete: (name, kind) => deleteModel(name, kind),
+    onStop: stopDownload,
+    onDelete: deleteModel,
     onSource: (name, kind) => openSourceDialog({ name, kind }, name),
   });
   bindEvents(root);
   setupToolbars();
   paintStatus();
-  renderCacheInfo();
   renderRoots();
   renderSidecarWarnings();
   renderScanReport();
@@ -599,9 +478,7 @@ async function renderTab(el) {
   // The saved dry run loads in the background, so the Rename tab shows its count.
   if (state.resultMode !== "rename") state.renameView.refresh().catch(() => {});
 
-  if (!state.currentJobId && !state.checkJobId) {
-    loadCachedResults();
-  }
+  if (!state.currentJobId && !state.checkJobId) loadCachedResults();
   // A reloaded panel finds a running download job and paints every card's state.
   loadDownloads()
     .then((jobId) => {
@@ -631,22 +508,21 @@ async function loadCachedResults() {
   // Until the last check is back, the list shows that it is loading, not that it is empty.
   state.startupLoading = true;
   setLoading("startup", true);
-  renderCacheInfo();
   renderResults();
   try {
     // Reconnect to any job that is still running server-side (scan or
     // check) so a page reload keeps progress and the pause/stop controls.
-    const activeResp = await getJson("/warp-studio/updater/jobs/active").catch(() => ({ job: null }));
+    const { job } = await getJson("/warp-studio/updater/jobs/active").catch(() => ({}));
     if (superseded()) return;
-    if (activeResp.job) {
-      attachToRunningJob(activeResp.job);
+    if (job) {
+      attachToRunningJob(job);
       // A download job leaves the last check on screen; any other job owns the view.
-      if (activeResp.job.type !== MODEL_DOWNLOAD_JOB) return;
+      if (job.type !== MODEL_DOWNLOAD_JOB) return;
     }
 
     const resp = await getJson("/warp-studio/updater/last-check");
     if (superseded()) return;
-    state.sidecarWarnings = Array.isArray(resp.sidecarWarnings) ? resp.sidecarWarnings : [];
+    state.sidecarWarnings = resp.sidecarWarnings || [];
     renderSidecarWarnings();
     if (!resp.data) {
       if (resp.cacheInvalid) {
@@ -660,27 +536,12 @@ async function loadCachedResults() {
     if (resp.data.inProgress && !otherJobAttached) {
       // The active-job request failed but a check is still running: attach
       // to it through the id the last-check endpoint reports.
-      attachToRunningJob({
-        jobId: resp.data.jobId,
-        type: "check-updates",
-        status: "running",
-        itemCount: resp.data.itemCount || 0,
-        message: "running",
-      });
+      const { jobId, itemCount } = resp.data;
+      attachToRunningJob({ jobId, itemCount, type: "check-updates" });
       return;
     }
 
-    state.cachedJobId = resp.data.jobId;
-    state.checkJobId = resp.data.jobId;
-    state.checkSummary = resp.data.summary || null;
-    state.archiveInfo = resp.data.archive || null;
-    state.archiveError = "";
-    state.cachedAt = resp.data.checkedAt || null;
-    state.cacheFilesChanged = resp.data.filesChanged
-      ? { added: resp.data.filesAdded || 0, removed: resp.data.filesRemoved || 0 }
-      : null;
-    renderCacheInfo();
-    state.pageOffset = 0;
+    takeLastCheck(resp.data);
     await loadResultPage(true);
   } catch {
     // cache load is best-effort
@@ -690,9 +551,21 @@ async function loadCachedResults() {
     // No forced redraw: cards already drawn stay, so their entry animation
     // plays out. The loading note cleared the signature itself, so it is
     // still replaced.
-    renderCacheInfo();
     renderResults();
   }
+}
+
+/* The server's record of the last check becomes the one the lists show. */
+function takeLastCheck(record) {
+  state.cachedJobId = record.jobId;
+  state.checkJobId = record.jobId;
+  state.checkSummary = record.summary || null;
+  state.archiveInfo = record.archive || null;
+  state.archiveError = "";
+  state.cachedAt = record.checkedAt || null;
+  state.cacheFilesChanged = record.filesChanged ? { added: record.filesAdded, removed: record.filesRemoved } : null;
+  renderCacheInfo();
+  state.pageOffset = 0;
 }
 
 function attachToRunningJob(job) {
@@ -703,9 +576,7 @@ function attachToRunningJob(job) {
   state.currentProgress = job.progress || 0;
   state.currentTotal = job.total || 0;
   state.currentItemCount = job.itemCount || 0;
-  if (job.type === "check-updates") {
-    state.checkJobId = job.jobId;
-  }
+  if (job.type === "check-updates") state.checkJobId = job.jobId;
   updateProgress(state.currentProgress, state.currentTotal, true);
   updateControlButtons();
   setStatus(`Reconnected \u2014 ${job.message || "running"}`);
@@ -748,17 +619,14 @@ async function recoverFromLostJob() {
     state.checkSummary = null;
     state.cachedAt = null;
     state.cacheFilesChanged = null;
-    state.resultItems = [];
-    state.resultTotal = 0;
-    state.resultOffset = 0;
+    clearResults();
     state.pageOffset = 0;
     updateProgress(0, 0, false);
     updateControlButtons();
-    renderCacheInfo();
     renderResults();
     setStatus("The server was restarted \u2014 reloading the last saved results.", "error");
     // A dry run the panel was following is gone too: unlock the Rename view.
-    if (state.renameView) state.renameView.refresh();
+    state.renameView?.refresh();
     await loadCachedResults();
   } finally {
     state.recoveringJob = false;
@@ -768,10 +636,19 @@ async function recoverFromLostJob() {
 const SCAN_TOOLTIP =
   "Download missing .civitai.info sidecars and preview images. Files Civitai can't serve are looked up on the sources set under Preview Fallback in the settings. Files that already have metadata and a preview are skipped, and nothing is compared for updates.";
 
+function moreMenuHtml() {
+  const items = moreMenuItems({ archiveFolder: state.savedArchiveFolder, busy: Boolean(state.currentJobId) });
+  const buttons = items.map(({ key, label, disabled }) => {
+    const title = key === "scan" ? ` title="${escapeHtml(SCAN_TOOLTIP)}"` : "";
+    return `<button type="button" class="cu-more-item" data-more="${key}"${title}${disabled ? " disabled" : ""}>${escapeHtml(label)}</button>`;
+  });
+  return `<div class="cu-filter-panel cu-more-panel">${buttons.join("")}</div>`;
+}
+
 /* The ⋯ menu next to Check for Updates. It is filled each time it opens, so
    the items follow the archive folder setting and whether a job is running. */
 function bindMoreMenu(root) {
-  const button = root.querySelector("#cu-more");
+  const button = state.moreEl;
   const menu = root.querySelector("#cu-more-menu");
   const doc = root.ownerDocument;
   const close = (refocus) => {
@@ -779,35 +656,21 @@ function bindMoreMenu(root) {
     button.setAttribute("aria-expanded", "false");
     if (refocus) button.focus();
   };
-  const open = () => {
-    const items = moreMenuItems({
-      archiveFolder: state.savedArchiveFolder,
-      busy: Boolean(state.currentJobId),
-    });
-    menu.innerHTML =
-      `<div class="cu-filter-panel cu-more-panel">` +
-      items
-        .map((item) => {
-          const title = item.key === "scan" ? ` title="${escapeHtml(SCAN_TOOLTIP)}"` : "";
-          return `<button type="button" class="cu-more-item" data-more="${item.key}"${title}${item.disabled ? " disabled" : ""}>${escapeHtml(item.label)}</button>`;
-        })
-        .join("") +
-      `</div>`;
-    menu.hidden = false;
-    button.setAttribute("aria-expanded", "true");
-  };
   button.addEventListener("click", () => {
     // While a check runs, this square is its Stop.
     if (isChecking()) {
       close(false);
       stopCurrentJob();
-      return;
+    } else if (menu.hidden) {
+      menu.innerHTML = moreMenuHtml();
+      menu.hidden = false;
+      button.setAttribute("aria-expanded", "true");
+    } else {
+      close(false);
     }
-    if (menu.hidden) open();
-    else close(false);
   });
   menu.addEventListener("click", (event) => {
-    const item = event.target.closest && event.target.closest("[data-more]");
+    const item = event.target.closest("[data-more]");
     if (!item || item.disabled) return;
     close(true);
     if (item.dataset.more === "scan") startJob("/warp-studio/updater/jobs/scan", "scan");
@@ -826,171 +689,167 @@ function bindMoreMenu(root) {
 }
 
 function bindEvents(root) {
-  root.querySelector("#cu-check").addEventListener("click", async () => {
-    // While a check runs the button is its progress; Stop is the square beside it.
-    if (isChecking()) return;
-    await startJob("/warp-studio/updater/jobs/check-updates", "check-updates");
+  // While a check runs the button is its progress; Stop is the square beside it.
+  state.checkEl.addEventListener("click", () => {
+    if (!isChecking()) startJob("/warp-studio/updater/jobs/check-updates", "check-updates");
   });
   bindMoreMenu(root);
-  root.querySelector("#cu-pause").addEventListener("click", async () => togglePauseResume());
-  root.querySelector("#cu-stop").addEventListener("click", async () => stopCurrentJob());
-  root.querySelector("#cu-dismiss").addEventListener("click", () => clearError());
-  // Hovering, focusing or clicking a version row shows that version on its card.
-  // Hovering a row shows its version once the pointer rests on it: passing over rows on
-  // the way to the picture's ↗ leaves the version shown alone. A click or focus shows it at once.
+  state.pauseEl.addEventListener("click", togglePauseResume);
+  state.stopEl.addEventListener("click", stopCurrentJob);
+  root.querySelector("#cu-dismiss").addEventListener("click", clearError);
+  bindRowHover(root);
+  root.querySelector("#cu-roots-toggle").addEventListener("click", () => {
+    state.rootsExpanded = !state.rootsExpanded;
+    renderRoots();
+  });
+  root.addEventListener("change", onPanelChange);
+  state.prevEl.addEventListener("click", () => turnPage(-1));
+  state.nextEl.addEventListener("click", () => turnPage(1));
+  root.addEventListener("click", (ev) => {
+    if (!(ev.target instanceof HTMLElement)) return;
+    for (const [selector, press] of PRESSES) {
+      const pressed = ev.target.closest(selector);
+      if (pressed) return press(pressed, ev);
+    }
+  });
+}
+
+/* Hovering, focusing or clicking a version row shows that version on its card.
+   Hovering a row shows its version once the pointer rests on it: passing over rows on
+   the way to the picture's ↗ leaves the version shown alone. A click or focus shows it at once. */
+function bindRowHover(root) {
   let hoverTimer = 0;
   let hoverRow = null;
   const onRowPointed = (ev) => {
-    const row = ev.target?.closest?.(".cu-u-row") || null;
-    if (ev.type === "mouseover" && row && row === hoverRow) return;
+    const row = ev.target.closest(".cu-u-row");
+    const hover = ev.type === "mouseover";
+    if (hover && row && row === hoverRow) return;
     clearTimeout(hoverTimer);
     hoverRow = null;
     if (!row) return;
-    const card = row.closest(".cu-u-card");
-    if (ev.type !== "mouseover") {
-      selectRow(card, row);
+    if (!hover) {
+      selectRow(row);
       return;
     }
     hoverRow = row;
     hoverTimer = setTimeout(() => {
       hoverRow = null;
-      if (row.isConnected) selectRow(card, row);
+      if (row.isConnected) selectRow(row);
     }, HOVER_SELECT_MS);
   };
   root.addEventListener("mouseover", onRowPointed);
   root.addEventListener("focusin", onRowPointed);
   root.addEventListener("click", onRowPointed);
-  root.querySelector("#cu-roots-toggle").addEventListener("click", () => {
-    state.rootsExpanded = !state.rootsExpanded;
-    renderRoots();
+}
+
+/* A checkbox or a choice of the panel. ComfyUI rebuilds the tab each time it is opened, so
+   the job options are kept in state rather than read back from the checkboxes. */
+function onPanelChange({ target }) {
+  if (!(target instanceof HTMLInputElement)) return;
+  // A choice in a toolbar menu (Filter, Sort).
+  const menu = target.closest("[data-tb-menu]");
+  if (menu) {
+    onToolbarChange(menu.closest("[data-tb-tab]").dataset.tbTab, target);
+  } else if (target.dataset.type) {
+    const { type } = target.dataset;
+    state.scopeTypes = MODEL_TYPES.filter((t) => (t === type ? target.checked : state.scopeTypes.includes(t)));
+  } else if (target.id === "cu-rehash") {
+    state.forceRehash = target.checked;
+  } else if (target.id === "cu-refetch") {
+    state.refetchMetadata = target.checked;
+  }
+}
+
+async function turnPage(step) {
+  const offset = state.pageOffset + step * state.pageSize;
+  if (step < 0 ? state.pageOffset <= 0 : offset >= state.resultTotal) return;
+  state.pageOffset = Math.max(0, offset);
+  await loadResultPage(true);
+}
+
+// What a press in the panel does, by what was pressed. The first that matches takes it.
+const PRESSES = [
+  // The picture's open menu on an Updates or Issues card.
+  ["[data-u-open]", toggleCardMenu],
+  ["[data-u-reveal]", onRevealPressed],
+  ["[data-u-source]", onSourcePressed],
+  // The link opens the page itself; the menu has done its job.
+  ["[data-u-civitai]", leaveCardMenu],
+  ["#cu-gear", toggleSettings],
+  ["[data-tb-all], [data-tb-none]", onToolbarSelectAll],
+  ["[data-tb-act]", onToolbarAction],
+  ["[data-view]", onViewPressed],
+  // A button that waits for the archive drive: pressing it asks whether the drive is back.
+  [".cu-u-acts [data-offline]", checkArchiveDrive],
+  [".cu-u-acts :is([data-dl-action], [data-hide-action], [data-row-action])", onRowButton],
+  ["[data-group-key]", onBandPressed],
+];
+
+async function onRevealPressed(button) {
+  if (button.getAttribute("aria-disabled") === "true") return;
+  leaveCardMenu();
+  await revealCardFile(button.dataset.path);
+}
+
+async function onSourcePressed(button) {
+  closeCardMenu();
+  const { path } = button.dataset;
+  if (state.checkJobId) await openSourceDialog({ jobId: state.checkJobId, path }, path);
+}
+
+async function onViewPressed(tab) {
+  const mode = tab.dataset.view;
+  if (mode === state.resultMode) return;
+  state.resultMode = mode;
+  applyResultMode();
+  if (mode === "rename" || mode === "gallery") return;
+  // The filters stay: they serve every view.
+  state.pageOffset = 0;
+  await loadResultPage(true);
+  restoreScroll(mode);
+}
+
+/* A version row's two buttons: what they act on is the row's slot. */
+async function onRowButton(button, ev) {
+  const acts = button.closest(".cu-u-acts");
+  const slot = parseSlot(acts);
+  const { dlAction, hideAction, rowAction, requestId } = button.dataset;
+  if (dlAction === "stop") {
+    await stopDownload(requestId);
+  } else if (dlAction === "download") {
+    await onReleaseDownload(acts, slot);
+  } else if (hideAction) {
+    if (!slot.modelId || !slot.versionId) return;
+    await toggleArchivedUpdate(slot.modelId, slot.versionId, hideAction === "show");
+  } else if (rowAction === "delete") {
+    await onRowDelete(slot.path, ev.detail);
+  } else if (slot.path) {
+    // Archive or Unarchive.
+    await startMove({ jobId: state.checkJobId, path: slot.path, to: rowAction === "archive" ? "archive" : "drive" }, slot.dlKey);
+  }
+}
+
+/* A band's head: folds the band away, or opens it again. */
+async function onBandPressed(head) {
+  const key = head.dataset.groupKey;
+  if (!state.collapsed.delete(key)) state.collapsed.add(key);
+  state.pageOffset = 0;
+  await loadResultPage(true);
+}
+
+/* A box over the page. Inside the panel's root, so it takes the panel's colours; a click
+   beside it closes it. */
+function addDialog(className, label, html) {
+  const dialog = document.createElement("dialog");
+  dialog.className = className;
+  dialog.setAttribute("aria-label", label);
+  dialog.innerHTML = html;
+  state.rootEl.appendChild(dialog);
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) dialog.close();
   });
-  // ComfyUI rebuilds the tab each time it is opened, so the job options are
-  // kept in state rather than read back from the checkboxes.
-  root.addEventListener("change", async (ev) => {
-    const target = ev.target;
-    if (!(target instanceof HTMLInputElement)) return;
-    // A choice in a toolbar menu (Filter, Sort).
-    const menu = target.closest("[data-tb-menu]");
-    if (menu) {
-      const tab = menu.closest("[data-tb-tab]")?.dataset.tbTab;
-      if (tab) await onToolbarChange(tab, target);
-      return;
-    }
-    if (target.dataset.type) {
-      const type = target.dataset.type;
-      state.scopeTypes = MODEL_TYPES.filter((t) => (t === type ? target.checked : state.scopeTypes.includes(t)));
-    } else if (target.id === "cu-rehash") {
-      state.forceRehash = target.checked;
-    } else if (target.id === "cu-refetch") {
-      state.refetchMetadata = target.checked;
-    }
-  });
-  root.querySelector("#cu-prev").addEventListener("click", async () => {
-    if (state.pageOffset <= 0) return;
-    state.pageOffset = Math.max(0, state.pageOffset - state.pageSize);
-    await loadResultPage(true);
-  });
-  root.querySelector("#cu-next").addEventListener("click", async () => {
-    if (state.pageOffset + state.pageSize >= state.resultTotal) return;
-    state.pageOffset += state.pageSize;
-    await loadResultPage(true);
-  });
-  root.addEventListener("click", async (ev) => {
-    const target = ev.target;
-    if (!(target instanceof HTMLElement)) return;
-    // The picture's open menu on an Updates or Issues card.
-    const opener = target.closest("[data-u-open]");
-    if (opener) {
-      toggleCardMenu(opener);
-      return;
-    }
-    const reveal = target.closest("[data-u-reveal]");
-    if (reveal) {
-      if (reveal.getAttribute("aria-disabled") === "true") return;
-      const opener = cardMenu?.button;
-      closeCardMenu();
-      opener?.focus({ preventScroll: true });
-      await revealCardFile(reveal.dataset.path || "");
-      return;
-    }
-    const source = target.closest("[data-u-source]");
-    if (source) {
-      closeCardMenu();
-      const path = source.dataset.path || "";
-      if (path && state.checkJobId) await openSourceDialog({ jobId: state.checkJobId, path }, path);
-      return;
-    }
-    if (target.closest("[data-u-civitai]")) {
-      // The link opens the page itself; the menu has done its job.
-      const opener = cardMenu?.button;
-      closeCardMenu();
-      opener?.focus({ preventScroll: true });
-      return;
-    }
-    if (target.closest("#cu-gear")) {
-      toggleSettings();
-      return;
-    }
-    const selectAll = target.closest("[data-tb-all], [data-tb-none]");
-    if (selectAll) {
-      await onToolbarSelectAll(selectAll);
-      return;
-    }
-    const toolbarAction = target.closest("[data-tb-act]");
-    if (toolbarAction) {
-      onToolbarAction(toolbarAction);
-      return;
-    }
-    const viewTab = target.closest("[data-view]");
-    if (viewTab) {
-      const mode = viewTab.dataset.view;
-      if (!mode || mode === state.resultMode) return;
-      state.resultMode = mode;
-      applyResultMode();
-      if (mode === "rename" || mode === "gallery") return;
-      // The filters stay: they serve every view.
-      state.pageOffset = 0;
-      await loadResultPage(true);
-      restoreScroll(mode);
-      return;
-    }
-    // A button that waits for the archive drive: pressing it asks whether the drive is back.
-    if (target.closest(".cu-u-acts [data-offline]")) {
-      checkArchiveDrive();
-      return;
-    }
-    // A version row's two buttons: what they act on is the row's slot.
-    const rowButton = target.closest("[data-dl-action], [data-hide-action], [data-row-action]");
-    const acts = rowButton?.closest(".cu-u-acts");
-    if (acts) {
-      const slot = parseSlot(acts);
-      if (!slot) return;
-      const { dlAction, hideAction, rowAction } = rowButton.dataset;
-      if (dlAction === "stop") {
-        await stopDownload(rowButton.dataset.requestId || "");
-      } else if (dlAction === "download") {
-        await onReleaseDownload(acts, slot);
-      } else if (hideAction) {
-        if (!slot.modelId || !slot.versionId) return;
-        await toggleArchivedUpdate(slot.modelId, slot.versionId, hideAction === "show");
-      } else if (rowAction === "delete") {
-        await onRowDelete(slot.path || "", ev.detail);
-      } else if (rowAction === "archive" || rowAction === "unarchive") {
-        if (!slot.path) return;
-        await startMove({ jobId: state.checkJobId, path: slot.path, to: rowAction === "archive" ? "archive" : "drive" }, slot.dlKey);
-      }
-      return;
-    }
-    const groupHead = target.closest("[data-group-key]");
-    if (groupHead) {
-      const key = groupHead.dataset.groupKey || "";
-      if (!key) return;
-      if (state.collapsed.has(key)) state.collapsed.delete(key);
-      else state.collapsed.add(key);
-      state.pageOffset = 0;
-      await loadResultPage(true);
-    }
-  });
+  dialog.addEventListener("close", () => dialog.remove());
+  return dialog;
 }
 
 /* Choose source…: the listings that hold this very file, found by its hash on
@@ -998,26 +857,17 @@ function bindEvents(root) {
    the file before it writes the info file; the card is then checked again. */
 /* target: { jobId, path } for a checked file, or { name, kind } for a Gallery card. */
 async function openSourceDialog(target, label) {
-  const root = state.rootEl;
-  if (!root || !label || typeof HTMLDialogElement === "undefined") return;
-  const dialog = document.createElement("dialog");
-  dialog.className = "cu-dialog cu-src-dialog";
-  dialog.setAttribute("aria-label", SOURCE_COPY.title);
-  dialog.innerHTML = sourceDialogHtml(label.split(/[\\/]/).pop() || label, escapeHtml);
-  root.appendChild(dialog);
+  if (!label) return;
+  const name = label.split(/[\\/]/).pop() || label;
+  const dialog = addDialog("cu-dialog cu-src-dialog", SOURCE_COPY.title, sourceDialogHtml(name, escapeHtml));
   const note = dialog.querySelector("[data-src-note]");
-  const list = dialog.querySelector("[data-src-list]");
-  const input = dialog.querySelector("[data-src-url]");
   const use = dialog.querySelector("[data-src-use]");
-  dialog.addEventListener("click", (event) => {
-    if (event.target === dialog) dialog.close();
-  });
-  dialog.addEventListener("close", () => dialog.remove());
   dialog.querySelector("form").addEventListener("submit", async (event) => {
     if (event.submitter?.value !== "use") return;
     event.preventDefault();
+    const pasted = dialog.querySelector("[data-src-url]").value;
     const picked = dialog.querySelector('input[name="cu-src"]:checked');
-    const url = chosenSourceUrl(input.value, picked?.value);
+    const url = chosenSourceUrl(pasted, picked?.value);
     if (!url) {
       note.textContent = SOURCE_COPY.pick;
       return;
@@ -1039,9 +889,8 @@ async function openSourceDialog(target, label) {
   dialog.showModal();
   use.disabled = true;
   try {
-    const found = await postJson("/warp-studio/updater/sources/find", target);
-    const matches = found?.matches || [];
-    list.innerHTML = sourceRowsHtml(matches, escapeHtml);
+    const { matches = [] } = await postJson("/warp-studio/updater/sources/find", target);
+    dialog.querySelector("[data-src-list]").innerHTML = sourceRowsHtml(matches, escapeHtml);
     note.textContent = matches.length ? SOURCE_COPY.found : SOURCE_COPY.none;
   } catch (error) {
     note.textContent = error?.message || String(error);
@@ -1139,24 +988,11 @@ async function showInUpdates(modelId) {
 /* Check for Updates while the saved results are fresh asks first, in a box over
    the page: true to check again. Escape or a click beside it keeps the results. */
 function confirmFreshCheck() {
-  const root = state.rootEl;
-  if (!root || typeof HTMLDialogElement === "undefined") return Promise.resolve(true);
-  const dialog = document.createElement("dialog");
-  dialog.className = "cu-dialog";
-  dialog.setAttribute("aria-label", "Check again?");
-  dialog.innerHTML = freshCheckDialogHtml(timeAgo(state.cachedAt), escapeHtml);
-  // Inside the panel's root, so the box takes the panel's colours.
-  root.appendChild(dialog);
+  const dialog = addDialog("cu-dialog", "Check again?", freshCheckDialogHtml(timeAgo(state.cachedAt), escapeHtml));
   return new Promise((resolve) => {
-    dialog.addEventListener("click", (event) => {
-      if (event.target === dialog) dialog.close("keep");
-    });
-    dialog.addEventListener("close", () => {
-      dialog.remove();
-      resolve(dialog.returnValue === "check");
-    });
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "check"));
     dialog.showModal();
-    dialog.querySelector('[value="check"]')?.focus();
+    dialog.querySelector('[value="check"]').focus();
   });
 }
 
@@ -1275,62 +1111,73 @@ function onToolbarQuery(tab, value) {
   renderToolbars();
 }
 
-function typeOptions() {
-  const selected = state.filterTypes || [];
-  return state.facets.modelTypes.map((value) => ({ value, label: capitalize(value), checked: selected.includes(value) }));
+/* The Filter menu's lists of ticks: what each lists, what is ticked, and taking new ticks. */
+const TICK_LISTS = {
+  types: {
+    title: "Types",
+    all: () => state.facets.modelTypes,
+    label: typeLabel,
+    ticked: () => state.filterTypes || [],
+    take: (ticked) => { state.filterTypes = ticked; },
+  },
+  bases: {
+    title: "Bases",
+    all: () => state.facets.baseModels,
+    label: (base) => base,
+    ticked: () => state.filterBases || [],
+    take: (ticked) => { state.filterBases = ticked; },
+  },
+  // The Gallery's categories: those its models have, and "", No category.
+  categories: {
+    title: "Categories",
+    all: () => state.galleryFacets.categories,
+    label: (category) => (category ? CATEGORY_LABELS[category] : NO_CATEGORY),
+    ticked: () => state.filterCategories ?? state.galleryFacets.categories,
+    // Ticking every one is the same as no filter.
+    take: (ticked) => {
+      const all = state.galleryFacets.categories;
+      state.filterCategories = all.every((value) => ticked.includes(value)) ? null : ticked;
+    },
+  },
+};
+
+function tickSection(key) {
+  const { title, all, label, ticked } = TICK_LISTS[key];
+  const on = ticked();
+  const options = all().map((value) => ({ value, label: label(value), checked: on.includes(value) }));
+  return { kind: "checks", key, title, options, actions: true };
 }
 
-function baseOptions() {
-  const selected = state.filterBases || [];
-  return state.facets.baseModels.map((value) => ({ value, label: value, checked: selected.includes(value) }));
-}
-
-/* The Gallery's categories: those its models have, and No category. A value of "" is No category. */
-function categoryOptions() {
-  const selected = state.filterCategories;
-  return state.galleryFacets.categories.map((value) => ({
-    value,
-    label: value ? CATEGORY_LABELS[value] : NO_CATEGORY,
-    checked: selected === null || selected.includes(value),
-  }));
-}
-
-/* A change to the Gallery's categories; ticking every one is the same as no filter. */
-function setCategories(selected) {
-  const all = state.galleryFacets.categories;
-  state.filterCategories = all.every((value) => selected.includes(value)) ? null : selected;
-}
-
-function menuSections(tab, name) {
-  if (name === "filter") {
-    const types = { kind: "checks", key: "types", title: "Types", options: typeOptions(), actions: true };
-    const bases = { kind: "checks", key: "bases", title: "Bases", options: baseOptions(), actions: true };
-    if (tab === "gallery") {
-      const sections = [bases];
-      if (state.galleryFacets.categories.length > 0) {
-        sections.push({ kind: "checks", key: "categories", title: "Categories", options: categoryOptions(), actions: true });
-      }
-      if (downloadableCount() > 0) {
-        sections.push({ kind: "toggle", key: "includeDownloadable", label: "Include downloadable", checked: state.includeDownloadable });
-      }
-      return sections;
+function filterSections(tab) {
+  if (tab === "gallery") {
+    const sections = [tickSection("bases")];
+    if (state.galleryFacets.categories.length > 0) sections.push(tickSection("categories"));
+    if (downloadableCount() > 0) {
+      sections.push({ kind: "toggle", key: "includeDownloadable", label: "Include downloadable", checked: state.includeDownloadable });
     }
-    if (tab === "rename") return [types, bases];
-    return [types, bases, { kind: "toggle", key: "showHidden", label: "Show hidden", checked: state.showHidden }];
+    return sections;
   }
+  const sections = [tickSection("types"), tickSection("bases")];
+  if (tab === "updates") sections.push({ kind: "toggle", key: "showHidden", label: "Show hidden", checked: state.showHidden });
+  return sections;
+}
+
+function sortSections(tab) {
+  const choice = (key, title, options, value) => ({ kind: "choice", key, title, options, value });
   if (tab === "gallery") {
     return [
-      { kind: "choice", key: "groupBy", title: "Group by", options: GALLERY_GROUPS, value: state.galleryArrange.groupBy },
-      { kind: "choice", key: "sort", title: "Sort", options: GALLERY_SORTS, value: state.galleryArrange.sort },
+      choice("groupBy", "Group by", GALLERY_GROUPS, state.galleryArrange.groupBy),
+      choice("sort", "Sort", GALLERY_SORTS, state.galleryArrange.sort),
     ];
   }
-  const sections = [{ kind: "choice", key: "groupBy", title: "Group", options: GROUP_OPTIONS, value: state.groupBy }];
+  const sections = [choice("groupBy", "Group", GROUP_OPTIONS, state.groupBy)];
   if (state.groupBy !== "none") {
     // The same grouping twice means nothing, so the first choice is not offered again.
-    sections.push({ kind: "choice", key: "thenBy", title: "Then", options: GROUP_OPTIONS.filter((o) => o.value !== state.groupBy), value: state.thenBy });
+    sections.push(choice("thenBy", "Then", GROUP_OPTIONS.filter((o) => o.value !== state.groupBy), state.thenBy));
   }
-  sections.push({ kind: "choice", key: "sort", title: "Sort", options: SORT_OPTIONS, value: state.sortOrder });
-  sections.push({ kind: "choice", key: "pageSize", title: "Per page", options: PAGE_SIZES.map((v) => ({ value: String(v), label: String(v) })), value: String(state.pageSize) });
+  sections.push(choice("sort", "Sort", SORT_OPTIONS, state.sortOrder));
+  const sizes = PAGE_SIZES.map((size) => ({ value: String(size), label: String(size) }));
+  sections.push(choice("pageSize", "Per page", sizes, String(state.pageSize)));
   return sections;
 }
 
@@ -1386,7 +1233,9 @@ function infoPopoverHtml() {
 function fillToolbarMenu(tab, name) {
   const slot = state.toolbarEls[tab]?.querySelector(`[data-tb-menu="${name}"]`);
   if (!slot) return;
-  const html = name === "info" ? infoPopoverHtml() : menuHtml(menuSections(tab, name), escapeHtml);
+  const html = name === "info"
+    ? infoPopoverHtml()
+    : menuHtml(name === "filter" ? filterSections(tab) : sortSections(tab), escapeHtml);
   // Radio names differ on every call; they say nothing about the content.
   const signature = html.replace(/ name="[^"]*"/g, "");
   if (slot.dataset.sig === signature) return;
@@ -1412,70 +1261,61 @@ function refreshOpenMenus() {
 
 /* A change in a Filter or Sort menu. */
 async function onToolbarChange(tab, input) {
-  const key = input.dataset.key || "";
-  const value = input.dataset.value ?? "";
-  if (key === "categories") {
-    const selected = new Set(state.filterCategories ?? state.galleryFacets.categories);
-    if (input.checked) selected.add(value);
-    else selected.delete(value);
-    setCategories([...selected]);
-    await onFiltersChanged();
-  } else if (key === "types" || key === "bases") {
-    const selection = key === "types" ? "filterTypes" : "filterBases";
-    const selected = new Set(state[selection] || []);
-    if (input.checked) selected.add(value);
-    else selected.delete(value);
-    state[selection] = [...selected];
+  const { key, value } = input.dataset;
+  const list = TICK_LISTS[key];
+  if (list) {
+    const ticked = new Set(list.ticked());
+    if (input.checked) ticked.add(value);
+    else ticked.delete(value);
+    list.take([...ticked]);
     await onFiltersChanged();
   } else if (key === "showHidden") {
-    state.showHidden = Boolean(input.checked);
-    state.pageOffset = 0;
-    renderToolbars();
-    await loadResultPage(true);
+    state.showHidden = input.checked;
+    await restartList();
   } else if (key === "includeDownloadable") {
-    state.includeDownloadable = Boolean(input.checked);
+    state.includeDownloadable = input.checked;
     renderToolbars();
     state.galleryView?.rerender();
   } else if (tab === "gallery") {
-    if (key !== "groupBy" && key !== "sort") return;
     state.galleryArrange = { ...state.galleryArrange, [key]: value };
     writeGalleryArrange(state.galleryArrange);
     renderToolbars();
     state.galleryView?.render();
-  } else if (key === "pageSize") {
-    const next = Number(value || PAGE_SIZES[0]);
-    state.pageSize = PAGE_SIZES.includes(next) ? next : PAGE_SIZES[0];
-    state.pageOffset = 0;
-    renderToolbars();
-    await loadResultPage(true);
-  } else if (key === "sort" || key === "groupBy" || key === "thenBy") {
-    if (key === "sort") {
-      state.sortOrder = value;
-    } else if (key === "groupBy") {
-      state.groupBy = value;
-      if (state.thenBy === state.groupBy) state.thenBy = "none";
-    } else {
-      state.thenBy = value;
-    }
-    state.pageOffset = 0;
-    state.collapsed.clear();
-    renderArrange();
-    await loadResultPage(true);
+  } else {
+    arrangeList(key, value);
+    await restartList();
   }
 }
 
-/* Select all / Deselect all in the Types or Bases menu. */
-async function onToolbarSelectAll(button) {
-  const all = button.dataset.tbAll !== undefined;
-  const key = all ? button.dataset.tbAll : button.dataset.tbNone;
-  if (key === "categories") {
-    setCategories(all ? [...state.galleryFacets.categories] : []);
-    await onFiltersChanged();
+/* The Sort menu of Updates and Issues. A new order opens every band again. */
+function arrangeList(key, value) {
+  if (key === "pageSize") {
+    state.pageSize = Number(value);
     return;
   }
-  const selection = key === "types" ? "filterTypes" : "filterBases";
-  const facet = key === "types" ? "modelTypes" : "baseModels";
-  state[selection] = all ? [...(state.facets[facet] || [])] : [];
+  if (key === "sort") {
+    state.sortOrder = value;
+  } else if (key === "thenBy") {
+    state.thenBy = value;
+  } else {
+    state.groupBy = value;
+    if (state.thenBy === value) state.thenBy = "none";
+  }
+  state.collapsed.clear();
+}
+
+/* The list was arranged another way: it starts over at its first page. */
+async function restartList() {
+  state.pageOffset = 0;
+  renderToolbars();
+  await loadResultPage(true);
+}
+
+/* Select all / Deselect all in a list of ticks. */
+async function onToolbarSelectAll(button) {
+  const { tbAll, tbNone } = button.dataset;
+  const list = TICK_LISTS[tbAll ?? tbNone];
+  list.take(tbAll === undefined ? [] : [...list.all()]);
   await onFiltersChanged();
 }
 
@@ -1503,26 +1343,18 @@ async function startJobNow(endpoint, type, { includeArchive = false } = {}) {
     setStatus("A job is already running.", "error");
     return;
   }
-  const modelTypes = selectedTypes();
+  const modelTypes = [...state.scopeTypes];
   if (!modelTypes.length) {
     setStatus("Select at least one model type in the \u2699 settings.", "error");
     return;
   }
-  const forceRehash = state.forceRehash;
-  const payload = {
-    modelTypes,
-    refetchMetadata: state.refetchMetadata,
-    forceRehash,
-  };
-
+  const payload = { modelTypes, refetchMetadata: state.refetchMetadata, forceRehash: state.forceRehash };
   if (includeArchive) payload.includeArchive = true;
 
-  if (type === "check-updates" && !includeArchive && !state.forceNextRecheck && !state.cacheFilesChanged && !forceRehash && state.cachedAt
-      && coversSameScope(modelTypes)) {
-    const ttl = Number(getSetting(SETTINGS.cacheTtlMinutes, 240)) * 60 * 1000;
-    const age = Date.now() - new Date(state.cachedAt).getTime();
-    if (ttl > 0 && age < ttl && state.cachedJobId && !(await confirmFreshCheck())) {
-      // Fresh results, and the box said keep them: show them without a check.
+  const check = type === "check-updates";
+  if (check && !includeArchive && savedResultsAreFresh(modelTypes)) {
+    if (!(await confirmFreshCheck())) {
+      // The box said keep them: show them without a check.
       state.checkJobId = state.cachedJobId;
       state.pageOffset = 0;
       await loadResultPage(true);
@@ -1538,60 +1370,43 @@ async function startJobNow(endpoint, type, { includeArchive = false } = {}) {
   state.checkFlashUntil = 0;
 
   try {
-    const data = await postJson(endpoint, payload);
-    state.currentJobId = data.jobId;
-    state.currentJobType = type;
-    state.currentJobStatus = "queued";
-    state.currentPhase = "";
-    state.currentSummary = null;
-    state.currentProgress = 0;
-    state.currentTotal = 0;
-    state.currentItemCount = 0;
-    state.lastStatus = "";
-    state.lastItemCount = -1;
-    resetEta();
-    if (type === "check-updates") {
-      state.checkJobId = data.jobId;
-      state.cachedJobId = data.jobId;
+    const { jobId } = await postJson(endpoint, payload);
+    if (check) {
+      state.checkJobId = jobId;
+      state.cachedJobId = jobId;
       state.checkSummary = null;
       state.freshPaths.clear();
       state.pageOffset = 0;
-      state.resultItems = [];
-      state.resultTotal = 0;
-      state.resultOffset = 0;
       // The filter options stay until the new check brings its own: without options the ticks are lost.
+      clearResults();
     }
+    bindJob(jobId, type, check ? "Scanning files and checking updates\u2026" : "Scanning files and refreshing metadata\u2026");
     renderResults();
-    updateProgress(0, 0, true);
-    updateControlButtons();
-    setStatus(type === "check-updates" ? "Scanning files and checking updates\u2026" : "Scanning files and refreshing metadata\u2026");
-    pollJob(data.jobId);
-    if (type === "check-updates") {
-      // The job is seeded with the previous results \u2014 show them right away.
-      await loadResultPage(true);
-    }
+    // The job is seeded with the previous results \u2014 show them right away.
+    if (check) await loadResultPage(true);
   } catch (error) {
     setStatus(`Failed to start job: ${error.message}`, "error");
   }
 }
 
-/* Saved results answer a check only for the model types that check covered:
-   narrowing or widening Model Scope asks for a new one. */
-function coversSameScope(modelTypes) {
-  const lastTypes = Array.isArray(state.checkSummary?.modelTypes) ? state.checkSummary.modelTypes : MODEL_TYPES;
-  return lastTypes.length === modelTypes.length && modelTypes.every((type) => lastTypes.includes(type));
+/* Saved results answer a check while they are young enough and nothing changed since, and
+   only for the model types that check covered: narrowing or widening Model Scope asks for
+   a new one. */
+function savedResultsAreFresh(modelTypes) {
+  if (!state.cachedAt || !state.cachedJobId) return false;
+  if (state.forceNextRecheck || state.cacheFilesChanged || state.forceRehash) return false;
+  const checked = Array.isArray(state.checkSummary?.modelTypes) ? state.checkSummary.modelTypes : MODEL_TYPES;
+  if (checked.length !== modelTypes.length || !modelTypes.every((type) => checked.includes(type))) return false;
+  const ttl = Number(getSetting(SETTINGS.cacheTtlMinutes, 240)) * 60 * 1000;
+  return ttl > 0 && Date.now() - new Date(state.cachedAt).getTime() < ttl;
 }
 
 async function togglePauseResume() {
   if (!state.currentJobId) return;
+  const action = state.currentJobStatus === "paused" ? "resume" : "pause";
   try {
-    if (state.currentJobStatus === "paused") {
-      await postJson(`/warp-studio/updater/jobs/${state.currentJobId}/resume`, {});
-      setStatus("Job resumed.");
-    } else {
-      await postJson(`/warp-studio/updater/jobs/${state.currentJobId}/pause`, {});
-      setStatus("Job paused.");
-    }
+    await postJson(`/warp-studio/updater/jobs/${state.currentJobId}/${action}`, {});
+    setStatus(`Job ${action}d.`);
   } catch (error) {
     setStatus(`Failed to pause/resume: ${error.message}`, "error");
   }
@@ -1609,203 +1424,215 @@ async function stopCurrentJob() {
   }
 }
 
+/* Follows a job until it ends. A job bound later takes the timer over. */
 function pollJob(jobId) {
   if (state.pollTimer) clearInterval(state.pollTimer);
-  // Download records seen as done, so the list reloads once per finished download.
-  let seenDone = null;
-  let consecutiveFailures = 0;
-  let retryAt = 0;
+  // seenDone: the downloads seen as done, so the list reloads once per finished download.
+  const poll = { jobId, failures: 0, retryAt: 0, seenDone: null };
   // A slow tick must not overlap the next one: two ticks can both see the
   // job finish and run the completion path twice.
   let tickInFlight = false;
   state.pollTimer = setInterval(async () => {
-    if (tickInFlight || Date.now() < retryAt) return;
+    if (tickInFlight || Date.now() < poll.retryAt) return;
     tickInFlight = true;
     try {
-      const job = await getJson(`/warp-studio/updater/jobs/${jobId}`);
-      // A new job was bound while this tick waited: it owns the state now.
-      if (state.currentJobId !== jobId) return;
-      if (consecutiveFailures) clearError(); // the "Reconnecting" notice is over
-      consecutiveFailures = 0;
-      const status = job.status || "running";
-      const progress = Number(job.progress || 0);
-      const total = Number(job.total || 0);
-      const itemCount = Number(job.itemCount || 0);
-
-      state.currentJobStatus = status;
-      // The naming phase counts releases, not files: its own rate, so a fresh estimate.
-      // A check never goes back to its files after naming; it only finishes, so the
-      // button keeps counting the releases until the job ends.
-      const phase = String(job.phase || "") || (state.currentPhase === "naming" ? "naming" : "");
-      if (phase !== state.currentPhase) resetEta();
-      state.currentPhase = phase;
-      state.currentSummary = job.summary || null;
-      state.currentMessage = String(job.message || "");
-      if (Array.isArray(job.summary?.sidecarWarnings)) {
-        state.sidecarWarnings = job.summary.sidecarWarnings;
-        renderSidecarWarnings();
-      }
-      state.currentProgress = progress;
-      state.currentTotal = total;
-      state.currentItemCount = itemCount;
-      sampleEta(progress, total, status);
-      updateProgress(progress, total, true);
-      renderProgressCounts();
-      updateControlButtons();
-
-      const statusChanged = status !== state.lastStatus;
-      const countChanged = itemCount !== state.lastItemCount;
-
-      if (state.currentJobType === "check-updates") {
-        if (job.summary && Object.keys(job.summary).length > 0) state.checkSummary = job.summary;
-        takeArchiveResult(job.summary);
-        if (countChanged) {
-          for (const item of state.resultItems) {
-            const path = (item.localVersions || [])[0]?.modelPath || "";
-            if (path && item.isProvisional) state.freshPaths.add(String(path).toLowerCase());
-          }
-        }
-        // A quiet, in-place reload, and only when something changed. A re-checked
-        // card keeps the count, so an unchanged count still refreshes now and then.
-        const onPage1 = state.pageOffset === 0;
-        const running = status === "running" || status === "queued" || status === "paused";
-        const stale = Date.now() - (state.lastQuietReloadAt || 0) >= QUIET_RELOAD_MS;
-        if ((statusChanged || countChanged || (running && onPage1 && stale)) && isTabVisible()) {
-          state.lastQuietReloadAt = Date.now();
-          await loadResultPage(false, { quiet: true });
-        }
-      }
-
-      if (state.currentJobType === "scan" && job.summary && Object.keys(job.summary).length > 0) {
-        state.scanSummary = job.summary;
-        state.scanHint = "Run Check for Updates to see available updates.";
-        renderScanReport();
-      }
-
-      state.lastStatus = status;
-      state.lastItemCount = itemCount;
-
-      const renameJob = RENAME_JOB_TYPES.includes(state.currentJobType);
-      const scanJob = state.currentJobType === "scan";
-      const downloadJob = state.currentJobType === MODEL_DOWNLOAD_JOB;
-      const finished = ["completed", "failed", "cancelled"].includes(status);
-      if (downloadJob && !finished) {
-        // Each tick paints the cards in place; the list reloads only when a download finished.
-        await loadDownloads();
-        paintDownloads();
-        const done = new Set([...state.downloads.values()].filter((r) => r.state === "done").map((r) => r.id));
-        const newlyDone = seenDone !== null && [...done].some((id) => !seenDone.has(id));
-        seenDone = done;
-        if (newlyDone) await refreshAfterAction();
-      }
-      if (renameJob && !finished && state.renameView) state.renameView.onJob(job, false);
-
-      if (finished) {
-        clearInterval(state.pollTimer);
-        state.pollTimer = null;
-        if (state.currentJobType === "check-updates") {
-          // The finished job is the source of truth for the list, whatever
-          // the view was bound to while it ran.
-          state.checkJobId = jobId;
-          state.cachedJobId = jobId;
-          // A stopped or failed check holds partial results: the next click
-          // must run a check instead of serving them as the cache.
-          if (status !== "completed") state.forceNextRecheck = true;
-          if (job.summary && Object.keys(job.summary).length > 0) state.checkSummary = job.summary;
-          takeArchiveResult(job.summary);
-          // A completed check forgets the finished moves: their rows show the files as they are now.
-          await loadDownloads().catch(() => {});
-          await loadResultPage(true);
-          loadModelStats();
-        }
-        if (state.currentJobType === "scan") {
-          if (job.summary && Object.keys(job.summary).length > 0) state.scanSummary = job.summary;
-          // Cached check results predate the pictures this scan found: the next click runs a check.
-          if (job.summary?.previewsFound > 0) state.forceNextRecheck = true;
-          state.scanHint = "Run Check for Updates to see available updates.";
-          renderScanReport();
-          renderResults();
-        }
-        if (status === "failed") {
-          const msg = Array.isArray(job.errors) && job.errors.length ? job.errors[0] : "Unknown error";
-          setStatus(`Failed: ${msg}`, "error");
-        } else if (status === "cancelled") {
-          setStatus("Job cancelled");
-        } else if (renameJob) {
-          setStatus("Done");
-        } else if (downloadJob) {
-          setStatus(finishedText(job.summary));
-        } else if (state.currentJobType === "check-updates") {
-          state.cachedAt = new Date().toISOString();
-          state.cacheFilesChanged = null;
-          renderCacheInfo();
-          // An archive that could not be checked is said here too, not only in the info popover.
-          for (const [text, level] of checkDoneStatus(job.summary)) setStatus(text, level);
-        } else {
-          setStatus("Scan complete");
-        }
-        if (state.currentJobType === "check-updates" && status !== "failed") {
-          // Its result shows on its button for a few seconds; an error stays in the pill.
-          state.checkFlashText = status === "cancelled" ? "Check stopped" : checkDoneStatus(job.summary)[0][0];
-          state.checkFlashUntil = Date.now() + STATUS_FLASH_MS;
-          setTimeout(paintStatus, STATUS_FLASH_MS + 50);
-        }
-        resetEta();
-        updateProgress(progress, total, false);
-        clearCurrentJob();
-        updateControlButtons();
-        // After the job is cleared, so the view sees no active job while it reloads.
-        if (renameJob && state.renameView) await state.renameView.onJob(job, true);
-        // A rename or a scan can change the library: the gallery reads it again, once it has loaded.
-        if ((renameJob || scanJob) && state.galleryLoaded) state.galleryView?.refresh();
-        if (downloadJob) {
-          await loadDownloads().catch(() => {});
-          paintDownloads();
-          await refreshAfterAction();
-        }
-      }
+      await pollOnce(poll);
     } catch (error) {
-      if (state.currentJobId && state.currentJobId !== jobId) return; // as above: a new job owns the state
-      if (isLostJobError(error)) {
-        // A 404 for the job means the server came back without it.
-        await recoverFromLostJob();
-        return;
-      }
-      consecutiveFailures++;
-      if (consecutiveFailures < 5) {
-        setStatus(`Reconnecting... (Attempt ${consecutiveFailures}/5)`, "error");
-        return;
-      }
-      if (state.rootEl?.isConnected) {
-        // The job may well be running: this same timer keeps asking, less often.
-        retryAt = Date.now() + RETRY_MS;
-        setStatus(`Lost contact with the server (${error.message}). Trying again every ${RETRY_MS / 1000} seconds.`, "error");
-        return;
-      }
-      // The panel is closed: stop asking.
-      clearInterval(state.pollTimer);
-      state.pollTimer = null;
-      clearCurrentJob();
-      // Forget the result ids too, so reopening the tab asks the server for its running
-      // job and the last check instead of a job a restarted server never had.
-      state.checkJobId = null;
-      state.cachedJobId = null;
-      resetEta();
-      updateProgress(0, 0, false);
-      updateControlButtons();
-      clearError();
+      await onPollFailed(poll, error);
     } finally {
       tickInFlight = false;
     }
   }, POLL_MS);
 }
 
+const isFinished = (status) => ["completed", "failed", "cancelled"].includes(status);
+const hasEntries = (summary) => Boolean(summary) && Object.keys(summary).length > 0;
+
+async function pollOnce(poll) {
+  const job = await getJson(`/warp-studio/updater/jobs/${poll.jobId}`);
+  // A new job was bound while this tick waited: it owns the state now.
+  if (state.currentJobId !== poll.jobId) return;
+  if (poll.failures) clearError(); // the "Reconnecting" notice is over
+  poll.failures = 0;
+  const status = job.status || "running";
+  showJobProgress(job, status);
+
+  if (state.currentJobType === "check-updates") await followCheck(job, status);
+  if (state.currentJobType === "scan" && hasEntries(job.summary)) {
+    state.scanSummary = job.summary;
+    renderScanReport();
+  }
+  state.lastStatus = status;
+  state.lastItemCount = Number(job.itemCount || 0);
+
+  const type = state.currentJobType;
+  if (isFinished(status)) await finishJob(poll.jobId, job, status, type);
+  else if (type === MODEL_DOWNLOAD_JOB) await followDownloads(poll);
+  else if (RENAME_JOB_TYPES.includes(type)) state.renameView?.onJob(job, false);
+}
+
+function showJobProgress(job, status) {
+  // The naming phase counts releases, not files: its own rate, so a fresh estimate.
+  // A check never goes back to its files after naming; it only finishes, so the
+  // button keeps counting the releases until the job ends.
+  const phase = String(job.phase || "") || (state.currentPhase === "naming" ? "naming" : "");
+  if (phase !== state.currentPhase) resetEta();
+  state.currentPhase = phase;
+  state.currentJobStatus = status;
+  state.currentSummary = job.summary || null;
+  state.currentMessage = String(job.message || "");
+  state.currentProgress = Number(job.progress || 0);
+  state.currentTotal = Number(job.total || 0);
+  state.currentItemCount = Number(job.itemCount || 0);
+  if (Array.isArray(job.summary?.sidecarWarnings)) {
+    state.sidecarWarnings = job.summary.sidecarWarnings;
+    renderSidecarWarnings();
+  }
+  sampleEta(state.currentProgress, state.currentTotal, status);
+  updateProgress(state.currentProgress, state.currentTotal, true);
+  renderProgressCounts();
+  updateControlButtons();
+}
+
+async function followCheck(job, status) {
+  if (hasEntries(job.summary)) state.checkSummary = job.summary;
+  takeArchiveResult(job.summary);
+  const countChanged = state.currentItemCount !== state.lastItemCount;
+  if (countChanged) {
+    for (const item of state.resultItems) {
+      const path = firstPath(item);
+      if (path && item.isProvisional) state.freshPaths.add(path.toLowerCase());
+    }
+  }
+  // A quiet, in-place reload, and only when something changed. A re-checked
+  // card keeps the count, so an unchanged count still refreshes now and then.
+  const stale = !isFinished(status) && state.pageOffset === 0 && Date.now() - state.lastQuietReloadAt >= QUIET_RELOAD_MS;
+  if ((status !== state.lastStatus || countChanged || stale) && isTabVisible()) {
+    state.lastQuietReloadAt = Date.now();
+    await loadResultPage(false, { quiet: true });
+  }
+}
+
+/* Each tick paints the cards in place; the list reloads only when a download finished. */
+async function followDownloads(poll) {
+  await loadDownloads();
+  paintDownloads();
+  const before = poll.seenDone;
+  poll.seenDone = doneDownloads();
+  if (before && [...poll.seenDone].some((id) => !before.has(id))) await refreshAfterAction();
+}
+
+async function finishJob(jobId, job, status, type) {
+  clearInterval(state.pollTimer);
+  state.pollTimer = null;
+  if (type === "check-updates") {
+    await finishCheck(jobId, status);
+  } else if (type === "scan") {
+    // Cached check results predate the pictures this scan found: the next click runs a check.
+    if (job.summary?.previewsFound > 0) state.forceNextRecheck = true;
+    renderResults();
+  }
+  // Not from `type`: a finished check whose list found the server restarted was dropped meanwhile.
+  const checked = state.currentJobType === "check-updates";
+  tellJobEnd(job, status, type, checked);
+  if (checked && status !== "failed") {
+    // Its result shows on its button for a few seconds; an error stays in the pill.
+    state.checkFlashText = status === "cancelled" ? "Check stopped" : checkDoneStatus(job.summary)[0][0];
+    state.checkFlashUntil = Date.now() + STATUS_FLASH_MS;
+    setTimeout(paintStatus, STATUS_FLASH_MS + 50);
+  }
+  resetEta();
+  updateProgress(job.progress, job.total, false);
+  clearCurrentJob();
+  updateControlButtons();
+
+  const renamed = RENAME_JOB_TYPES.includes(type);
+  // After the job is cleared, so the view sees no active job while it reloads.
+  if (renamed) await state.renameView?.onJob(job, true);
+  // A rename or a scan can change the library: the gallery reads it again, once it has loaded.
+  if ((renamed || type === "scan") && state.galleryLoaded) state.galleryView?.refresh();
+  if (type === MODEL_DOWNLOAD_JOB) {
+    await loadDownloads().catch(() => {});
+    paintDownloads();
+    await refreshAfterAction();
+  }
+}
+
+async function finishCheck(jobId, status) {
+  // The finished job is the source of truth for the list, whatever
+  // the view was bound to while it ran.
+  state.checkJobId = jobId;
+  state.cachedJobId = jobId;
+  // A stopped or failed check holds partial results: the next click
+  // must run a check instead of serving them as the cache.
+  if (status !== "completed") state.forceNextRecheck = true;
+  // A completed check forgets the finished moves: their rows show the files as they are now.
+  await loadDownloads().catch(() => {});
+  await loadResultPage(true);
+  loadModelStats();
+}
+
+/* The status line's last word on a job. */
+function tellJobEnd(job, status, type, checked) {
+  if (status === "failed") {
+    setStatus(`Failed: ${job.errors?.[0] ?? "Unknown error"}`, "error");
+  } else if (status === "cancelled") {
+    setStatus("Job cancelled");
+  } else if (RENAME_JOB_TYPES.includes(type)) {
+    setStatus("Done");
+  } else if (type === MODEL_DOWNLOAD_JOB) {
+    setStatus(finishedText(job.summary));
+  } else if (checked) {
+    state.cachedAt = new Date().toISOString();
+    state.cacheFilesChanged = null;
+    renderCacheInfo();
+    // An archive that could not be checked is said here too, not only in the info popover.
+    for (const [text, level] of checkDoneStatus(job.summary)) setStatus(text, level);
+  } else if (type === "scan") {
+    setStatus("Scan complete");
+  }
+}
+
+async function onPollFailed(poll, error) {
+  if (state.currentJobId && state.currentJobId !== poll.jobId) return; // a new job owns the state now
+  if (isLostJobError(error)) {
+    // A 404 for the job means the server came back without it.
+    await recoverFromLostJob();
+    return;
+  }
+  poll.failures++;
+  if (poll.failures < 5) {
+    setStatus(`Reconnecting... (Attempt ${poll.failures}/5)`, "error");
+    return;
+  }
+  if (state.rootEl?.isConnected) {
+    // The job may well be running: this same timer keeps asking, less often.
+    poll.retryAt = Date.now() + RETRY_MS;
+    setStatus(`Lost contact with the server (${error.message}). Trying again every ${RETRY_MS / 1000} seconds.`, "error");
+    return;
+  }
+  // The panel is closed: stop asking.
+  clearInterval(state.pollTimer);
+  state.pollTimer = null;
+  clearCurrentJob();
+  // Forget the result ids too, so reopening the tab asks the server for its running
+  // job and the last check instead of a job a restarted server never had.
+  state.checkJobId = null;
+  state.cachedJobId = null;
+  resetEta();
+  updateProgress(0, 0, false);
+  updateControlButtons();
+  clearError();
+}
+
+// Updates and Issues list the check's results; the other two views have no result pages.
+const showsResults = () => state.resultMode === "updates" || state.resultMode === "issues";
+
 /* `find`: a model id, for the page its card is on. True once a page is drawn. */
 async function loadResultPage(force, { quiet = false, find = "" } = {}) {
   const requestSeq = ++state.resultRequestSeq;
-  // The Rename and Gallery views have no result pages; switching back loads
-  // them. The Updates and Issues counts (and their filter options) still load.
-  if (state.resultMode === "rename" || state.resultMode === "gallery") {
+  // Switching back to the results loads them. Their counts (and their filter options) still load.
+  if (!showsResults()) {
     await loadModeCounts();
     return;
   }
@@ -1814,10 +1641,8 @@ async function loadResultPage(force, { quiet = false, find = "" } = {}) {
     return;
   }
   if (!isTabVisible() && !force) return;
-  if ((state.facets.modelTypes.length && Array.isArray(state.filterTypes) && state.filterTypes.length === 0) || (state.facets.baseModels.length && Array.isArray(state.filterBases) && state.filterBases.length === 0)) {
-    state.resultItems = [];
-    state.resultTotal = 0;
-    state.resultOffset = 0;
+  if (nothingTicked()) {
+    clearResults();
     renderResults();
     return true;
   }
@@ -1825,36 +1650,10 @@ async function loadResultPage(force, { quiet = false, find = "" } = {}) {
   if (!quiet) setLoading("results", true);
   const jobId = state.checkJobId;
   try {
-    const query = new URLSearchParams({
-      offset: String(state.pageOffset),
-      limit: String(state.pageSize),
-      mode: state.resultMode,
-      sort: state.sortOrder || "name",
-      showHidden: state.showHidden ? "1" : "0",
-      groupBy: state.groupBy || "none",
-      thenBy: state.thenBy || "none",
-      mature: state.matureMode || "show",
-    });
     const filters = filterParams();
-    for (const [key, value] of filters) query.append(key, value);
-    for (const key of state.collapsed) query.append("collapsed", key);
-    if (find) query.append("find", find);
-    const data = await getJson(`/warp-studio/updater/jobs/${jobId}/items?${query.toString()}`);
+    const data = await getJson(`/warp-studio/updater/jobs/${jobId}/items?${resultQuery(filters, find)}`);
     if (requestSeq !== state.resultRequestSeq) return;
-    state.resultItems = Array.isArray(data.items) ? data.items : [];
-    state.resultTotal = Number(data.totalItems || 0);
-    state.resultOffset = Number(data.offset || 0);
-    state.pageOffset = state.resultOffset;
-    state.groups = Array.isArray(data.groups) ? data.groups : [];
-    state.startsMidPrimary = Boolean(data.startsMidPrimary);
-    state.startsMidSecondary = Boolean(data.startsMidSecondary);
-    state.matureHidden = Number(data.matureHidden || 0);
-    if (data.modeCounts) state.modeCounts = data.modeCounts;
-    if (data.facets) {
-      state.checkFacets = data.facets;
-      applyFacets(mergedFacets());
-      renderFilters();
-    }
+    takeResultPage(data);
     // When every selected type or base drops out of the options (say, the
     // last model with it was hidden), the selection falls back to all of
     // them. This page was fetched under the old filter and comes back empty,
@@ -1864,7 +1663,7 @@ async function loadResultPage(force, { quiet = false, find = "" } = {}) {
       return await loadResultPage(true, { quiet, find });
     }
     if (state.resultTotal > 0 && state.resultOffset >= state.resultTotal) {
-      state.pageOffset = Math.max(0, Math.floor((state.resultTotal - 1) / state.pageSize) * state.pageSize);
+      state.pageOffset = Math.floor((state.resultTotal - 1) / state.pageSize) * state.pageSize;
       return await loadResultPage(true, { quiet, find });
     }
     renderResults();
@@ -1880,6 +1679,54 @@ async function loadResultPage(force, { quiet = false, find = "" } = {}) {
   } finally {
     if (!quiet) setLoading("results", false);
   }
+}
+
+function resultQuery(filters, find) {
+  const query = new URLSearchParams({
+    offset: String(state.pageOffset),
+    limit: String(state.pageSize),
+    mode: state.resultMode,
+    sort: state.sortOrder,
+    showHidden: state.showHidden ? "1" : "0",
+    groupBy: state.groupBy,
+    thenBy: state.thenBy,
+    mature: state.matureMode,
+  });
+  for (const [key, value] of filters) query.append(key, value);
+  for (const key of state.collapsed) query.append("collapsed", key);
+  if (find) query.append("find", find);
+  return query;
+}
+
+function takeResultPage(data) {
+  state.resultItems = data.items;
+  state.resultTotal = data.totalItems;
+  state.resultOffset = data.offset;
+  state.pageOffset = data.offset;
+  state.groups = data.groups;
+  state.startsMidPrimary = data.startsMidPrimary;
+  state.startsMidSecondary = data.startsMidSecondary;
+  state.matureHidden = data.matureHidden;
+  takeCounts(data);
+}
+
+/* The tabs' counts and the filter options, which come with every page. */
+function takeCounts({ modeCounts, facets }) {
+  state.modeCounts = modeCounts;
+  state.checkFacets = facets;
+  refreshFacets();
+}
+
+function clearResults() {
+  state.resultItems = [];
+  state.resultTotal = 0;
+  state.resultOffset = 0;
+}
+
+/* Every type or every base unticked: there is nothing to list. */
+function nothingTicked() {
+  const none = (selection, options) => options.length > 0 && selection?.length === 0;
+  return none(state.filterTypes, state.facets.modelTypes) || none(state.filterBases, state.facets.baseModels);
 }
 
 function summaryLine(s) {
@@ -1966,16 +1813,13 @@ function renderSidecarWarnings() {
 }
 
 function renderScanReport() {
-  if (!state.scanReportEl) return;
-  if (!state.scanSummary) {
-    state.scanReportEl.innerHTML = "";
-    state.scanReportEl.classList.remove("is-visible");
-    return;
-  }
+  if (!state.scanReportEl || !state.scanSummary) return;
   state.scanReportEl.classList.add("is-visible");
-  const s = state.scanSummary;
-  state.scanReportEl.innerHTML = `<div class="cu-small"><strong>Last Scan</strong> \u00b7 ${scanCounts(s)}<br>${escapeHtml(state.scanHint || "")}</div>`;
+  state.scanReportEl.innerHTML = `<div class="cu-small"><strong>Last Scan</strong> \u00b7 ${scanCounts(state.scanSummary)}<br>Run Check for Updates to see available updates.</div>`;
 }
+
+/* The file a model's card stands for first, "" without one. */
+const firstPath = (item) => String(item.localVersions?.[0]?.modelPath || "");
 
 function buildResultCard(item, cardIndex) {
   const card = document.createElement("article");
@@ -1984,7 +1828,7 @@ function buildResultCard(item, cardIndex) {
   if (item.nsfw && state.matureMode === "blur") card.dataset.mature = "blur";
   // Not re-checked yet by the running check: dimmed until it is.
   if (item.isProvisional) card.classList.add("is-provisional");
-  const path = String((item.localVersions || [])[0]?.modelPath || "").toLowerCase();
+  const path = firstPath(item).toLowerCase();
   // Settle only once the card is final; a card still waiting for its
   // re-check stays in the set until it is.
   if (path && !item.isProvisional && state.freshPaths.has(path)) {
@@ -1995,36 +1839,22 @@ function buildResultCard(item, cardIndex) {
   card.dataset.cardKey = key;
   const mode = state.resultMode;
   const rows = cardRows(item, { mode, showHidden: state.showHidden });
-  const selectedKey = pickRowKey(rows, state.cardSelection.get(key), mode);
   card.innerHTML = updatesCardHtml(item, rows, {
+    ...slotUi(),
     mode,
-    selectedKey,
-    drive: archiveDriveLabel(state.savedArchiveFolder),
-    archiveOffline: archiveOffline(),
-    listing: state.fileListing,
-    formatDate: shortDate,
+    selectedKey: state.cardSelection.get(key),
     copyTitle: copyPathTitle,
     records: state.downloads,
-    asking: rowAsking,
-    canTrash: state.canTrash,
-    archiveSet: Boolean(state.savedArchiveFolder),
-    now: Date.now(),
+    asking: rowAsking, // a Delete being asked keeps its question through a redraw
   }, escapeHtml);
   for (const el of card.querySelectorAll(".cu-copy-path")) {
-    el.addEventListener("click", (e) => copyOrReveal(e.currentTarget, e.currentTarget.dataset.path || "", state.checkJobId));
+    el.addEventListener("click", () => copyOrReveal(el, el.dataset.path, state.checkJobId));
   }
-  card.querySelector("[data-u-pic]")?.addEventListener("click", () => openLightbox(item));
+  card.querySelector("[data-u-pic]")?.addEventListener("click", () => openPreview(item));
   // Each picture falls back to its file's local preview, then to the empty look.
   const selected = card.querySelector('.cu-u-row[aria-current="true"]');
-  if (selected) showPicture(card.querySelector(".cu-g-thumb"), pictureOf(selected), PICTURE_WIDTH, noPreviewTile);
-  for (const row of card.querySelectorAll(".cu-u-row")) {
-    showPicture(row.querySelector(".cu-u-tn"), pictureOf(row), THUMB_WIDTH, emptyTile);
-  }
-  // A Delete being asked keeps its question through a redraw.
-  for (const acts of card.querySelectorAll(".cu-u-acts")) {
-    const slot = parseSlot(acts);
-    if (slot?.kind === "file" && rowAsking.has(slot.path)) paintRowSlot(acts);
-  }
+  if (selected) showCardPicture(card, selected, fetchLocalPreview);
+  for (const row of card.querySelectorAll(".cu-u-row")) showRowThumb(row, fetchLocalPreview);
   return card;
 }
 
@@ -2045,39 +1875,39 @@ function closeCardMenu() {
   document.removeEventListener("keydown", onCardMenuKey, true);
 }
 
-function onCardMenuOutside(ev) {
-  const at = ev.target;
-  if (!cardMenu || (at instanceof Node && (cardMenu.menu.contains(at) || cardMenu.button.contains(at)))) return;
+/* The menu has done its job: focus goes back to its button. */
+function leaveCardMenu() {
+  const { button } = cardMenu ?? {};
   closeCardMenu();
+  button?.focus({ preventScroll: true });
+}
+
+function onCardMenuOutside(ev) {
+  if (!cardMenu.menu.contains(ev.target) && !cardMenu.button.contains(ev.target)) closeCardMenu();
 }
 
 function onCardMenuKey(ev) {
-  if (ev.key !== "Escape" || !cardMenu) return;
-  const { button } = cardMenu;
-  closeCardMenu();
-  button.focus({ preventScroll: true });
+  if (ev.key === "Escape") leaveCardMenu();
 }
 
 function toggleCardMenu(button) {
   const same = cardMenu?.button === button;
   closeCardMenu();
   if (same) return;
-  const face = button.closest(".cu-u-face");
   const card = button.closest(".cu-u-card");
-  const row = card?.querySelector('.cu-u-row[aria-current="true"]');
-  if (!face) return;
+  const row = card.querySelector('.cu-u-row[aria-current="true"]');
   const menu = document.createElement("div");
   menu.className = "cu-g-vmenu";
   menu.setAttribute("role", "group");
   menu.innerHTML = openMenuHtml(
     {
       filePath: row?.querySelector(".cu-copy-path")?.dataset.path || "",
-      ownPath: card?.querySelector(".cu-copy-path")?.dataset.path || "",
+      ownPath: card.querySelector(".cu-copy-path")?.dataset.path || "",
       civitaiUrl: civitaiVersionUrl(button.dataset.modelUrl || "", row?.dataset.versionId || ""),
     },
     escapeHtml
   );
-  face.append(menu);
+  button.closest(".cu-u-face").append(menu);
   button.setAttribute("aria-expanded", "true");
   cardMenu = { button, menu };
   // Tabbing out of the menu closes it, as a click elsewhere does.
@@ -2115,126 +1945,23 @@ async function revealCardFile(path) {
 
 /* Show a row's version on its card: the row is marked, and the picture and the pill
    follow it. Only those change, so nothing on the card moves. */
-function selectRow(card, row) {
-  if (!card || !row || row.getAttribute("aria-current") === "true") return;
+function selectRow(row) {
+  if (row.getAttribute("aria-current") === "true") return;
+  const card = row.closest(".cu-u-card");
   // The open menu was for the version shown until now.
   if (cardMenu && card.contains(cardMenu.button)) closeCardMenu();
-  for (const other of card.querySelectorAll('.cu-u-row[aria-current]')) other.removeAttribute("aria-current");
+  card.querySelector(".cu-u-row[aria-current]")?.removeAttribute("aria-current");
   row.setAttribute("aria-current", "true");
-  showPicture(card.querySelector(".cu-g-thumb"), pictureOf(row), PICTURE_WIDTH, noPreviewTile);
-  setLine(card.querySelector("[data-u-pill]"), row.dataset.pill || "");
-  if (card.dataset.cardKey && row.dataset.uRow) state.cardSelection.set(card.dataset.cardKey, row.dataset.uRow);
+  showCardPicture(card, row, fetchLocalPreview);
+  const pill = card.querySelector("[data-u-pill]");
+  pill.innerHTML = pillHtml(row.dataset.pill, escapeHtml);
+  pill.title = row.dataset.pill;
+  state.cardSelection.set(card.dataset.cardKey, row.dataset.uRow);
 }
 
-function setLine(el, text) {
-  if (!el) return;
+// Written only when it changed, so nothing is announced or laid out again.
+function setText(el, text) {
   if (el.textContent !== text) el.textContent = text;
-  el.title = text;
-}
-
-const pictureOf = (row) => ({
-  url: row.dataset.pic || "",
-  type: row.dataset.picType || "",
-  localPath: row.dataset.localPath || "",
-});
-
-const noPreviewTile = () => Object.assign(document.createElement("span"), {
-  className: "cu-g-noimg",
-  textContent: CARD_COPY.noPreview,
-  title: CARD_COPY.noPreview,
-});
-// A row's thumbnail without a picture is its empty tile.
-const emptyTile = () => null;
-
-// Online pictures that failed to load this session: not asked for again.
-const deadPictures = new Set();
-
-/* A version's picture in its holder (the card's big picture or a row's thumbnail): the
-   online one, else the file's local preview, else the holder's empty look. An img
-   already there is reused, so a swap keeps the old picture until the new one is in. */
-function showPicture(holder, { url, type, localPath }, width, empty) {
-  if (!holder) return;
-  const current = holder.firstElementChild;
-  const put = (el) => {
-    if (current) current.replaceWith(el);
-    else holder.append(el);
-    return el;
-  };
-  const online = /^https:\/\//i.test(url || "") ? url : "";
-  if (online && type === "video" && !deadPictures.has(online)) {
-    const src = `${online}#t=0.5`;
-    let video = current?.tagName === "VIDEO" && current.getAttribute("src") === src ? current : null;
-    if (!video) {
-      video = Object.assign(document.createElement("video"), { preload: "metadata", muted: true, playsInline: true });
-      video.src = src;
-      put(video);
-    }
-    video._cuLocal = localPath;
-    if (!video._cuWired) {
-      video._cuWired = true;
-      // A dead online video falls back the same way, to a picture.
-      video.addEventListener("error", () => {
-        if (!video.parentNode) return;
-        deadPictures.add(online);
-        const img = Object.assign(document.createElement("img"), { alt: "" });
-        video.replaceWith(img);
-        wireThumbImage(img, video._cuLocal || "", true, empty);
-      }, { once: true });
-    }
-    return;
-  }
-  // A dead video, or a picture: an img, at the holder's width.
-  let src = online && type !== "video" ? sizedImage(online, width) : "";
-  if (deadPictures.has(src)) src = "";
-  if (!src && !localPath) {
-    const blank = empty();
-    if (blank) {
-      if (!current?.classList.contains(blank.className)) put(blank);
-    } else {
-      current?.remove();
-    }
-    return;
-  }
-  let img = current?.tagName === "IMG" ? current : null;
-  if (!img) img = put(Object.assign(document.createElement("img"), { alt: "", decoding: "async" }));
-  const same = src && img.getAttribute("src") === src;
-  wireThumbImage(img, localPath, !src, empty);
-  if (same) return;
-  if (src) img.src = src;
-  else img.removeAttribute("src");
-}
-
-// The local copy is the last resort: try it once, then show the empty look.
-// `loadNow` skips the online picture (there is none, or it already failed).
-// Wiring the same img again (a row swap) silences what was pending for the last one.
-function wireThumbImage(img, localPath, loadNow, empty) {
-  const token = {};
-  img._cuWire = token;
-  const live = () => img._cuWire === token && Boolean(img.parentNode);
-  const showNoPreview = () => {
-    if (!live()) return;
-    const blank = empty();
-    if (blank) img.replaceWith(blank);
-    else img.remove();
-  };
-  let triedLocal = false;
-  const loadLocal = async () => {
-    triedLocal = true;
-    const url = await fetchLocalPreview(localPath);
-    if (!live()) return;
-    if (url) img.src = url;
-    else showNoPreview();
-  };
-  img.onerror = () => {
-    if (!live()) return;
-    const failed = img.getAttribute("src") || "";
-    if (/^https:\/\//i.test(failed)) deadPictures.add(failed);
-    if (localPath && !triedLocal) loadLocal();
-    else showNoPreview();
-  };
-  if (!loadNow) return;
-  if (localPath) loadLocal();
-  else showNoPreview();
 }
 
 // Delete on a card's version row, as in the Gallery: the first click asks, the ask
@@ -2243,50 +1970,44 @@ function wireThumbImage(img, localPath, loadNow, empty) {
 const rowAsking = new Map(); // modelPath -> "confirming" | "deleting"
 const rowAskTimers = new Map();
 
-function parseSlot(acts) {
-  try {
-    return JSON.parse(acts?.dataset.slot || "null");
-  } catch {
-    return null;
-  }
-}
+const parseSlot = (acts) => JSON.parse(acts.dataset.slot);
 
-// What a row's slot is drawn with besides its record.
-function rowSlotUi(slot) {
+// What the action slots of every row are drawn with, besides their record.
+function slotUi() {
   return {
     listing: state.fileListing,
     canTrash: state.canTrash,
     archiveSet: Boolean(state.savedArchiveFolder),
     archiveOffline: archiveOffline(),
     drive: archiveDriveLabel(state.savedArchiveFolder),
-    asking: slot?.kind === "file" ? rowAsking.get(slot.path) || "" : "",
     now: Date.now(),
     formatDate: shortDate,
   };
 }
+
+const slotsOnPage = () => [...(state.resultsEl?.querySelectorAll(".cu-u-acts[data-dl-key]") ?? [])];
 
 /* Repaint one row's two action cells from its slot and record, and the row's own state.
    Written only when the markup changed; focus stays in the same cell. */
 const slotScratch = document.createElement("template");
 function paintRowSlot(acts) {
   const slot = parseSlot(acts);
-  if (!slot) return;
-  const record = slot.dlKey ? state.downloads.get(slot.dlKey) : undefined;
-  const ui = rowSlotUi(slot);
-  const html = rowActionsHtml(slot, record, ui, escapeHtml);
-  // Delete's question takes the row's status line (the card's CSS), so the row knows it too.
   const row = acts.closest(".cu-u-row");
+  const record = state.downloads.get(slot.dlKey);
+  const ui = { ...slotUi(), asking: (slot.kind === "file" && rowAsking.get(slot.path)) || "" };
+  // Delete's question takes the row's status line (the card's CSS), so the row knows it too.
   const asking = shownAsking(slot, ui.asking, ui);
-  if (row && row.dataset.asking !== asking) row.dataset.asking = asking;
+  if (row.dataset.asking !== asking) row.dataset.asking = asking;
   // Compared as the page serialises it, so an unchanged slot is never rewritten.
-  slotScratch.innerHTML = html;
-  if (acts.innerHTML !== slotScratch.innerHTML) {
+  slotScratch.innerHTML = rowActionsHtml(slot, record, ui, escapeHtml);
+  const html = slotScratch.innerHTML;
+  if (acts.innerHTML !== html) {
     const active = document.activeElement;
-    const cell = active && acts.contains(active) ? [...acts.children].indexOf(active.closest(".cu-u-cell")) : -1;
+    const cell = acts.contains(active) ? [...acts.children].indexOf(active.closest(".cu-u-cell")) : -1;
     acts.innerHTML = html;
-    if (cell >= 0) (acts.children[cell]?.querySelector("button") || acts.closest(".cu-u-row"))?.focus({ preventScroll: true });
+    if (cell >= 0) (acts.children[cell]?.querySelector("button") || row).focus({ preventScroll: true });
   }
-  paintRowDownload(acts.closest(".cu-u-row"), rowDownloadView(record));
+  paintRowDownload(row, rowDownloadView(record));
 }
 
 function setRowAsking(path, ask) {
@@ -2294,9 +2015,9 @@ function setRowAsking(path, ask) {
   rowAskTimers.delete(path);
   if (ask) rowAsking.set(path, ask);
   else rowAsking.delete(path);
-  for (const acts of state.resultsEl?.querySelectorAll(".cu-u-acts[data-dl-key]") || []) {
+  for (const acts of slotsOnPage()) {
     const slot = parseSlot(acts);
-    if (slot?.kind === "file" && slot.path === path) paintRowSlot(acts);
+    if (slot.kind === "file" && slot.path === path) paintRowSlot(acts);
   }
 }
 
@@ -2350,8 +2071,7 @@ function resultsSignature() {
     state.groupBy, state.thenBy, state.sortOrder, state.matureMode,
     state.showHidden, state.matureHidden,
     [...state.collapsed].sort(),
-    (state.groups || []).map((g) => [g.key, g.models, g.releases,
-      (g.subgroups || []).map((sub) => [sub.key, sub.models, sub.releases])]),
+    state.groups.map((g) => [g.key, g.models, g.releases, g.subgroups.map((sub) => [sub.key, sub.models, sub.releases])]),
     state.resultItems.map(cardSignature),
   ]);
 }
@@ -2367,8 +2087,8 @@ function cardSignature(item) {
 // A card's identity across reloads. A model Civitai never matched has no id, and a helper
 // file shares the id of the model whose listing it is in: the first file stands in.
 function cardKey(item) {
-  const firstPath = item.modelId && !item.helperFile ? "" : String((item.localVersions || [])[0]?.modelPath || "");
-  return `c:${item.modelId ?? ""}|${item.groupPathKey || ""}|${firstPath}`;
+  const path = item.modelId && !item.helperFile ? "" : firstPath(item);
+  return `c:${item.modelId ?? ""}|${item.groupPathKey}|${path}`;
 }
 
 function resultsPageKey() {
@@ -2386,7 +2106,7 @@ function renderResults() {
   // The rows picked on the cards belong to the check they were picked in.
   if (state.cardSelectionJobId !== state.checkJobId) {
     state.cardSelection.clear();
-    deadPictures.clear();
+    forgetDeadPictures();
     state.cardSelectionJobId = state.checkJobId;
   }
   renderViewSwitch();
@@ -2412,107 +2132,84 @@ function renderResults() {
   state.resultsEl.classList.toggle("cu-quiet", samePage);
 
   syncLocalPreviewCache();
-  if (!state.checkJobId) {
+  const empty = emptyListText();
+  if (empty) {
     state.renderedEntries = null;
-    state.resultsEl.innerHTML = "";
-    appendEmpty("Run Check for Updates to see results.");
-    renderPagination();
-    return;
+    state.resultsEl.innerHTML = `<div class="cu-empty">${escapeHtml(empty)}</div>`;
+  } else {
+    applyResultEntries(resultEntries(), samePage);
   }
-  if (!state.resultItems.length) {
-    const noTypeSelection = Array.isArray(state.filterTypes) && state.facets.modelTypes.length && state.filterTypes.length === 0;
-    const noBaseSelection = Array.isArray(state.filterBases) && state.facets.baseModels.length && state.filterBases.length === 0;
-    if (noTypeSelection || noBaseSelection) {
-      state.renderedEntries = null;
-      state.resultsEl.innerHTML = "";
-      appendEmpty("No filter options selected.");
-      renderPagination();
-      return;
+  renderPagination();
+}
+
+/* What the list says when it has nothing to show, "" when it has. */
+function emptyListText() {
+  if (!state.checkJobId) return "Run Check for Updates to see results.";
+  if (state.resultItems.length) return "";
+  if (nothingTicked()) return "No filter options selected.";
+  // With every band collapsed there are no cards, but the headers are
+  // still the only way to expand them again.
+  if (hasCollapsedBand()) return "";
+  if (state.resultTotal > 0) return "No items on this page.";
+  return state.resultMode === "issues" ? "No issues: every model was matched and checked." : "No updates found.";
+}
+
+/* The list as entries: a key, a signature and a way to build the element.
+   Only entries that are new or changed are built (see applyResultEntries). */
+function resultEntries() {
+  const entries = [];
+  let cards = 0;
+  const addCards = (items) => {
+    for (const item of items) {
+      const index = (cards += 1);
+      entries.push({ key: cardKey(item), sig: cardSignature(item), build: () => buildResultCard(item, index) });
     }
-    // With every band collapsed there are no cards, but the headers are
-    // still the only way to expand them again.
-    if (!hasCollapsedBand()) {
-      const none = state.resultMode === "issues" ? "No issues: every model was matched and checked." : "No updates found.";
-      state.renderedEntries = null;
-      state.resultsEl.innerHTML = "";
-      appendEmpty(state.resultTotal === 0 ? none : "No items on this page.");
-      renderPagination();
-      return;
-    }
-  }
+  };
+  const addBand = (level, band, collapsed, continued) => entries.push({
+    key: `${level}:${band.key}`,
+    sig: JSON.stringify([band.label, band.models, band.releases, collapsed, continued]),
+    build: () => renderBandHead(level === "g" ? "cu-group" : "cu-subgroup", band, collapsed, continued),
+  });
+
+  if (state.groupBy === "none") addCards(state.resultItems);
   // Bands are rendered from the outline rather than from the items, so a
   // collapsed band keeps its header - and with it, the way back.
-  const byPrimary = new Map();
-  for (const item of state.resultItems) {
-    const primaryKey = item.groupPrimaryKey || "";
-    const pathKey = item.groupPathKey || "";
-    if (!byPrimary.has(primaryKey)) byPrimary.set(primaryKey, new Map());
-    const buckets = byPrimary.get(primaryKey);
-    if (!buckets.has(pathKey)) buckets.set(pathKey, []);
-    buckets.get(pathKey).push(item);
-  }
+  else addBands(addBand, addCards);
 
-  // The list as entries: a key, a signature and a way to build the element.
-  // Only entries that are new or changed are built (see applyResultEntries).
-  const entries = [];
-  let cardIndex = 0;
-  const appendCard = (item) => {
-    cardIndex += 1;
-    const index = cardIndex;
-    entries.push({ key: cardKey(item), sig: cardSignature(item), build: () => buildResultCard(item, index) });
-  };
+  const notice = state.matureMode === "hide" ? matureNotice(state.matureHidden) : "";
+  if (notice) entries.push({ key: "note", sig: notice, build: () => renderMatureNotice(notice) });
+  return entries;
+}
 
-  if (state.groupBy === "none") {
-    for (const item of state.resultItems) appendCard(item);
-  } else {
-    let firstBand = true;
-    for (const group of state.groups || []) {
-      const collapsed = state.collapsed.has(group.key);
-      const buckets = byPrimary.get(group.key);
-      const hasCards = Boolean(buckets && buckets.size);
-      const hasCollapsedSub = (group.subgroups || []).some((sub) => state.collapsed.has(sub.key));
-      // A band whose cards all sit on another page is not on this one, unless
-      // it holds a collapsed header that must stay reachable.
-      if (!hasCards && !collapsed && !hasCollapsedSub) continue;
+function addBands(addBand, addCards) {
+  const isCollapsed = (band) => state.collapsed.has(band.key);
+  const cardsOf = (band) => state.resultItems.filter((item) => item.groupPathKey === band.key);
+  let firstBand = true;
+  for (const group of state.groups) {
+    const collapsed = isCollapsed(group);
+    const hasCards = state.resultItems.some((item) => item.groupPrimaryKey === group.key);
+    // A band whose cards all sit on another page is not on this one, unless
+    // it holds a collapsed header that must stay reachable.
+    if (!hasCards && !collapsed && !group.subgroups.some(isCollapsed)) continue;
 
-      const continued = firstBand && hasCards && state.startsMidPrimary;
-      entries.push({
-        key: `g:${group.key}`,
-        sig: JSON.stringify([group.label, group.models, group.releases, collapsed, continued]),
-        build: () => renderGroupHead(group, collapsed, continued),
-      });
-      firstBand = false;
-      if (collapsed) continue;
+    addBand("g", group, collapsed, firstBand && hasCards && state.startsMidPrimary);
+    firstBand = false;
+    if (collapsed) continue;
+    if (state.thenBy === "none") {
+      addCards(cardsOf(group));
+      continue;
+    }
 
-      if (state.thenBy === "none") {
-        for (const item of (buckets && buckets.get(group.key)) || []) appendCard(item);
-        continue;
-      }
-
-      let firstSub = true;
-      for (const sub of group.subgroups || []) {
-        const subCollapsed = state.collapsed.has(sub.key);
-        const list = (buckets && buckets.get(sub.key)) || [];
-        if (!list.length && !subCollapsed) continue;
-        const subContinued = firstSub && list.length > 0 && state.startsMidSecondary;
-        entries.push({
-          key: `s:${sub.key}`,
-          sig: JSON.stringify([sub.label, sub.models, sub.releases, subCollapsed, subContinued]),
-          build: () => renderSubgroupHead(sub, subCollapsed, subContinued),
-        });
-        firstSub = false;
-        if (subCollapsed) continue;
-        for (const item of list) appendCard(item);
-      }
+    let firstSub = true;
+    for (const sub of group.subgroups) {
+      const subCollapsed = isCollapsed(sub);
+      const items = cardsOf(sub);
+      if (!items.length && !subCollapsed) continue;
+      addBand("s", sub, subCollapsed, firstSub && items.length > 0 && state.startsMidSecondary);
+      firstSub = false;
+      if (!subCollapsed) addCards(items);
     }
   }
-
-  const notice = matureNoticeText();
-  if (notice) {
-    entries.push({ key: "note", sig: notice, build: () => renderMatureNotice(notice) });
-  }
-  applyResultEntries(entries, samePage);
-  renderPagination();
 }
 
 /* Replaces an element and, if keyboard focus was on it or inside it, puts focus
@@ -2584,8 +2281,8 @@ function applyResultEntries(entries, inPlace) {
 
 function hasCollapsedBand() {
   if (state.groupBy === "none") return false;
-  return (state.groups || []).some((group) => state.collapsed.has(group.key)
-    || (group.subgroups || []).some((sub) => state.collapsed.has(sub.key)));
+  return state.groups.some((group) => state.collapsed.has(group.key)
+    || group.subgroups.some((sub) => state.collapsed.has(sub.key)));
 }
 
 /* Rename is always there; Updates and Issues need a check to list anything.
@@ -2594,24 +2291,19 @@ function renderViewSwitch() {
   if (!state.viewSwitchEl) return;
   // Issues has no tab without a check; fall back to the tab that stays.
   if (!state.checkJobId && state.resultMode === "issues") state.resultMode = "updates";
-  const counts = state.modeCounts || {};
   // An icon and the count; the tab's name is its tooltip and its accessible name.
-  const tab = (mode, label, hint, withCount = true) => {
-    const selected = state.resultMode === mode ? "true" : "false";
-    return `<button class="cu-view-tab" type="button" role="tab" data-view="${mode}" aria-selected="${selected}" aria-label="${label}" title="${label}: ${hint}">`
-      + `<i class="pi ${VIEW_ICONS[mode]}" aria-hidden="true"></i>${withCount ? `<span class="cu-view-count">${Number(counts[mode] || 0)}</span>` : ""}</button>`;
-  };
-  const galleryCount = state.galleryView?.count?.();
-  counts.gallery = galleryCount;
-  const galleryTab = tab("gallery", "Gallery", "Your LoRAs, ready to add to a prompt", galleryCount != null);
-  const checkTabs = state.checkJobId
-    ? tab("updates", "Updates", "Models with a newer release") + tab("issues", "Issues", "Models Civitai could not match or check")
-    : tab("updates", "Updates", "Run Check for Updates to list newer releases", false);
-  // Rename counts the models with a new name to apply, under the same filters.
-  const renameCount = state.renameView?.count?.();
-  counts.rename = renameCount;
-  const html = galleryTab + checkTabs
-    + tab("rename", "Rename", "Rename your model files after their Civitai releases", renameCount != null);
+  const tab = (mode, label, hint, count) =>
+    `<button class="cu-view-tab" type="button" role="tab" data-view="${mode}" aria-selected="${state.resultMode === mode}" aria-label="${label}" title="${label}: ${hint}">`
+      + `<i class="pi ${VIEW_ICONS[mode]}" aria-hidden="true"></i>${count == null ? "" : `<span class="cu-view-count">${count}</span>`}</button>`;
+  const { updates, issues } = state.modeCounts;
+  const html = [
+    tab("gallery", "Gallery", "Your LoRAs, ready to add to a prompt", state.galleryView?.count()),
+    ...(state.checkJobId
+      ? [tab("updates", "Updates", "Models with a newer release", updates), tab("issues", "Issues", "Models Civitai could not match or check", issues)]
+      : [tab("updates", "Updates", "Run Check for Updates to list newer releases")]),
+    // Rename counts the models with a new name to apply, under the same filters.
+    tab("rename", "Rename", "Rename your model files after their Civitai releases", state.renameView?.count()),
+  ].join("");
   // Drawn only when it changed, and focus goes back to the tab that had it.
   const el = state.viewSwitchEl;
   if (el.dataset.sig === html) return;
@@ -2629,18 +2321,16 @@ function applyResultMode() {
   const scroller = state.rootEl?.isConnected ? findScroller(state.rootEl, getComputedStyle) : null;
   if (scroller && state.shownMode) state.scrollMemory.save(state.shownMode, scroller.scrollTop);
   state.shownMode = mode;
-  const rename = mode === "rename";
-  const gallery = mode === "gallery";
-  if (state.galleryTabEl) state.galleryTabEl.style.display = gallery ? "" : "none";
-  if (state.renameTabEl) state.renameTabEl.style.display = rename ? "" : "none";
-  if (state.updatesPaneEl) state.updatesPaneEl.style.display = rename || gallery ? "none" : "";
+  state.galleryTabEl.style.display = mode === "gallery" ? "" : "none";
+  state.renameTabEl.style.display = mode === "rename" ? "" : "none";
+  state.updatesPaneEl.style.display = showsResults() ? "" : "none";
   // A menu left open in a tab that is no longer shown would reappear with it.
   for (const wiring of Object.values(state.toolbarWiring)) wiring.close();
   renderViewSwitch();
   // A running check shows on its button here, in the pill elsewhere.
   paintStatus();
-  if (rename && state.renameView) state.renameView.refresh();
-  if (gallery) showGallery();
+  if (mode === "rename") state.renameView.refresh();
+  if (mode === "gallery") showGallery();
   restoreScroll(mode);
 }
 
@@ -2658,8 +2348,7 @@ function restoreScroll(mode) {
 async function loadModelStats() {
   try {
     const data = await getJson("/warp-studio/updater/model-stats");
-    const next = new Map(Object.entries(data?.stats || {}));
-    state.modelStats = next;
+    state.modelStats = new Map(Object.entries(data?.stats || {}));
     // Every card shows the numbers, and the categories come with them.
     if (state.galleryLoaded) state.galleryView?.rerender();
   } catch {
@@ -2669,7 +2358,6 @@ async function loadModelStats() {
 
 function showGallery() {
   const view = state.galleryView;
-  if (!view) return;
   if (!state.galleryLoaded) {
     state.galleryLoaded = true;
     loadModelStats();
@@ -2704,7 +2392,6 @@ function openedGallery(request) {
     ?? (request?.nodeId == null ? null : promptNodesOf(app).find((n) => String(n.id) === String(request.nodeId)));
   if (node) noteUsed(node);
   const view = state.galleryView;
-  if (!view) return;
   view.updateTarget().then(() => {
     if (state.galleryView === view) view.render(); // opened on purpose: bands follow the target
   }).catch(() => {});
@@ -2795,6 +2482,9 @@ async function loadDownloads() {
   return data.jobId || null;
 }
 
+const doneDownloads = () =>
+  new Set([...state.downloads.values()].filter((r) => r.state === "done").map((r) => r.id));
+
 /* While a request waits behind another job or downloads, the records are read
    every second: a waiting card then shows what it waits for, and the job bar
    binds to the download job when it starts. A bound download job's own poll
@@ -2802,7 +2492,7 @@ async function loadDownloads() {
 function watchDownloads() {
   const busy = [...state.downloads.values()].some((r) => r.state === "waiting" || r.state === "downloading");
   if (!busy) {
-    if (state.downloadWatch) clearInterval(state.downloadWatch);
+    clearInterval(state.downloadWatch);
     state.downloadWatch = null;
     return;
   }
@@ -2813,12 +2503,12 @@ function watchDownloads() {
     if (state.currentJobType === MODEL_DOWNLOAD_JOB && state.pollTimer) return;
     inFlight = true;
     try {
-      const wasDone = new Set([...state.downloads.values()].filter((r) => r.state === "done").map((r) => r.id));
+      const wasDone = doneDownloads();
       const jobId = await loadDownloads();
       paintDownloads();
       if (jobId && !state.currentJobId) {
         attachToRunningJob({ jobId, type: MODEL_DOWNLOAD_JOB, status: "running" });
-      } else if ([...state.downloads.values()].some((r) => r.state === "done" && !wasDone.has(r.id))) {
+      } else if ([...doneDownloads()].some((id) => !wasDone.has(id))) {
         await refreshAfterAction();
       }
     } catch {
@@ -2832,8 +2522,8 @@ function watchDownloads() {
 // Paint each card row's action slot in place: only what changed is written, so nothing jumps.
 // /downloads may answer after the cards were drawn, so the Recycle Bin is asked each time.
 function paintDownloads() {
-  for (const acts of state.resultsEl?.querySelectorAll(".cu-u-acts[data-dl-key]") || []) paintRowSlot(acts);
-  state.galleryView?.paintDownloads?.();
+  slotsOnPage().forEach(paintRowSlot);
+  state.galleryView?.paintDownloads();
   state.newModelBox?.paint();
   tellNewModels();
 }
@@ -2841,17 +2531,14 @@ function paintDownloads() {
 // The row's own state and, for a failure or a warning, the reason in place of the
 // version name. Attributes and text only, so the row never changes size.
 function paintRowDownload(row, view) {
-  if (!row) return;
   if (row.dataset.dlState !== view.state) row.dataset.dlState = view.state;
   const warned = view.warning ? "1" : "0";
   if (row.dataset.dlWarn !== warned) row.dataset.dlWarn = warned;
   const fail = row.querySelector(".cu-u-fail");
-  if (fail) {
-    const text = view.failure || view.warning;
-    if (fail.textContent !== text) fail.textContent = text;
-    if (text) fail.title = text;
-    else fail.removeAttribute("title");
-  }
+  const text = view.failure || view.warning;
+  setText(fail, text);
+  if (text) fail.title = text;
+  else fail.removeAttribute("title");
 }
 
 // The server's answer to a queued request: its record, and the job that does it.
@@ -2896,7 +2583,7 @@ async function onReleaseDownload(acts, slot) {
   if (state.fileListing.has(slot.dlKey)) return;
   state.fileListing.add(slot.dlKey);
   paintSlotsOf(slot.dlKey);
-  let listing = null;
+  let listing;
   try {
     const query = new URLSearchParams({
       jobId: state.checkJobId || "",
@@ -2905,11 +2592,10 @@ async function onReleaseDownload(acts, slot) {
     });
     listing = await getJson(`/warp-studio/updater/release-files?${query}`);
   } catch {
-    listing = null;
-  } finally {
-    state.fileListing.delete(slot.dlKey);
-    paintSlotsOf(slot.dlKey);
+    // as from a server without the list
   }
+  state.fileListing.delete(slot.dlKey);
+  paintSlotsOf(slot.dlKey);
   const files = Array.isArray(listing?.files) ? listing.files : [];
   if (files.length <= 1) {
     await startDownload(payload, slot.dlKey);
@@ -2918,92 +2604,14 @@ async function onReleaseDownload(acts, slot) {
   // The row may have been redrawn meanwhile: its slot is found again by its key. A row gone
   // from the page (another page, a new check) or hidden (another tab, the panel closed) picks
   // nothing: Download asks again.
-  const now = acts.isConnected
-    ? acts
-    : state.resultsEl?.querySelector(`.cu-u-acts[data-dl-key="${CSS.escape(slot.dlKey)}"]`);
+  const now = acts.isConnected ? acts : slotsOnPage().find((el) => el.dataset.dlKey === slot.dlKey);
   if (!now?.getClientRects().length) return;
-  openFileMenu(now.querySelector('[data-dl-action="download"]') || now, listing, (fileId) =>
-    startDownload({ ...payload, fileId }, slot.dlKey),
-  );
+  const button = now.querySelector('[data-dl-action="download"]') || now;
+  openFileMenu(button, listing, (fileId) => startDownload({ ...payload, fileId }, slot.dlKey), escapeHtml);
 }
 
 function paintSlotsOf(dlKey) {
-  for (const acts of state.resultsEl?.querySelectorAll(".cu-u-acts[data-dl-key]") || []) {
-    if (acts.dataset.dlKey === dlKey) paintRowSlot(acts);
-  }
-}
-
-/* The file list hangs from Download on the page itself, so the card's edge never cuts
-   it: below the button, or above it when there is no room. It closes on a pick, a click
-   elsewhere, Escape, or any scroll but its own. */
-let fileMenu = null; // { pop, anchor, onPick }
-
-function openFileMenu(anchor, listing, onPick) {
-  closeFileMenu();
-  const pop = document.createElement("div");
-  pop.className = "cu-u-fpop";
-  pop.setAttribute("role", "group");
-  pop.setAttribute("aria-label", "Files of this release");
-  pop.innerHTML = fileMenuHtml(listing, escapeHtml);
-  document.body.append(pop);
-  const at = anchor.getBoundingClientRect();
-  const margin = 8;
-  const left = Math.min(Math.max(margin, at.right - pop.offsetWidth), window.innerWidth - pop.offsetWidth - margin);
-  const below = at.bottom + 4;
-  const top = below + pop.offsetHeight <= window.innerHeight - margin ? below : Math.max(margin, at.top - pop.offsetHeight - 4);
-  pop.style.left = `${Math.round(left)}px`;
-  pop.style.top = `${Math.round(top)}px`;
-  pop.addEventListener("click", (ev) => {
-    const item = ev.target instanceof Element ? ev.target.closest("[data-u-file]") : null;
-    if (!item || item.getAttribute("aria-disabled") === "true") return;
-    const pick = fileMenu?.onPick;
-    // Focus goes back to the row, which stays while its buttons are redrawn.
-    const row = fileMenu?.anchor.closest(".cu-u-row");
-    closeFileMenu();
-    row?.focus({ preventScroll: true });
-    pick?.(item.dataset.uFile || "");
-  });
-  // Tabbing out of the list closes it, as a click elsewhere does.
-  pop.addEventListener("focusout", (ev) => {
-    if (fileMenu?.pop === pop && !pop.contains(ev.relatedTarget) && ev.relatedTarget !== anchor) closeFileMenu();
-  });
-  fileMenu = { pop, anchor, onPick };
-  document.addEventListener("click", onFileMenuOutside, true);
-  document.addEventListener("keydown", onFileMenuKey, true);
-  window.addEventListener("scroll", onFileMenuScroll, true);
-  window.addEventListener("resize", closeFileMenu);
-  pop.querySelector('[data-u-file]:not([aria-disabled="true"])')?.focus({ preventScroll: true });
-}
-
-function closeFileMenu() {
-  if (!fileMenu) return;
-  const { pop } = fileMenu;
-  fileMenu = null;
-  pop.remove();
-  document.removeEventListener("click", onFileMenuOutside, true);
-  document.removeEventListener("keydown", onFileMenuKey, true);
-  window.removeEventListener("scroll", onFileMenuScroll, true);
-  window.removeEventListener("resize", closeFileMenu);
-}
-
-function onFileMenuOutside(ev) {
-  const at = ev.target;
-  if (!fileMenu || !(at instanceof Node) || fileMenu.pop.contains(at)) return;
-  // Download again closes the list it opened, rather than asking for it once more.
-  if (fileMenu.anchor.contains(at)) ev.stopPropagation();
-  closeFileMenu();
-}
-
-function onFileMenuKey(ev) {
-  if (ev.key !== "Escape" || !fileMenu) return;
-  const { anchor } = fileMenu;
-  closeFileMenu();
-  if (anchor.isConnected) anchor.focus({ preventScroll: true });
-}
-
-function onFileMenuScroll(ev) {
-  if (fileMenu && ev.target instanceof Node && fileMenu.pop.contains(ev.target)) return;
-  closeFileMenu();
+  slotsOnPage().filter((acts) => acts.dataset.dlKey === dlKey).forEach(paintRowSlot);
 }
 
 // Archive and Unarchive: payload = { jobId, path, to: "archive" | "drive" }.
@@ -3044,7 +2652,7 @@ async function refreshAfterAction() {
 function setNamingModels(list, weak) {
   state.weakNamingModels = Array.isArray(weak) ? weak.map(String) : [];
   const names = Array.isArray(list) ? list.map(String) : [];
-  const current = String(getSetting(SETTINGS.namingModel, "") || "");
+  const current = namingModelSetting();
   if (current && !names.includes(current)) names.push(current);
   state.namingModels = names;
 }
@@ -3070,36 +2678,19 @@ function countLabel(models, releases) {
   return `${models} ${modelWord} \u00b7 <b>${releases} new</b>`;
 }
 
-function renderGroupHead(group, collapsed, continued) {
+/* A band's head (`name` is cu-group) or that of a band inside one (cu-subgroup). */
+function renderBandHead(name, band, collapsed, continued) {
   const wrap = document.createElement("div");
-  wrap.className = "cu-group-head-wrap";
+  wrap.className = `${name}-head-wrap`;
   wrap.innerHTML = `
-    <button class="cu-group-head" data-group-key="${escapeHtml(group.key)}"
-            data-collapsed="${collapsed ? "true" : "false"}" aria-expanded="${collapsed ? "false" : "true"}">
+    <button class="${name}-head" data-group-key="${escapeHtml(band.key)}"
+            data-collapsed="${collapsed}" aria-expanded="${!collapsed}">
       <span class="cu-group-caret" aria-hidden="true">\u25be</span>
-      <span class="cu-group-name">${escapeHtml(group.label || "Ungrouped")}</span>
+      <span class="${name}-name">${escapeHtml(band.label)}</span>
       ${continued ? '<span class="cu-group-cont">cont.</span>' : ""}
-      <span class="cu-group-count">${countLabel(group.models, group.releases)}</span>
+      <span class="${name}-count">${countLabel(band.models, band.releases)}</span>
     </button>`;
   return wrap;
-}
-
-function renderSubgroupHead(sub, collapsed, continued) {
-  const wrap = document.createElement("div");
-  wrap.className = "cu-subgroup-head-wrap";
-  wrap.innerHTML = `
-    <button class="cu-subgroup-head" data-group-key="${escapeHtml(sub.key)}"
-            data-collapsed="${collapsed ? "true" : "false"}" aria-expanded="${collapsed ? "false" : "true"}">
-      <span class="cu-group-caret" aria-hidden="true">\u25be</span>
-      <span class="cu-subgroup-name">${escapeHtml(sub.label || "Unknown")}</span>
-      ${continued ? '<span class="cu-group-cont">cont.</span>' : ""}
-      <span class="cu-subgroup-count">${countLabel(sub.models, sub.releases)}</span>
-    </button>`;
-  return wrap;
-}
-
-function matureNoticeText() {
-  return state.matureMode === "hide" ? matureNotice(state.matureHidden) : "";
 }
 
 function renderMatureNotice(text) {
@@ -3107,11 +2698,6 @@ function renderMatureNotice(text) {
   note.className = "cu-mature-note";
   note.textContent = text;
   return note;
-}
-
-/* Group, Then, Sort and Per page live in the Sort menu; this brings the toolbar's label up to date. */
-function renderArrange() {
-  renderToolbars();
 }
 
 function onMatureModeChanged() {
@@ -3139,9 +2725,7 @@ function setLoading(kind, on) {
    spelling shows those LoRAs too, so a gallery base the others already name is not
    listed twice. */
 function mergedFacets() {
-  const check = state.checkFacets || {};
-  const rename = state.renameFacets || {};
-  const gallery = state.galleryFacets || {};
+  const { checkFacets: check, renameFacets: rename, galleryFacets: gallery } = state;
   const union = (...lists) => [...new Set(lists.flatMap((list) => list || []))].sort();
   const others = union(check.baseModels, rename.baseModels);
   return {
@@ -3151,28 +2735,28 @@ function mergedFacets() {
 }
 
 function onGalleryFacets(facets) {
-  state.galleryFacets = {
-    modelTypes: Array.isArray(facets?.modelTypes) ? facets.modelTypes : [],
-    baseModels: Array.isArray(facets?.baseModels) ? facets.baseModels : [],
-    baseSpellings: facets?.baseSpellings && typeof facets.baseSpellings === "object" ? facets.baseSpellings : {},
-    categories: Array.isArray(facets?.categories) ? facets.categories : [],
-  };
-  applyFacets(mergedFacets());
-  renderFilters();
+  state.galleryFacets = facets;
+  refreshFacets();
 }
 
 function onRenameFacets(facets) {
-  state.renameFacets = {
-    modelTypes: Array.isArray(facets?.modelTypes) ? facets.modelTypes : [],
-    baseModels: Array.isArray(facets?.baseModels) ? facets.baseModels : [],
-  };
-  applyFacets(mergedFacets());
+  state.renameFacets = facets;
+  refreshFacets();
+}
+
+/* A view brought new filter options: the menus offer them, and what is ticked follows. */
+function refreshFacets() {
+  const before = state.facets;
+  const next = mergedFacets();
+  carryAllSelectionForward("filterTypes", before.modelTypes, next.modelTypes);
+  carryAllSelectionForward("filterBases", before.baseModels, next.baseModels);
+  state.facets = next;
   renderFilters();
 }
 
 /* The Rename and Gallery views' filter: null for a menu that shows everything. */
 function sharedFilter() {
-  const pick = (selection, options) => (selection === null || selectsAll(selection, options) ? null : [...(selection || [])]);
+  const pick = (selection, options) => (selection === null || selectsAll(selection, options) ? null : [...selection]);
   return { types: pick(state.filterTypes, state.facets.modelTypes), bases: pick(state.filterBases, state.facets.baseModels) };
 }
 
@@ -3182,8 +2766,8 @@ async function onFiltersChanged({ find = "" } = {}) {
   // The Rename list (and so its tab count) follows the filters even while hidden.
   state.renameView?.render();
   if (state.galleryLoaded) state.galleryView?.render();
-  if (state.resultMode === "rename" || state.resultMode === "gallery") await loadModeCounts();
-  else await loadResultPage(true, { find });
+  if (showsResults()) await loadResultPage(true, { find });
+  else await loadModeCounts();
 }
 
 /* The Updates and Issues counts under the filters, while Rename is shown. */
@@ -3194,18 +2778,13 @@ async function loadModeCounts() {
   const seq = ++modeCountsSeq;
   const query = new URLSearchParams({
     offset: "0", limit: "1", mode: "updates",
-    showHidden: state.showHidden ? "1" : "0", mature: state.matureMode || "show",
+    showHidden: state.showHidden ? "1" : "0", mature: state.matureMode,
   });
   for (const [key, value] of filterParams()) query.append(key, value);
   try {
-    const data = await getJson(`/warp-studio/updater/jobs/${state.checkJobId}/items?${query.toString()}`);
+    const data = await getJson(`/warp-studio/updater/jobs/${state.checkJobId}/items?${query}`);
     if (seq !== modeCountsSeq) return;
-    if (data.modeCounts) state.modeCounts = data.modeCounts;
-    if (data.facets) {
-      state.checkFacets = data.facets;
-      applyFacets(mergedFacets());
-      renderFilters();
-    }
+    takeCounts(data);
   } catch {
     // the counts stay as they were
   }
@@ -3218,34 +2797,11 @@ function renderFilters() {
   renderToolbars();
 }
 
-function applyFacets(nextFacets) {
-  const previous = state.facets || { modelTypes: [], baseModels: [] };
-  const normalized = {
-    modelTypes: Array.isArray(nextFacets?.modelTypes) ? nextFacets.modelTypes : [],
-    baseModels: Array.isArray(nextFacets?.baseModels) ? nextFacets.baseModels : [],
-  };
-
-  carryAllSelectionForward("filterTypes", previous.modelTypes || [], normalized.modelTypes);
-  carryAllSelectionForward("filterBases", previous.baseModels || [], normalized.baseModels);
-  state.facets = normalized;
-}
-
+/* A menu with everything ticked keeps everything ticked when its options change. */
 function carryAllSelectionForward(selectionKey, previousOptions, nextOptions) {
-  if (state[selectionKey] === null || !previousOptions.length || !nextOptions.length) return;
-
-  const selected = state[selectionKey] || [];
-  const hadAllPreviousOptions = previousOptions.every((value) => selected.includes(value));
-  if (hadAllPreviousOptions) {
+  if (nextOptions.length && selectsAll(state[selectionKey], previousOptions)) {
     state[selectionKey] = [...nextOptions];
   }
-}
-
-/* Buzz: downloading the release costs Buzz. Early access is free from its end
-   date (dashed badge); a permanent paywall has none (solid badge). Civitai's
-   public API gives no price. */
-function renderPaidBadge(version) {
-  const chip = paidChip(version, { formatDate: shortDate });
-  return chip ? `<span class="cu-buzz" data-paid="${chip.kind}" title="${escapeHtml(chip.title)}">${escapeHtml(chip.short)}</span>` : "";
 }
 
 function filterParams() {
@@ -3266,18 +2822,16 @@ function selectsAll(selection, options) {
 }
 
 function syncFacetSelection(selectionKey, facetKey) {
-  const available = state.facets[facetKey] || [];
-  const current = state[selectionKey] || [];
+  const available = state.facets[facetKey];
+  const current = state[selectionKey];
   if (!available.length) {
     state[selectionKey] = null;
-    return;
-  }
-  if (state[selectionKey] === null) {
+  } else if (current === null) {
     state[selectionKey] = [...available];
-    return;
+  } else {
+    const kept = current.filter((value) => available.includes(value));
+    state[selectionKey] = current.length > 0 && kept.length === 0 ? [...available] : kept;
   }
-  const next = current.filter((value) => available.includes(value));
-  state[selectionKey] = current.length > 0 && next.length === 0 ? [...available] : next;
 }
 
 async function toggleArchivedUpdate(modelId, versionId, restore) {
@@ -3291,44 +2845,26 @@ async function toggleArchivedUpdate(modelId, versionId, restore) {
 }
 
 function renderPagination() {
-  if (!state.pageInfoEl || !state.prevEl || !state.nextEl) return;
-  const total = Math.max(0, state.resultTotal);
-  const size = Math.max(1, state.pageSize);
-  const page = total === 0 ? 1 : Math.floor(state.resultOffset / size) + 1;
-  const pages = Math.max(1, Math.ceil(total / size));
-  state.pageInfoEl.textContent = `${page} / ${pages}`;
-  state.prevEl.disabled = state.resultOffset <= 0;
-  state.nextEl.disabled = state.resultOffset + size >= total;
-}
-
-function appendEmpty(text) {
-  const el = document.createElement("div");
-  el.className = "cu-empty";
-  el.textContent = text;
-  state.resultsEl.appendChild(el);
+  const { resultTotal: total, resultOffset: offset, pageSize: size } = state;
+  state.pageInfoEl.textContent = `${Math.floor(offset / size) + 1} / ${Math.max(1, Math.ceil(total / size))}`;
+  state.prevEl.disabled = offset <= 0;
+  state.nextEl.disabled = offset + size >= total;
 }
 
 function renderRoots() {
-  if (!state.rootsSummaryEl || !state.rootsDetailsEl || !state.rootEl) return;
-  const counts = MODEL_TYPES.map((t) => `${t}: ${(state.roots[t] || []).length}`);
-  state.rootsSummaryEl.textContent = counts.join(" \u00b7 ");
-  const toggle = state.rootEl.querySelector("#cu-roots-toggle");
-  if (toggle) toggle.textContent = state.rootsExpanded ? "Hide" : "Show";
+  const roots = (type) => state.roots[type] || [];
+  state.rootsSummaryEl.textContent = MODEL_TYPES.map((type) => `${typeLabel(type)}: ${roots(type).length}`).join(" \u00b7 ");
+  state.rootEl.querySelector("#cu-roots-toggle").textContent = state.rootsExpanded ? "Hide" : "Show";
   state.rootsDetailsEl.style.display = state.rootsExpanded ? "block" : "none";
-  state.rootsDetailsEl.innerHTML = "";
-  for (const type of MODEL_TYPES) {
-    const row = document.createElement("div");
-    row.className = "cu-root-row";
-    const items = state.roots[type] || [];
-    row.innerHTML = `<span class="cu-root-type">${type}</span><span>${escapeHtml(items.length ? items.join("\n") : "(none)").replaceAll("\n", "<br>")}</span>`;
-    state.rootsDetailsEl.appendChild(row);
-  }
+  state.rootsDetailsEl.innerHTML = MODEL_TYPES.map((type) => {
+    const paths = roots(type).map((path) => escapeHtml(path)).join("<br>") || "(none)";
+    return `<div class="cu-root-row"><span class="cu-root-type">${typeLabel(type)}</span><span>${paths}</span></div>`;
+  }).join("");
 }
 
 function updateControlButtons() {
-  if (!state.pauseEl || !state.stopEl || !state.jobControlsEl) return;
-  const active = Boolean(state.currentJobId);
-  const paused = active && state.currentJobStatus === "paused";
+  if (!state.pauseEl) return;
+  const paused = state.currentJobStatus === "paused";
   const label = paused ? "Resume" : "Pause";
   const glyph = paused ? "pi-play" : "pi-pause";
   if (!state.pauseEl.querySelector(`.${glyph}`)) {
@@ -3340,10 +2876,6 @@ function updateControlButtons() {
   state.pauseEl.style.display =
     state.currentJobType === "naming-model-download" || state.currentJobType === MODEL_DOWNLOAD_JOB ? "none" : "";
   paintStatus();
-}
-
-function selectedTypes() {
-  return [...state.scopeTypes];
 }
 
 function resetEta() {
@@ -3389,7 +2921,7 @@ function etaSecondsRemaining(current, total) {
 }
 
 function formatEta(seconds) {
-  if (seconds === null) return "";
+  if (seconds === null) return "estimating\u2026";
   const s = Math.round(seconds);
   if (s < 10) return "finishing up";
   if (s < 60) return `~${s}s left`;
@@ -3401,35 +2933,28 @@ function formatEta(seconds) {
 }
 
 function updateProgress(current, total, visible) {
-  if (!state.progressFillEl || !state.progressTextEl) return;
+  if (!state.progressFillEl) return;
   if (state.progressOn && !visible) {
     // The job's result stays out for a few seconds, then the pill goes.
     state.flashUntil = Date.now() + STATUS_FLASH_MS;
     clearTimeout(state.flashTimer);
     state.flashTimer = setTimeout(paintStatus, STATUS_FLASH_MS + 50);
   }
-  state.progressOn = Boolean(visible);
+  state.progressOn = visible;
   paintStatus();
   const safeTotal = Math.max(0, Number(total || 0));
   const safeCurrent = Math.max(0, Number(current || 0));
   const pct = safeTotal > 0 ? Math.min(100, Math.round((safeCurrent / safeTotal) * 100)) : 0;
   state.progressFillEl.style.strokeDashoffset = String(RING_LENGTH * (1 - pct / 100));
-  state.progressWrapEl?.classList.toggle("is-spin", Boolean(visible) && safeTotal <= 0);
+  state.progressWrapEl.classList.toggle("is-spin", visible && safeTotal <= 0);
   state.progressTextEl.textContent = safeTotal > 0 ? `${pct}%` : "";
+  state.progressEtaEl.textContent = visible && safeTotal > 0 ? etaText(safeCurrent, safeTotal) : "";
+}
 
-  if (!state.progressEtaEl) return;
-  if (!visible || safeTotal <= 0) {
-    state.progressEtaEl.textContent = "";
-  } else if (state.currentJobStatus === "paused") {
-    state.progressEtaEl.textContent = "paused";
-  } else {
-    if (state.currentJobType === MODEL_DOWNLOAD_JOB) {
-      state.progressEtaEl.textContent = "";
-      return;
-    }
-    const remaining = etaSecondsRemaining(safeCurrent, safeTotal);
-    state.progressEtaEl.textContent = remaining === null ? "estimating\u2026" : formatEta(remaining);
-  }
+function etaText(current, total) {
+  if (state.currentJobStatus === "paused") return "paused";
+  if (state.currentJobType === MODEL_DOWNLOAD_JOB) return "";
+  return formatEta(etaSecondsRemaining(current, total));
 }
 
 /* The floating status pill: a running job's text and progress; when it ends, its
@@ -3442,38 +2967,31 @@ function setStatus(message, level = "info") {
 }
 
 function paintStatus() {
+  if (!state.rootEl) return;
   // A check shows on its button, when the button is on screen (Updates and Issues).
   const checkJob = (state.currentJobId ? state.currentJobType : state.lastJobType) === "check-updates";
-  const buttonInView = state.resultMode === "updates" || state.resultMode === "issues";
   const view = statusRowView({
     running: state.progressOn,
     jobText: state.jobText,
     errorText: state.errorText,
-    flash: Date.now() < (state.flashUntil || 0),
-    onButton: checkJob && buttonInView,
+    flash: Date.now() < state.flashUntil,
+    onButton: checkJob && showsResults(),
   });
   paintCheckButton();
-  const setText = (el, text) => {
-    if (el && el.textContent !== text) el.textContent = text;
-  };
-  if (state.jobTextEl) {
-    setText(state.jobTextEl, view.text);
-    state.jobTextEl.title = view.text;
-    state.jobTextEl.classList.toggle("is-error", view.level === "error");
-  }
+  setText(state.jobTextEl, view.text);
+  state.jobTextEl.title = view.text;
+  state.jobTextEl.classList.toggle("is-error", view.level === "error");
   // Screen readers get the error from the alert region, which takes no room.
   setText(state.statusEl, state.errorText);
-  state.jobBarEl?.classList.toggle("is-hidden", !view.visible);
+  state.jobBarEl.classList.toggle("is-hidden", !view.visible);
   // Parts come and go inside the floating pill only: the list never moves.
-  const show = (el, on) => {
-    if (el) el.classList.toggle("is-off", !on);
-  };
+  const show = (el, on) => el.classList.toggle("is-off", !on);
   show(state.progressWrapEl, view.progress);
   show(state.progressTextEl, view.progress);
   show(state.progressEtaEl, view.progress);
   show(state.jobControlsEl, view.controls);
-  show(state.rootEl?.querySelector("#cu-dismiss"), view.dismiss);
-  if (state.jobControlsEl) state.jobControlsEl.inert = !view.controls;
+  show(state.rootEl.querySelector("#cu-dismiss"), view.dismiss);
+  state.jobControlsEl.inert = !view.controls;
 }
 
 function clearError() {
@@ -3496,44 +3014,26 @@ function setSetting(id, value) {
   app.extensionManager.setting.set(id, value);
 }
 
+/* A setting was changed, here or by ComfyUI as it registers them. */
+function onSettingChanged(key, value) {
+  // Only a choice made here is sent: the backend picks the model itself after a download.
+  if (key === "namingModel") state.namingModelDirty = String(value ?? "") !== state.syncedNamingModel;
+  scheduleSettingsSync();
+  if (key === "matureMode") onMatureModeChanged();
+}
+
 async function hydrateSettingsFromBackend() {
   try {
     const data = await getJson("/warp-studio/updater/config");
-    const cfg = data.config || {};
-    if (cfg.hasApiKey) {
-      setSetting(SETTINGS.apiKey, "***HIDDEN***");
-    } else {
-      setSetting(SETTINGS.apiKey, "");
-    }
-    setSetting(SETTINGS.cacheTtlMinutes, Number(cfg.cacheTtlMinutes ?? 240));
-    setSetting(SETTINGS.requestTimeoutSeconds, Number(cfg.requestTimeoutSeconds ?? 30));
-    setSetting(SETTINGS.maxRetries, Number(cfg.maxRetries ?? 4));
-    setSetting(SETTINGS.requestDelayMs, Number(cfg.requestDelayMs ?? 120));
-    state.treatSidecarsAsInstalled = Boolean(cfg.treatSidecarsAsInstalled ?? true);
-    setSetting(SETTINGS.treatSidecarsAsInstalled, state.treatSidecarsAsInstalled);
-    setSetting(SETTINGS.useComfyPaths, Boolean(cfg.useComfyPaths ?? true));
-    setSetting(SETTINGS.useExtraModelPaths, Boolean(cfg.useExtraModelPaths ?? true));
-    setSetting(SETTINGS.useCustomPaths, Boolean(cfg.useCustomPaths ?? true));
-    setSetting(SETTINGS.archiveFolder, String(cfg.archiveFolder || ""));
+    const values = settingsFromConfig(data.config || {});
+    state.treatSidecarsAsInstalled = values.treatSidecarsAsInstalled;
     state.savedArchiveFolder = savedArchiveFolder(data);
-    const custom = cfg.customPaths || {};
-    setSetting(SETTINGS.customCheckpoint, listSetting(custom.checkpoint));
-    setSetting(SETTINGS.customLora, listSetting(custom.lora));
-    setSetting(SETTINGS.customVae, listSetting(custom.vae));
-    setSetting(SETTINGS.customUnet, listSetting(custom.unet));
-    setSetting(SETTINGS.customEmbedding, listSetting(custom.embedding));
-    setSetting(SETTINGS.fallbackCivarchive, Boolean(cfg.fallbackCivarchive ?? false));
-    setSetting(SETTINGS.fallbackHuggingFace, listSetting(cfg.fallbackHuggingFace));
-    setSetting(SETTINGS.fallbackAiToolkitFolders, listSetting(cfg.fallbackAiToolkitFolders));
-    setSetting(SETTINGS.fallbackOwnCreator, String(cfg.fallbackOwnCreator || ""));
-    state.matureMode = String(cfg.matureMode || "show");
-    setSetting(SETTINGS.matureMode, state.matureMode);
-    state.syncedNamingModel = String(cfg.namingModel || "");
-    if (state.syncedNamingModel && !state.namingModels.includes(state.syncedNamingModel)) state.namingModels.push(state.syncedNamingModel);
-    setSetting(SETTINGS.namingModel, state.syncedNamingModel);
+    state.matureMode = values.matureMode;
+    state.syncedNamingModel = values.namingModel;
+    if (values.namingModel && !state.namingModels.includes(values.namingModel)) state.namingModels.push(values.namingModel);
+    state.syncedLocalAI = localAiText(values);
+    for (const [key, value] of Object.entries(values)) setSetting(SETTINGS[key], value);
     state.namingModelDirty = false;
-    for (const key of LOCAL_AI_SETTINGS) setSetting(SETTINGS[key], String(cfg[key] || ""));
-    state.syncedLocalAI = LOCAL_AI_SETTINGS.map((key) => String(cfg[key] || "")).join("\n");
     state.roots = data.effectiveRoots || {};
     state.suspendSettingsSync = false;
     return true;
@@ -3545,8 +3045,8 @@ async function hydrateSettingsFromBackend() {
 
 function scheduleSettingsSync(immediate = false) {
   if (state.suspendSettingsSync) return;
-  if (state.settingsSyncTimer) clearTimeout(state.settingsSyncTimer);
-  state.settingsSyncTimer = setTimeout(() => syncSettingsToBackend(), immediate ? 0 : 300);
+  clearTimeout(state.settingsSyncTimer);
+  state.settingsSyncTimer = setTimeout(syncSettingsToBackend, immediate ? 0 : 300);
 }
 
 /* One save at a time: a request that arrives mid-save runs once more when it settles,
@@ -3571,98 +3071,62 @@ async function syncSettingsToBackend() {
   }
 }
 
+const namingModelSetting = () => String(getSetting(SETTINGS.namingModel, "") || "");
+
 async function syncSettingsOnce() {
-  const apiKeyVal = String(getSetting(SETTINGS.apiKey, "") || "");
-  const treatSidecarsAsInstalled = Boolean(getSetting(SETTINGS.treatSidecarsAsInstalled, true));
-  const sidecarSettingChanged = state.treatSidecarsAsInstalled !== null
-    && state.treatSidecarsAsInstalled !== treatSidecarsAsInstalled;
-  const payload = {
-    cacheTtlMinutes: Number(getSetting(SETTINGS.cacheTtlMinutes, 240)),
-    requestTimeoutSeconds: Number(getSetting(SETTINGS.requestTimeoutSeconds, 30)),
-    maxRetries: Number(getSetting(SETTINGS.maxRetries, 4)),
-    requestDelayMs: Number(getSetting(SETTINGS.requestDelayMs, 120)),
-    treatSidecarsAsInstalled,
-    matureMode: String(getSetting(SETTINGS.matureMode, "show") || "show"),
-    useComfyPaths: Boolean(getSetting(SETTINGS.useComfyPaths, true)),
-    useExtraModelPaths: Boolean(getSetting(SETTINGS.useExtraModelPaths, true)),
-    useCustomPaths: Boolean(getSetting(SETTINGS.useCustomPaths, true)),
-    fallbackCivarchive: Boolean(getSetting(SETTINGS.fallbackCivarchive, false)),
-    fallbackHuggingFace: listEntries(getSetting(SETTINGS.fallbackHuggingFace, "malcolmrey")),
-    fallbackAiToolkitFolders: listEntries(getSetting(SETTINGS.fallbackAiToolkitFolders, "")),
-    fallbackOwnCreator: String(getSetting(SETTINGS.fallbackOwnCreator, "") || "").trim(),
-    archiveFolder: String(getSetting(SETTINGS.archiveFolder, "") || "").trim(),
-    customPaths: {
-      checkpoint: listEntries(getSetting(SETTINGS.customCheckpoint, "")),
-      lora: listEntries(getSetting(SETTINGS.customLora, "")),
-      vae: listEntries(getSetting(SETTINGS.customVae, "")),
-      unet: listEntries(getSetting(SETTINGS.customUnet, "")),
-      embedding: listEntries(getSetting(SETTINGS.customEmbedding, "")),
-    },
-  };
-  for (const key of LOCAL_AI_SETTINGS) payload[key] = String(getSetting(SETTINGS[key], "") || "").trim();
-  if (apiKeyVal !== "***HIDDEN***") {
-    payload.apiKey = apiKeyVal;
-  }
-  if (state.namingModelDirty) {
-    payload.namingModel = String(getSetting(SETTINGS.namingModel, "") || "");
-  }
+  const payload = configFromSettings((key, fallback) => getSetting(SETTINGS[key], fallback));
+  const apiKey = String(getSetting(SETTINGS.apiKey, "") || "");
+  if (apiKey !== HIDDEN_KEY) payload.apiKey = apiKey;
+  if (state.namingModelDirty) payload.namingModel = namingModelSetting();
   try {
-    const data = await postJson("/warp-studio/updater/config", payload);
-    state.treatSidecarsAsInstalled = treatSidecarsAsInstalled;
-    if ("namingModel" in payload) {
-      // A pick made while this save was in flight still needs its own save.
-      if (String(getSetting(SETTINGS.namingModel, "") || "") === payload.namingModel) state.namingModelDirty = false;
-      state.syncedNamingModel = payload.namingModel;
-    }
-    const localAI = LOCAL_AI_SETTINGS.map((key) => payload[key]).join("\n");
-    if ("namingModel" in payload || localAI !== state.syncedLocalAI) {
-      state.syncedLocalAI = localAI;
-      // The Rename view says whether the new naming model is usable.
-      if (state.renameView && state.resultMode === "rename") state.renameView.refresh();
-    }
-    if (sidecarSettingChanged) {
-      state.cacheFilesChanged = true;
-    }
-    state.roots = data.effectiveRoots || state.roots;
-    // A refused folder is not in the answer: the ⋯ menu stops offering it.
-    const folderBefore = state.savedArchiveFolder;
-    state.savedArchiveFolder = savedArchiveFolder(data);
-    // The cards name the archive drive and offer Archive only with a folder.
-    if (state.savedArchiveFolder !== folderBefore) {
-      state.archiveOnline = true;
-      renderResults();
-      checkArchiveDrive();
-    }
-    const pathWarnings = Array.isArray(data.pathWarnings) ? data.pathWarnings : [];
-    if (pathWarnings.length) {
-      console.warn("Civitai updater:", pathWarnings.join(" "));
-      setStatus(pathWarnings.join(" "), "error");
-    }
-    if (state.rootEl) {
-      renderRoots();
-      renderCacheInfo();
-    }
+    onSettingsSaved(payload, await postJson("/warp-studio/updater/config", payload));
   } catch (error) {
     console.warn("Civitai updater: failed syncing settings", error);
   }
 }
 
-function capitalize(str) {
-  if (!str) return "";
-  return str.charAt(0).toUpperCase() + str.slice(1);
+function onSettingsSaved(payload, data) {
+  if (state.treatSidecarsAsInstalled !== null && state.treatSidecarsAsInstalled !== payload.treatSidecarsAsInstalled) {
+    state.cacheFilesChanged = true;
+  }
+  state.treatSidecarsAsInstalled = payload.treatSidecarsAsInstalled;
+  if ("namingModel" in payload) {
+    // A pick made while this save was in flight still needs its own save.
+    if (namingModelSetting() === payload.namingModel) state.namingModelDirty = false;
+    state.syncedNamingModel = payload.namingModel;
+  }
+  const localAI = localAiText(payload);
+  if ("namingModel" in payload || localAI !== state.syncedLocalAI) {
+    state.syncedLocalAI = localAI;
+    // The Rename view says whether the new naming model is usable.
+    if (state.resultMode === "rename") state.renameView?.refresh();
+  }
+  state.roots = data.effectiveRoots || state.roots;
+  // A refused folder is not in the answer: the ⋯ menu stops offering it.
+  const folderBefore = state.savedArchiveFolder;
+  state.savedArchiveFolder = savedArchiveFolder(data);
+  // The cards name the archive drive and offer Archive only with a folder.
+  if (state.savedArchiveFolder !== folderBefore) {
+    state.archiveOnline = true;
+    renderResults();
+    checkArchiveDrive();
+  }
+  if (data.pathWarnings?.length) {
+    const warning = data.pathWarnings.join(" ");
+    console.warn("Civitai updater:", warning);
+    setStatus(warning, "error");
+  }
+  if (state.rootEl) {
+    renderRoots();
+    renderCacheInfo();
+  }
 }
 
 function shortDate(isoString) {
   if (!isoString) return "";
-  try {
-    const d = new Date(isoString);
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
-  } catch {
-    return "";
-  }
+  const date = new Date(isoString);
+  const two = (number) => String(number).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
 }
 
 function timeAgo(isoString) {
@@ -3759,107 +3223,8 @@ function isTabVisible() {
   return Boolean(state.rootEl && state.rootEl.offsetParent !== null);
 }
 
-function openLightbox(item) {
-  closeLightbox();
-  const localVersions = item.localVersions || [];
-  const visibleNewVersions = item.newVersions || [];
-  const hiddenNewVersions = item.hiddenNewVersions || [];
-  const primaryNewVersion = visibleNewVersions[0] || hiddenNewVersions[0] || null;
-  const hasComparison = localVersions.some((v) => v.previewUrl) && primaryNewVersion?.previewUrl;
-
-  let sections = "";
-  // Same order as the card: the online preview, then the local one, then "No preview".
-  // `localFills[i]` is the file whose local preview the element marked `i` falls back to.
-  const localFills = [];
-  for (const v of localVersions) {
-    // Only an https address is loaded; a sidecar's other schemes would make the browser call that address.
-    const remote = /^https:\/\//i.test(v.previewUrl || "") ? v.previewUrl : "";
-    if (!remote && !v.hasLocalPreview) continue;
-    const base = v.baseModel ? ` <span class="cu-lb-base">${escapeHtml(v.baseModel)}</span>` : "";
-    const local = v.hasLocalPreview ? ` data-local-index="${localFills.length}"` : "";
-    if (v.hasLocalPreview) localFills.push(v.modelPath);
-    let media;
-    if (!remote) media = `<img${local} alt="">`;
-    else if (v.previewType === "video") media = `<video src="${escapeHtml(remote)}"${local} preload="auto" muted playsinline controls></video>`;
-    else media = `<img src="${escapeHtml(remote)}"${local} alt="">`;
-    sections += `<div class="cu-lb-card"><div class="cu-lb-label">Local</div><div class="cu-lb-vname">${escapeHtml(v.versionName || "?")}${base}</div>${media}</div>`;
-  }
-  if (/^https:\/\//i.test(primaryNewVersion?.previewUrl || "")) {
-    const latestBase = primaryNewVersion.baseModel ? ` <span class="cu-lb-base">${escapeHtml(primaryNewVersion.baseModel)}</span>` : "";
-    const media = primaryNewVersion.previewType === "video"
-      ? `<video src="${escapeHtml(primaryNewVersion.previewUrl)}" preload="auto" muted playsinline controls></video>`
-      : `<img src="${escapeHtml(primaryNewVersion.previewUrl)}" alt="">`;
-    sections += `<div class="cu-lb-card"><div class="cu-lb-label" data-role="new">Newest release</div><div class="cu-lb-vname">${escapeHtml(primaryNewVersion.versionName || "?")}${latestBase}${renderPaidBadge(primaryNewVersion)}</div>${media}</div>`;
-  }
-
-  const overlay = document.createElement("div");
-  overlay.className = "cu-lightbox";
-  overlay.id = "cu-lightbox";
-  overlay.innerHTML = `
-    <div class="cu-lb-backdrop"></div>
-    <div class="cu-lb-container">
-      <div class="cu-lb-header">
-        <span class="cu-lb-title">${escapeHtml(item.modelName || "Preview")}${item.creatorName ? ` <span class="cu-creator">by ${escapeHtml(item.creatorName)}</span>` : ""}</span>
-        <button class="cu-lb-close" title="Close">&times;</button>
-      </div>
-      <div class="cu-lb-body ${hasComparison ? "cu-lb-compare" : ""}">
-        ${sections || '<div style="color:#5a6a85;font-style:italic;padding:20px">No previews available</div>'}
-      </div>
-    </div>`;
-
-  document.body.appendChild(overlay);
-  const ownUrls = new Set();
-  state.lightboxLocalUrls = ownUrls;
-  const showNoPreview = (el) => el.replaceWith(Object.assign(document.createElement("div"), {
-    className: "cu-lb-empty",
-    textContent: "No preview",
-  }));
-  const loadLocal = (el, modelPath) => {
-    fetchLocalPreview(modelPath, ownUrls).then((url) => {
-      if (state.lightboxLocalUrls !== ownUrls) {
-        // Closed while the request was in flight.
-        if (url) URL.revokeObjectURL(url);
-        return;
-      }
-      if (!url) {
-        showNoPreview(el);
-        return;
-      }
-      const img = Object.assign(document.createElement("img"), { alt: "" });
-      img.addEventListener("error", () => showNoPreview(img), { once: true });
-      img.src = url;
-      el.replaceWith(img);
-    });
-  };
-  localFills.forEach((modelPath, index) => {
-    const el = overlay.querySelector(`[data-local-index="${index}"]`);
-    if (!el.getAttribute("src")) loadLocal(el, modelPath);
-    else el.addEventListener("error", () => loadLocal(el, modelPath), { once: true });
-  });
-  requestAnimationFrame(() => overlay.classList.add("cu-lb-open"));
-
-  overlay.querySelector(".cu-lb-backdrop").addEventListener("click", closeLightbox);
-  overlay.querySelector(".cu-lb-close").addEventListener("click", closeLightbox);
-
-  const onKey = (e) => { if (e.key === "Escape") closeLightbox(); };
-  document.addEventListener("keydown", onKey);
-  state.lightboxKeyHandler = onKey;
-}
-
-function closeLightbox() {
-  const el = document.getElementById("cu-lightbox");
-  if (el) el.remove();
-  if (state.lightboxLocalUrls) {
-    revokeLocalPreviews(state.lightboxLocalUrls);
-    state.lightboxLocalUrls = null;
-  }
-  // Every way of closing must drop the key handler, or one accumulates per
-  // open and they all fire on the next Escape.
-  if (state.lightboxKeyHandler) {
-    document.removeEventListener("keydown", state.lightboxKeyHandler);
-    state.lightboxKeyHandler = null;
-  }
-}
+const openPreview = (item) =>
+  openLightbox(item, { escapeHtml, formatDate: shortDate, loadLocal: fetchLocalPreview });
 
 async function getJson(path) {
   const response = await api.fetchApi(path, { headers: guardHeaders() });
@@ -3878,16 +3243,12 @@ async function postJson(path, payload, signal) {
   return response.json();
 }
 
-function revokeLocalPreviews(urls) {
-  for (const url of urls) URL.revokeObjectURL(url);
-  urls.clear();
-}
-
 // The shared previews belong to one job's results: drop them when it changes
 // (or the results are cleared), so a poll's re-render reuses them instead.
 function syncLocalPreviewCache() {
   if (state.localPreviewJobId === state.checkJobId) return;
-  revokeLocalPreviews(state.localPreviewUrls);
+  for (const url of state.localPreviewUrls) URL.revokeObjectURL(url);
+  state.localPreviewUrls.clear();
   state.localPreviewCache.clear();
   state.localPreviewJobId = state.checkJobId;
 }
@@ -3938,2812 +3299,6 @@ function injectStyles() {
   if (document.getElementById("ws-updater-styles")) return;
   const style = document.createElement("style");
   style.id = "ws-updater-styles";
-  style.textContent = `
-    ${FONT_FACES}
-
-    ${fieldStyles(WIDE_SETTINGS, MEDIUM_SETTINGS)}
-
-    .${TAB_ICON_CLASS} {
-      display: inline-block;
-      width: 1em;
-      height: 1em;
-      vertical-align: middle;
-    }
-
-    @supports ((mask: url("")) or (-webkit-mask: url(""))) {
-      .${TAB_ICON_CLASS} {
-        background-color: currentColor;
-        -webkit-mask: url("${TAB_ICON_URL}") center / contain no-repeat;
-        mask: url("${TAB_ICON_URL}") center / contain no-repeat;
-      }
-
-      .${TAB_ICON_CLASS}::before {
-        content: none !important;
-      }
-    }
-
-    /* ================================================================
-       Civitai Updater — "release ledger" theme.
-       Flat warm-ink surfaces, hairline seams, mono data columns.
-       Red is reserved for one meaning: a new release exists.
-       ================================================================ */
-
-    .sidebar-content-container:has(> .cu-root),
-    .sidebar-content-container:has(.cu-root) {
-      scrollbar-gutter: stable;
-    }
-
-    .cu-root {
-      --cu-ink: #131316;
-      --cu-slate: #1b1b20;
-      --cu-raise: #232329;
-      --cu-seam: #2e2e36;
-      --cu-seam-strong: #40404b;
-      --cu-bone: #eceae4;
-      --cu-ash: #96939c;
-      --cu-dust: #6a6772;
-      --cu-red: #ff4b3e;
-      --cu-red-soft: #f2857b;
-      --cu-red-dim: rgba(255, 75, 62, 0.12);
-      --cu-moss: #93b578;
-      --cu-amber: #d2a24c;
-      --cu-h-ctl: 26px;
-      --cu-h-btn: 30px;
-      --cu-radius: 5px;
-      --cu-mono: "IBM Plex Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
-      --cu-disp: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
-      --cu-body: "Segoe UI", system-ui, -apple-system, sans-serif;
-      font-family: var(--cu-body);
-      color: var(--cu-bone);
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      padding: 12px;
-      font-size: 12px;
-      line-height: 1.45;
-      background: var(--cu-ink);
-      container: cu-root / inline-size;
-    }
-
-    .cu-root ::selection {
-      background: var(--cu-red-dim);
-    }
-
-    /* ---- Masthead ---- */
-
-    .cu-hero {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 4px 2px 10px;
-      border-bottom: 1px solid var(--cu-seam);
-    }
-
-    .cu-hero-title {
-      font-family: var(--cu-disp);
-      font-size: 14px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.18em;
-      color: var(--cu-bone);
-      margin: 0;
-    }
-
-    .cu-hero-title::after {
-      content: ".";
-      color: var(--cu-red);
-      letter-spacing: 0;
-    }
-
-    /* ---- Cards ---- */
-
-    .cu-card {
-      border: 1px solid var(--cu-seam);
-      border-radius: 6px;
-      padding: 11px;
-      background: var(--cu-slate);
-    }
-
-    .cu-card > h3,
-    .cu-head h3,
-    .cu-label {
-      margin: 0;
-      font-family: var(--cu-mono);
-      color: var(--cu-dust);
-      font-size: 9.5px;
-      font-weight: 500;
-      text-transform: uppercase;
-      letter-spacing: 0.12em;
-    }
-
-    .cu-card > h3 {
-      margin-bottom: 8px;
-    }
-
-    .cu-label {
-      margin: 10px 0 5px 0;
-    }
-
-    .cu-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      min-height: var(--cu-h-ctl);
-      margin-bottom: 9px;
-    }
-
-    .cu-head .cu-label {
-      margin: 0;
-    }
-
-    .cu-small {
-      font-size: 11px;
-      color: var(--cu-ash);
-    }
-
-    .cu-small strong {
-      color: var(--cu-bone);
-      font-weight: 600;
-    }
-
-    .cu-divider {
-      border: none;
-      border-top: 1px solid var(--cu-seam);
-      margin: 10px 0;
-    }
-
-    .cu-row {
-      display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
-      align-items: center;
-    }
-
-    /* ---- Buttons ---- */
-
-    .cu-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      height: var(--cu-h-btn);
-      padding: 0 12px;
-      font-family: var(--cu-disp);
-      font-weight: 600;
-      font-size: 11.5px;
-      letter-spacing: 0.015em;
-      line-height: 1;
-      border: 1px solid var(--cu-seam-strong);
-      border-radius: var(--cu-radius);
-      background: var(--cu-raise);
-      color: var(--cu-bone);
-      cursor: pointer;
-      white-space: nowrap;
-      transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
-    }
-
-    .cu-btn:hover {
-      border-color: var(--cu-dust);
-      background: #2a2a31;
-    }
-
-    .cu-btn:disabled {
-      opacity: 0.35;
-      cursor: default;
-      pointer-events: none;
-    }
-
-    .cu-btn-primary {
-      border-color: #e63d31;
-      background: linear-gradient(180deg, #ff5749 0%, #f0392c 100%);
-      color: #1a0705;
-      font-weight: 700;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 1px 2px rgba(0, 0, 0, 0.45);
-    }
-
-    .cu-btn-primary:hover {
-      border-color: #ff6558;
-      background: linear-gradient(180deg, #ff6659 0%, #f8483a 100%);
-    }
-
-    .cu-btn-primary:active {
-      background: linear-gradient(180deg, #ef3e31 0%, #e5342a 100%);
-      box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35);
-    }
-
-    /* Quiet utility action, deliberately subordinate to the lead button. */
-    .cu-btn-ghost {
-      height: var(--cu-h-ctl);
-      padding: 0 10px;
-      font-size: 11px;
-      font-weight: 500;
-      background: transparent;
-      border-color: var(--cu-seam);
-      color: var(--cu-ash);
-    }
-
-    .cu-btn-ghost:hover {
-      background: var(--cu-raise);
-      border-color: var(--cu-seam-strong);
-      color: var(--cu-bone);
-    }
-
-    .cu-btn-sm {
-      height: var(--cu-h-ctl);
-      padding: 0 10px;
-      font-size: 11px;
-    }
-
-    .cu-text-btn {
-      background: none;
-      border: none;
-      color: var(--cu-ash);
-      cursor: pointer;
-      font-size: 11px;
-      font-weight: 600;
-      padding: 2px 0;
-      transition: color 0.15s ease;
-    }
-
-    a.cu-text-btn {
-      text-decoration: none;
-    }
-
-    .cu-text-btn:hover {
-      color: var(--cu-bone);
-      text-decoration: underline;
-    }
-
-    /* ---- Header, settings, job bar ---- */
-
-    .cu-root [hidden] {
-      display: none !important;
-    }
-
-    .cu-gear {
-      flex: 0 0 auto;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      box-sizing: border-box;
-      width: var(--cu-h-ctl);
-      height: var(--cu-h-ctl);
-      margin: 0;
-      padding: 0;
-      border: 1px solid var(--cu-seam-strong);
-      border-radius: var(--cu-radius);
-      background: var(--cu-raise);
-      color: var(--cu-ash);
-      font-size: 14px;
-      line-height: 1;
-      cursor: pointer;
-      transition: border-color 0.15s ease, color 0.15s ease;
-    }
-
-    .cu-gear:hover,
-    .cu-gear[aria-expanded="true"] {
-      border-color: var(--cu-dust);
-      color: var(--cu-bone);
-    }
-
-    .cu-settings-card {
-      margin: 0;
-    }
-
-    /* The status pill floats over the bottom of the panel, in every tab. Its dock
-       has no height and sticks to the bottom of the scrolled area, so the pill
-       coming and going never moves anything. */
-    .cu-dock {
-      position: sticky;
-      bottom: 0;
-      z-index: 6;
-      height: 0;
-      pointer-events: none;
-    }
-
-    .cu-job-bar {
-      position: absolute;
-      left: 50%;
-      bottom: 12px;
-      box-sizing: border-box;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      max-width: calc(100% - 20px);
-      height: 32px;
-      padding: 0 5px 0 9px;
-      border: 1px solid var(--cu-seam-strong);
-      border-radius: 16px;
-      background: #202026;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-      transform: translateX(-50%);
-      pointer-events: auto;
-      transition: opacity 0.15s ease, transform 0.15s ease, visibility 0s linear 0s;
-    }
-
-    .cu-job-bar.is-hidden {
-      opacity: 0;
-      visibility: hidden;
-      transform: translate(-50%, 6px);
-      pointer-events: none;
-      transition: opacity 0.15s ease, transform 0.15s ease, visibility 0s linear 0.15s;
-    }
-
-    .cu-job-bar .is-off {
-      display: none;
-    }
-
-    .cu-job-bar .cu-icon-btn {
-      border-color: transparent;
-      border-radius: 11px;
-    }
-
-    .cu-job-bar .cu-icon-btn:hover:not(:disabled) {
-      border-color: var(--cu-seam-strong);
-    }
-
-    .cu-job-bar .cu-pill-stop {
-      color: var(--cu-red-soft);
-    }
-
-    .cu-job-text.is-error {
-      color: var(--cu-amber);
-    }
-
-    .cu-job-text {
-      flex: 0 1 auto;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-family: var(--cu-mono);
-      font-size: 10.5px;
-      color: var(--cu-ash);
-    }
-
-    /* Both buttons the size of the toolbar's controls: Check for Updates keeps
-       its colour, not a bigger size. */
-    .cu-action-bar .cu-btn {
-      display: block;
-      min-width: 0;
-      height: var(--cu-h-ctl);
-      padding: 0 8px;
-      overflow: hidden;
-      font-size: 11px;
-      text-align: center;
-      text-overflow: ellipsis;
-      line-height: calc(var(--cu-h-ctl) - 2px);
-    }
-
-    .cu-action-bar {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: 6px;
-      margin-bottom: 9px;
-    }
-
-    /* While a check runs the button is its progress: red fills it left to right
-       over a dim red track. Its size never changes. */
-    .cu-check-btn.is-checking,
-    .cu-check-btn.is-checking:hover,
-    .cu-check-btn.is-checking:active {
-      cursor: default;
-      border-color: rgba(255, 75, 62, 0.55);
-      background:
-        linear-gradient(180deg, #ff5749 0%, #f0392c 100%) left / var(--cu-check-fill, 0%) 100% no-repeat,
-        var(--cu-red-dim);
-      color: var(--cu-bone);
-      font-variant-numeric: tabular-nums;
-      box-shadow: none;
-      transition: background-size 600ms ease-out;
-    }
-
-    .cu-check-btn.is-checking .cu-check-label {
-      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
-    }
-
-    /* The ring while the check starts: the same SVG ring as the pill's, drawn
-       once and turned whole (its own layer), at the button's left edge so the
-       centred label never shifts. */
-    .cu-check-ring {
-      position: absolute;
-      top: 50%;
-      left: 9px;
-      display: none;
-      width: 12px;
-      height: 12px;
-      margin-top: -6px;
-      will-change: transform;
-    }
-
-    .cu-check-ring circle {
-      fill: none;
-      stroke: currentColor;
-      stroke-width: 2.5;
-      stroke-linecap: round;
-      stroke-dasharray: 43.98;
-      stroke-dashoffset: 30.79;
-    }
-
-    .cu-check-btn.is-spin .cu-check-ring {
-      display: block;
-      animation: cu-ring-spin 1s linear infinite;
-    }
-
-    /* Meanwhile the ⋯ square beside it is the check's Stop. */
-    .cu-check-btn.is-checking + .cu-more .cu-btn {
-      color: var(--cu-red-soft);
-      border-color: rgba(255, 75, 62, 0.45);
-    }
-
-    /* The box that asks before checking fresh results again. */
-    .cu-dialog {
-      max-width: min(340px, calc(100vw - 32px));
-      padding: 16px 18px 14px;
-      border: 1px solid var(--cu-seam-strong);
-      border-radius: 8px;
-      background: var(--cu-slate);
-      color: var(--cu-bone);
-      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
-    }
-
-    .cu-dialog::backdrop {
-      background: rgba(8, 8, 10, 0.55);
-    }
-
-    .cu-dialog-text {
-      margin: 0 0 14px;
-      font-size: 12.5px;
-      line-height: 1.5;
-    }
-
-    .cu-dialog-actions {
-      display: flex;
-      justify-content: flex-end;
-      gap: 8px;
-    }
-
-    /* Choose source…: the listings holding this very file. */
-    .cu-src-dialog {
-      position: fixed;
-      inset: 0;
-      margin: auto;
-      height: fit-content;
-      max-width: min(560px, calc(100vw - 32px));
-      width: 560px;
-    }
-
-    .cu-src-name {
-      opacity: 0.7;
-      word-break: break-all;
-    }
-
-    .cu-src-list {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      max-height: 300px;
-      overflow: auto;
-      margin: 0 0 10px;
-    }
-
-    .cu-src-row {
-      display: grid;
-      grid-template-columns: auto 92px 1fr;
-      gap: 8px;
-      align-items: start;
-      padding: 6px 8px;
-      border: 1px solid var(--cu-seam-strong);
-      border-radius: 6px;
-      font-size: 12px;
-      cursor: pointer;
-    }
-
-    .cu-src-row:has(input:checked) {
-      border-color: var(--cu-bone);
-    }
-
-    .cu-src-site {
-      opacity: 0.75;
-    }
-
-    .cu-src-who {
-      font-weight: 600;
-    }
-
-    .cu-src-now {
-      font-size: 10.5px;
-      opacity: 0.7;
-      text-transform: uppercase;
-    }
-
-    .cu-src-file {
-      display: block;
-      opacity: 0.65;
-      font-size: 11px;
-      word-break: break-all;
-    }
-
-    .cu-src-url {
-      width: 100%;
-      box-sizing: border-box;
-      margin: 0 0 12px;
-      padding: 6px 8px;
-      border: 1px solid var(--cu-seam-strong);
-      border-radius: 6px;
-      background: transparent;
-      color: inherit;
-      font-size: 12px;
-    }
-
-    /* The ⋯ button and its menu, which opens under it like the toolbar's. */
-    .cu-more {
-      position: relative;
-    }
-
-    .cu-more .cu-btn {
-      min-width: var(--cu-h-ctl);
-    }
-
-    .cu-more-menu .cu-filter-panel {
-      left: auto;
-      right: 0;
-      width: max-content;
-      max-width: 240px;
-      padding: 4px;
-    }
-
-    .cu-more-item {
-      display: block;
-      width: 100%;
-      padding: 6px 8px;
-      border: 0;
-      border-radius: 4px;
-      background: none;
-      color: var(--cu-bone);
-      font: inherit;
-      font-size: 11px;
-      text-align: left;
-      cursor: pointer;
-    }
-
-    .cu-more-item:hover:not(:disabled),
-    .cu-more-item:focus-visible {
-      background: var(--cu-seam);
-    }
-
-    .cu-more-item:disabled {
-      color: var(--cu-dust);
-      cursor: default;
-    }
-
-    .cu-job-controls {
-      display: flex;
-      flex: 0 0 auto;
-      gap: 6px;
-      align-items: center;
-    }
-
-    /* ---- Progress ---- */
-
-    /* A ring that fills; it spins while the total isn't known yet. */
-    .cu-ring {
-      flex: 0 0 auto;
-      width: 16px;
-      height: 16px;
-      transform: rotate(-90deg);
-    }
-
-    .cu-ring-track {
-      fill: none;
-      stroke: var(--cu-seam-strong);
-      stroke-width: 2.5;
-    }
-
-    .cu-ring-fill {
-      fill: none;
-      stroke: var(--cu-red);
-      stroke-width: 2.5;
-      stroke-linecap: round;
-      stroke-dasharray: 50.27;
-      stroke-dashoffset: 50.27;
-      transition: stroke-dashoffset 200ms linear;
-    }
-
-    .cu-ring.is-spin {
-      animation: cu-ring-spin 1s linear infinite;
-    }
-
-    .cu-ring.is-spin .cu-ring-fill {
-      stroke-dashoffset: 37.7;
-    }
-
-    @keyframes cu-ring-spin {
-      from { transform: rotate(-90deg); }
-      to { transform: rotate(270deg); }
-    }
-
-    /* Fixed widths and even digits: the numbers change, the pill doesn't wobble. */
-    .cu-progress-pct {
-      flex: 0 0 auto;
-      min-width: 30px;
-      font-family: var(--cu-mono);
-      font-size: 10px;
-      font-variant-numeric: tabular-nums;
-      color: var(--cu-bone);
-      text-align: right;
-    }
-
-    .cu-progress-eta {
-      flex: 0 0 auto;
-      min-width: 70px;
-      font-family: var(--cu-mono);
-      font-size: 10px;
-      font-variant-numeric: tabular-nums;
-      color: var(--cu-ash);
-      white-space: nowrap;
-    }
-
-    /* ---- Sidecar warnings ---- */
-
-    .cu-sidecar-warnings {
-      display: none;
-      margin: 2px 0 8px;
-    }
-
-    .cu-warning-panel {
-      border: 1px solid rgba(210, 162, 76, 0.4);
-      border-radius: 5px;
-      background: rgba(210, 162, 76, 0.06);
-      overflow: hidden;
-    }
-
-    .cu-warning-panel > summary {
-      padding: 7px 9px;
-      color: var(--cu-amber);
-      cursor: pointer;
-      font-size: 11px;
-      font-weight: 600;
-      user-select: none;
-      list-style: none;
-    }
-
-    .cu-warning-panel > summary::-webkit-details-marker {
-      display: none;
-    }
-
-    .cu-sidecar-warning-list {
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-      padding: 0 9px 9px;
-    }
-
-    .cu-sidecar-warning-row {
-      border-top: 1px solid rgba(210, 162, 76, 0.2);
-      padding-top: 7px;
-    }
-
-    .cu-sidecar-warning-name {
-      color: var(--cu-bone);
-      font-weight: 600;
-      overflow-wrap: anywhere;
-    }
-
-    .cu-sidecar-warning-message {
-      margin-top: 2px;
-      color: var(--cu-ash);
-      font-size: 11px;
-    }
-
-    .cu-sidecar-warning-path {
-      display: block;
-      margin-top: 4px;
-      color: var(--cu-dust);
-      font-family: var(--cu-mono);
-      font-size: 9px;
-      white-space: normal;
-      overflow-wrap: anywhere;
-    }
-
-    /* ---- Tooltips ---- */
-
-    .cu-tooltip {
-      position: relative;
-    }
-
-    .cu-tooltip::after {
-      content: attr(data-tooltip);
-      position: absolute;
-      bottom: 130%;
-      left: 50%;
-      transform: translateX(-50%);
-      background: #26262c;
-      border: 1px solid var(--cu-seam-strong);
-      color: var(--cu-bone);
-      padding: 6px 9px;
-      border-radius: 4px;
-      font-family: var(--cu-body);
-      font-size: 10.5px;
-      font-weight: 400;
-      letter-spacing: 0;
-      white-space: normal;
-      width: max-content;
-      max-width: 220px;
-      z-index: 99999;
-      pointer-events: none;
-      opacity: 0;
-      transition: opacity 0.12s ease;
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
-      line-height: 1.35;
-      text-transform: none;
-      text-align: left;
-    }
-
-    .cu-tooltip:hover::after {
-      opacity: 1;
-    }
-
-    .cu-info-trigger {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 14px;
-      height: 14px;
-      border-radius: 50%;
-      background: var(--cu-raise);
-      color: var(--cu-dust);
-      font-size: 9px;
-      cursor: help;
-      margin-left: 6px;
-      vertical-align: middle;
-      transition: color 0.15s ease, background-color 0.15s ease;
-    }
-
-    .cu-info-trigger:hover {
-      background: var(--cu-seam-strong);
-      color: var(--cu-bone);
-    }
-
-    /* ---- Status line ---- */
-
-    /* The error shows in the status row; this copy is for screen readers and takes no room. */
-    .cu-status {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-    }
-
-    /* ---- Scan report ---- */
-
-    .cu-scan-report {
-      display: none;
-      margin-bottom: 8px;
-      border: 1px solid var(--cu-seam);
-      border-radius: 5px;
-      background: var(--cu-ink);
-      padding: 8px 10px;
-    }
-
-    .cu-scan-report.is-visible {
-      display: block;
-    }
-
-    /* ---- Results header ---- */
-
-    .cu-summary {
-      font-family: var(--cu-mono);
-      font-size: 10.5px;
-      color: var(--cu-ash);
-      margin-bottom: 8px;
-    }
-
-    /* ---- Loading: a bar sweeping under the tabs ---- */
-
-    .cu-loading-bar {
-      position: relative;
-      height: 2px;
-      margin: -6px 0 6px;
-      overflow: hidden;
-      border-radius: 1px;
-      visibility: hidden;
-    }
-
-    .cu-loading-bar.is-on {
-      visibility: visible;
-    }
-
-    .cu-loading-bar::after {
-      content: "";
-      position: absolute;
-      inset: 0 auto 0 0;
-      width: 35%;
-      background: linear-gradient(90deg, transparent, var(--cu-red-soft), transparent);
-    }
-
-    /* Only while it shows: a hidden bar would keep sweeping for nothing. */
-    .cu-loading-bar.is-on::after {
-      animation: cu-sweep 2.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
-    }
-
-    @keyframes cu-sweep {
-      from { transform: translateX(-100%); }
-      to { transform: translateX(300%); }
-    }
-
-    .cu-loading-note {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-family: var(--cu-mono);
-      font-size: 10.5px;
-      color: var(--cu-ash);
-      padding: 10px 0;
-    }
-
-    .cu-spinner {
-      width: 12px;
-      height: 12px;
-      border-radius: 50%;
-      border: 2px solid var(--cu-seam-strong);
-      border-top-color: var(--cu-red-soft);
-      animation: cu-spin 1.6s linear infinite;
-    }
-
-    @keyframes cu-spin {
-      to { transform: rotate(360deg); }
-    }
-
-    /* ---- Updates / Issues switch ---- */
-
-    .cu-view-switch {
-      display: grid;
-      grid-auto-flow: column;
-      grid-auto-columns: 1fr;
-      margin-bottom: 8px;
-      border: 1px solid var(--cu-seam-strong);
-      border-radius: var(--cu-radius);
-      overflow: hidden;
-    }
-
-    .cu-view-tab {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 7px;
-      height: var(--cu-h-ctl);
-      margin: 0;
-      padding: 0 8px;
-      border: 0;
-      background: transparent;
-      color: var(--cu-ash);
-      font-family: var(--cu-body);
-      font-size: 11px;
-      cursor: pointer;
-      transition: background-color 120ms ease, color 120ms ease;
-    }
-
-    .cu-view-tab + .cu-view-tab {
-      border-left: 1px solid var(--cu-seam-strong);
-    }
-
-    .cu-view-tab:hover {
-      color: var(--cu-bone);
-    }
-
-    .cu-view-tab[aria-selected="true"] {
-      background: var(--cu-raise);
-      color: var(--cu-bone);
-    }
-
-    .cu-view-tab .pi {
-      font-size: 12px;
-    }
-
-    .cu-view-count {
-      font-family: var(--cu-mono);
-      font-size: 9.5px;
-      font-variant-numeric: tabular-nums;
-      color: var(--cu-dust);
-    }
-
-    .cu-view-tab[data-view="updates"][aria-selected="true"] .cu-view-count {
-      color: var(--cu-red-soft);
-    }
-
-    .cu-view-tab[data-view="issues"][aria-selected="true"] .cu-view-count {
-      color: var(--cu-amber);
-    }
-
-    /* Native select chrome differs per platform; draw our own caret so a
-       select and a filter menu are the same object visually. */
-    /* ---- Checkbox: drawn, not inherited from the platform ---- */
-
-    .cu-root input[type="checkbox"] {
-      -webkit-appearance: none;
-      appearance: none;
-      display: inline-grid;
-      place-content: center;
-      box-sizing: border-box;
-      width: 13px;
-      height: 13px;
-      margin: 0;
-      flex: 0 0 auto;
-      border: 1px solid var(--cu-seam-strong);
-      border-radius: 3px;
-      background: var(--cu-ink);
-      cursor: pointer;
-      transition: background-color 120ms ease, border-color 120ms ease;
-    }
-
-    .cu-root input[type="checkbox"]:hover {
-      border-color: var(--cu-dust);
-    }
-
-    .cu-root input[type="checkbox"]:checked {
-      background: #b7b4bd;
-      border-color: #b7b4bd;
-    }
-
-    .cu-root input[type="checkbox"]::after {
-      content: "";
-      width: 3px;
-      height: 6px;
-      margin-top: -2px;
-      border: solid var(--cu-ink);
-      border-width: 0 1.6px 1.6px 0;
-      transform: rotate(45deg) scale(0);
-      transition: transform 120ms ease;
-    }
-
-    .cu-root input[type="checkbox"]:checked::after {
-      transform: rotate(45deg) scale(1);
-    }
-
-    /* ---- Toolbar: 🔍, Filter, Sort, ⓘ ---- */
-
-    .cu-tb {
-      position: relative;
-      margin-bottom: 9px;
-    }
-
-    .cu-tb-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .cu-tb-end {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      margin-left: auto;
-    }
-
-    .cu-tb-btn {
-      display: inline-flex;
-      align-items: center;
-      flex: 0 1 auto;
-      box-sizing: border-box;
-      height: var(--cu-h-ctl);
-      min-width: 0;
-      margin: 0;
-      padding: 0 9px 0 8px;
-      border: 1px solid var(--cu-seam-strong);
-      border-radius: var(--cu-radius);
-      background: var(--cu-raise);
-      color: var(--cu-bone);
-      font-family: var(--cu-body);
-      font-size: 11px;
-      line-height: 1;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      cursor: pointer;
-      transition: border-color 0.15s ease;
-    }
-
-    .cu-tb-btn:hover {
-      border-color: var(--cu-dust);
-    }
-
-    .cu-tb-btn[aria-expanded="true"] {
-      border-color: var(--cu-dust);
-      background: #26262d;
-    }
-
-    /* A search that is hiding things stays lit, with its text. */
-    .cu-tb-btn[data-active] {
-      border-color: rgba(147, 181, 120, 0.55);
-      color: var(--cu-moss);
-    }
-
-    /* Icon buttons: a square, or wider when a search shows its text. A dot marks
-       a filter or search that narrows the list. */
-    .cu-tb-icon {
-      position: relative;
-      justify-content: center;
-      min-width: var(--cu-h-ctl);
-      padding: 0 7px;
-      overflow: visible;
-    }
-
-    .cu-tb-icon .pi {
-      font-size: 12px;
-    }
-
-    .cu-tb-icon[data-active]::after {
-      content: "";
-      position: absolute;
-      top: 3px;
-      right: 3px;
-      width: 5px;
-      height: 5px;
-      border-radius: 50%;
-      background: var(--cu-moss);
-    }
-
-    .cu-tb-query {
-      margin-left: 6px;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      font-family: var(--cu-mono);
-      font-size: 10px;
-    }
-
-    .cu-tb-info {
-      flex: 0 0 auto;
-      justify-content: center;
-      width: var(--cu-h-ctl);
-      margin-left: auto;
-      padding: 0;
-      color: var(--cu-ash);
-    }
-
-    .cu-tb-field {
-      display: block;
-      box-sizing: border-box;
-      width: 100%;
-      height: var(--cu-h-ctl);
-      margin: 6px 0 0;
-      padding: 0 9px 0 8px;
-      border: 1px solid var(--cu-seam-strong);
-      border-radius: var(--cu-radius);
-      background: var(--cu-raise);
-      color: var(--cu-bone);
-      font-family: var(--cu-body);
-      font-size: 11px;
-      transition: border-color 0.15s ease;
-    }
-
-    .cu-tb-field::placeholder {
-      color: var(--cu-dust);
-    }
-
-    .cu-tb-field:hover,
-    .cu-root .cu-tb-field:focus {
-      outline: none;
-      border-color: var(--cu-dust);
-    }
-
-    .cu-tb-title {
-      margin: 0 0 5px;
-      font-family: var(--cu-mono);
-      color: var(--cu-dust);
-      font-size: 9.5px;
-      font-weight: 500;
-      text-transform: uppercase;
-      letter-spacing: 0.12em;
-    }
-
-    .cu-tb-section + .cu-tb-section {
-      margin-top: 9px;
-      padding-top: 9px;
-      border-top: 1px solid var(--cu-seam);
-    }
-
-    .cu-tb-menu .cu-filter-panel {
-      max-height: min(70vh, 440px);
-      overflow: auto;
-    }
-
-    .cu-tb-menu[data-tb-menu="info"] .cu-filter-panel {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      left: auto;
-      right: 0;
-      width: max-content;
-    }
-
-    .cu-tb-line {
-      font-family: var(--cu-mono);
-      font-size: 10.5px;
-      color: var(--cu-ash);
-      overflow-wrap: anywhere;
-    }
-
-    .cu-tb-act {
-      align-self: flex-start;
-      margin-top: 2px;
-    }
-
-    .cu-root input[type="radio"] {
-      -webkit-appearance: none;
-      appearance: none;
-      display: inline-grid;
-      place-content: center;
-      box-sizing: border-box;
-      width: 13px;
-      height: 13px;
-      margin: 0;
-      flex: 0 0 auto;
-      border: 1px solid var(--cu-seam-strong);
-      border-radius: 50%;
-      background: var(--cu-ink);
-      cursor: pointer;
-      transition: border-color 120ms ease;
-    }
-
-    .cu-root input[type="radio"]:hover {
-      border-color: var(--cu-dust);
-    }
-
-    .cu-root input[type="radio"]:checked {
-      border-color: #b7b4bd;
-    }
-
-    .cu-root input[type="radio"]::after {
-      content: "";
-      width: 5px;
-      height: 5px;
-      border-radius: 50%;
-      background: #b7b4bd;
-      transform: scale(0);
-      transition: transform 120ms ease;
-    }
-
-    .cu-root input[type="radio"]:checked::after {
-      transform: scale(1);
-    }
-
-    .cu-filter-panel {
-      position: absolute;
-      z-index: 5;
-      top: calc(100% + 4px);
-      left: 0;
-      min-width: 180px;
-      max-width: 260px;
-      border: 1px solid var(--cu-seam-strong);
-      border-radius: 6px;
-      background: #202026;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-      padding: 8px;
-      animation: cu-fade-in 0.12s ease-out;
-    }
-
-    @keyframes cu-fade-in {
-      from { opacity: 0; }
-      to { opacity: 1; }
-    }
-
-    .cu-filter-actions {
-      display: flex;
-      justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 6px;
-    }
-
-    .cu-filter-options {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      max-height: 220px;
-      overflow: auto;
-    }
-
-    .cu-filter-option {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 11px;
-      color: var(--cu-bone);
-      cursor: pointer;
-    }
-
-    .cu-filter-empty {
-      font-size: 10.5px;
-      color: var(--cu-dust);
-    }
-
-    /* ---- Results list: a grid of cards (UPDATES_CARD_CSS, at the end) ---- */
-
-    .cu-empty {
-      color: var(--cu-dust);
-      font-size: 11.5px;
-      padding: 4px 0;
-    }
-
-    /* ---- Result cards ---- */
-
-    .cu-item {
-      display: grid;
-      grid-template-columns: 56px 1fr;
-      gap: 10px;
-      border: 1px solid var(--cu-seam);
-      border-radius: 5px;
-      padding: 8px;
-      background: rgba(0, 0, 0, 0.18);
-      transition: border-color 0.15s ease;
-    }
-
-    .cu-item:hover {
-      border-color: var(--cu-seam-strong);
-    }
-
-    .cu-thumb {
-      width: 56px;
-      height: 56px;
-      border-radius: 4px;
-      overflow: hidden;
-      background: var(--cu-raise);
-      border: 1px solid var(--cu-seam);
-      flex-shrink: 0;
-      cursor: zoom-in;
-      position: relative;
-    }
-
-    .cu-thumb::after {
-      content: "";
-      position: absolute;
-      inset: 0;
-      background: rgba(0, 0, 0, 0.35);
-      opacity: 0;
-      transition: opacity 150ms;
-      pointer-events: none;
-    }
-
-    .cu-thumb:hover::after {
-      opacity: 1;
-    }
-
-    .cu-thumb img,
-    .cu-thumb video {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-      display: block;
-    }
-
-    .cu-thumb-empty {
-      width: 100%;
-      height: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      color: var(--cu-dust);
-      font-family: var(--cu-mono);
-      font-size: 8.5px;
-      text-align: center;
-    }
-
-    .cu-item-body {
-      min-width: 0;
-    }
-
-    /* Model header: name owns the full row, type sits at the right edge. */
-
-    .cu-item-header {
-      margin-bottom: 5px;
-    }
-
-    .cu-ver-row.cu-ver-row-model {
-      display: flex;
-      align-items: baseline;
-      gap: 8px;
-    }
-
-    .cu-ver-row-model .cu-ver-date,
-    .cu-ver-row-model .cu-ver-base {
-      display: none;
-    }
-
-    .cu-ver-label.cu-ver-label-model {
-      order: 2;
-      margin-left: auto;
-      flex-shrink: 0;
-      padding: 0;
-      background: transparent;
-      border: 0;
-      overflow: visible;
-    }
-
-    .cu-ver-label.cu-ver-label-model::before {
-      content: none;
-    }
-
-    .cu-ver-row-model .cu-ver-main {
-      order: 1;
-      min-width: 0;
-      flex: 1 1 auto;
-    }
-
-    .cu-item-header h4 {
-      flex: 1 1 auto;
-      margin: 0;
-      font-family: var(--cu-disp);
-      font-size: 12.5px;
-      font-weight: 500;
-      letter-spacing: 0.01em;
-      color: var(--cu-bone);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      min-width: 0;
-    }
-
-    .cu-type-pill {
-      display: inline-block;
-      font-family: var(--cu-mono);
-      font-size: 8.5px;
-      font-weight: 500;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--cu-dust);
-      border: 1px solid var(--cu-seam);
-      border-radius: 3px;
-      padding: 2px 5px;
-      line-height: 1.2;
-    }
-
-    .cu-creator {
-      font-size: 10.5px;
-      color: var(--cu-dust);
-      font-weight: 400;
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-
-    /* In the card header the model name wins the fight for space. */
-
-    .cu-ver-row-model .cu-creator {
-      flex: 0 1 auto;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    /* A card the running check has not re-checked yet: dimmed until it is. */
-    .cu-item.is-provisional {
-      opacity: 0.42;
-    }
-
-    /* ---- The release rail ----
-       Each version row is a dot on a shared rail:
-       hollow = saved locally, red = new release,
-       dust ring = metadata-only, filled gray = hidden. */
-
-    .cu-versions {
-      container: cu-vers / inline-size;
-      position: relative;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      margin-bottom: 3px;
-      font-size: 11px;
-    }
-
-    .cu-versions::before {
-      content: "";
-      position: absolute;
-      left: 3px;
-      top: 9px;
-      bottom: 9px;
-      width: 1px;
-      background: var(--cu-seam);
-    }
-
-    /* The label column fits the longest label, "Downloaded", on every row alike. */
-    .cu-ver-row {
-      display: grid;
-      grid-template-columns: 76px 60px minmax(0, 72px) minmax(0, 1fr);
-      align-items: center;
-      gap: 6px;
-    }
-
-    /* The sidebar is not the viewport: adapt columns to the panel width. */
-
-    @container cu-root (max-width: 430px) {
-      .cu-versions .cu-ver-row {
-        grid-template-columns: 76px 60px minmax(0, 1fr);
-      }
-
-      .cu-versions .cu-ver-base {
-        display: none;
-      }
-    }
-
-    @container cu-root (max-width: 330px) {
-      .cu-versions .cu-ver-row {
-        grid-template-columns: 76px minmax(0, 1fr);
-      }
-
-      .cu-versions .cu-ver-date {
-        display: none;
-      }
-    }
-
-    .cu-ver-label {
-      position: relative;
-      display: flex;
-      align-items: center;
-      font-family: var(--cu-mono);
-      font-size: 9px;
-      font-weight: 500;
-      text-transform: uppercase;
-      letter-spacing: 0.07em;
-      white-space: nowrap;
-      overflow: hidden;
-    }
-
-    .cu-ver-label::before {
-      content: "";
-      flex-shrink: 0;
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      margin-right: 7px;
-      background: var(--cu-slate);
-      border: 1.5px solid var(--cu-dust);
-      box-sizing: border-box;
-    }
-
-    a.cu-ver-label.cu-rn-found-link {
-      text-decoration: none;
-      cursor: pointer;
-    }
-
-    a.cu-ver-label.cu-rn-found-link:hover {
-      text-decoration: underline;
-    }
-
-    .cu-ver-label[data-role="saved"] {
-      color: var(--cu-ash);
-    }
-
-    .cu-ver-label[data-role="saved"]::before {
-      border-color: #b7b4bd;
-    }
-
-    .cu-ver-label[data-role="metadata"] {
-      color: var(--cu-dust);
-    }
-
-    .cu-ver-label[data-role="metadata"]::before {
-      border-color: var(--cu-dust);
-    }
-
-    /* Found: identified by another source, so not an issue; a neutral dot. */
-    .cu-ver-label[data-role="found"] {
-      color: var(--cu-ash);
-    }
-
-    .cu-ver-label[data-role="found"]::before {
-      border-color: var(--cu-dust);
-    }
-
-    /* Downloaded since the check: the card stays in Updates until the next one. */
-    .cu-ver-label[data-role="downloaded"] {
-      color: var(--cu-moss);
-    }
-
-    .cu-ver-label[data-role="downloaded"]::before {
-      background: var(--cu-moss);
-      border-color: var(--cu-moss);
-    }
-
-    .cu-ver-label[data-role="archived"] {
-      color: var(--cu-ash);
-    }
-
-    .cu-ver-label[data-role="archived"]::before {
-      border-style: dashed;
-      border-color: var(--cu-ash);
-    }
-
-    .cu-ver-label[data-role="duplicate"] {
-      color: var(--cu-amber);
-    }
-
-    .cu-ver-label[data-role="duplicate"]::before {
-      background: var(--cu-amber);
-      border-color: var(--cu-amber);
-    }
-
-    /* An info file alone, its model in the archive: an issue, with a hollow dot (no weights). */
-    .cu-ver-label[data-role="infoonly"] {
-      color: var(--cu-amber);
-    }
-
-    .cu-ver-label[data-role="infoonly"]::before {
-      border-style: dashed;
-      border-color: var(--cu-amber);
-    }
-
-    .cu-ver-label[data-role="new"] {
-      color: var(--cu-red-soft);
-    }
-
-    .cu-ver-label[data-role="new"]::before {
-      background: var(--cu-red);
-      border-color: var(--cu-red);
-      box-shadow: 0 0 6px rgba(255, 75, 62, 0.55);
-    }
-
-    .cu-ver-label[data-role="hidden"] {
-      color: var(--cu-dust);
-    }
-
-    .cu-ver-label[data-role="hidden"]::before {
-      background: var(--cu-seam-strong);
-      border-color: var(--cu-seam-strong);
-    }
-
-    /* Issues are amber, never red: red means a new release exists. */
-
-    .cu-ver-label[data-role="error"] {
-      color: var(--cu-amber);
-    }
-
-    .cu-ver-label[data-role="error"]::before {
-      background: var(--cu-amber);
-      border-color: var(--cu-amber);
-    }
-
-    .cu-ver-label[data-role="nomatch"] {
-      color: var(--cu-ash);
-    }
-
-    .cu-ver-label[data-role="nomatch"]::before {
-      border-style: dashed;
-      border-color: var(--cu-ash);
-    }
-
-    /* The reason sits under its row, aligned with the columns after the label. */
-
-    .cu-issue-msg {
-      margin: -3px 0 1px 78px;
-      font-family: var(--cu-mono);
-      font-size: 9.5px;
-      line-height: 1.4;
-      color: var(--cu-dust);
-      overflow-wrap: anywhere;
-    }
-
-    .cu-ver-date,
-    .cu-ver-base {
-      font-family: var(--cu-mono);
-      font-variant-numeric: tabular-nums;
-      font-size: 9.5px;
-      color: var(--cu-dust);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .cu-ver-main {
-      min-width: 0;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      overflow: hidden;
-    }
-
-    .cu-ver-link {
-      color: var(--cu-red-soft);
-      cursor: pointer;
-      text-decoration: none;
-      transition: color 100ms;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      min-width: 0;
-      flex: 1 1 auto;
-    }
-
-    .cu-ver-link:hover {
-      color: var(--cu-red);
-      text-decoration: underline;
-    }
-
-    /* Saved rows: the name copies a file path, it doesn't open Civitai. */
-
-    .cu-copy-path {
-      color: var(--cu-ash);
-      border-bottom: 1px dotted var(--cu-seam-strong);
-    }
-
-    .cu-copy-path:hover {
-      color: var(--cu-bone);
-      text-decoration: none;
-      border-bottom-color: var(--cu-dust);
-    }
-
-    /* Self-contained (no panel tokens) so it also renders in the lightbox. */
-
-    .cu-buzz {
-      font-family: "IBM Plex Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
-      font-size: 8.5px;
-      font-weight: 500;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: #d2a24c;
-      background: rgba(210, 162, 76, 0.07);
-      border: 1px dashed rgba(210, 162, 76, 0.5);
-      border-radius: 3px;
-      padding: 1px 5px;
-      white-space: nowrap;
-      flex: 0 0 auto;
-    }
-
-    .cu-buzz[data-paid="permanent"] {
-      border-style: solid;
-      background: rgba(210, 162, 76, 0.16);
-    }
-
-    .cu-lb-vname .cu-buzz {
-      margin-left: 6px;
-      vertical-align: 1px;
-    }
-
-    .cu-inline-btn {
-      border: 1px solid var(--cu-seam-strong);
-      background: transparent;
-      color: var(--cu-dust);
-      border-radius: 4px;
-      font-family: var(--cu-body);
-      font-size: 10px;
-      padding: 1px 7px;
-      cursor: pointer;
-      white-space: nowrap;
-      flex: 0 0 auto;
-      transition: color 0.15s ease, border-color 0.15s ease;
-    }
-
-    /* One slot, one width: every state fits two icon buttons, or the percentage and a button. */
-    .cu-dl {
-      display: block;
-      width: 72px;
-      height: 22px;
-      flex: 0 0 72px;
-    }
-
-    .cu-icon-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      box-sizing: border-box;
-      width: 24px;
-      height: 22px;
-      padding: 0;
-      border: 1px solid var(--cu-seam-strong);
-      background: transparent;
-      color: var(--cu-dust);
-      border-radius: 4px;
-      font-size: 11px;
-      line-height: 1;
-      cursor: pointer;
-      flex: 0 0 24px;
-      transition: color 0.15s ease, border-color 0.15s ease;
-    }
-
-    .cu-icon-btn:hover:not(:disabled):not([data-offline]) {
-      border-color: var(--cu-dust);
-      color: var(--cu-bone);
-    }
-
-    .cu-icon-btn:disabled {
-      cursor: default;
-    }
-
-    .cu-icon-btn[data-confirm] {
-      border-color: var(--cu-red);
-      color: var(--cu-red);
-      background: var(--cu-red-dim);
-    }
-
-    .cu-dl-icon {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 24px;
-      height: 22px;
-      flex: 0 0 24px;
-      font-size: 11px;
-      color: var(--cu-dust);
-    }
-
-    .cu-dl-icon.is-warn {
-      color: var(--cu-amber);
-    }
-
-    .cu-dl-icon.is-done {
-      color: var(--cu-moss);
-    }
-
-    /* A download in the button's place: a ring that fills, spinning while it starts
-       and while the file is checked. */
-    .cu-dl-ring {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex: 0 0 24px;
-      width: 24px;
-      height: 22px;
-    }
-
-    .cu-dl-ring svg {
-      width: 14px;
-      height: 14px;
-      transform: rotate(-90deg);
-    }
-
-    .cu-dl-ring-track {
-      fill: none;
-      stroke: var(--cu-seam-strong);
-      stroke-width: 2.5;
-    }
-
-    .cu-dl-ring-fill {
-      fill: none;
-      stroke: var(--cu-moss);
-      stroke-width: 2.5;
-      stroke-linecap: round;
-      stroke-dasharray: 43.98;
-      transition: stroke-dashoffset 0.4s linear;
-    }
-
-    .cu-dl-ring.is-spin svg {
-      animation: cu-ring-spin 0.9s linear infinite;
-    }
-
-    /* The failure takes the version name's place; it adds no height. */
-    .cu-ver-row[data-dl-state] {
-      position: relative;
-      min-height: 22px;
-    }
-
-    /* A file deleted since the check keeps its row until the next one. */
-    .cu-ver-row.is-deleted .cu-ver-link,
-    .cu-ver-row.is-deleted .cu-ver-date,
-    .cu-ver-row.is-deleted .cu-ver-base {
-      color: var(--cu-dust);
-      text-decoration: line-through;
-    }
-
-    .cu-ver-label[data-role="deleted"] {
-      color: var(--cu-dust);
-    }
-
-    .cu-ver-label[data-role="deleted"]::before {
-      border-style: dashed;
-      border-color: var(--cu-dust);
-    }
-
-    /* Hovering Replace shows which file goes to the Recycle Bin. */
-    .cu-ver-row.is-replacing {
-      background: var(--cu-red-dim);
-      border-radius: 3px;
-    }
-
-    .cu-ver-row.is-replacing .cu-ver-link {
-      color: var(--cu-red-soft);
-      text-decoration: line-through;
-    }
-
-    .cu-ver-main {
-      position: relative;
-    }
-
-    .cu-inline-btn:hover {
-      border-color: var(--cu-dust);
-      color: var(--cu-bone);
-    }
-
-    .cu-ver-row.is-hidden {
-      opacity: 0.6;
-    }
-
-    /* ---- Pagination ---- */
-
-    .cu-pagination {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 10px;
-      margin-top: 8px;
-    }
-
-    .cu-page-btn {
-      background: var(--cu-raise);
-      border: 1px solid var(--cu-seam-strong);
-      border-radius: 4px;
-      color: var(--cu-bone);
-      cursor: pointer;
-      font-size: 13px;
-      width: 24px;
-      height: 24px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 0;
-      line-height: 1;
-      transition: border-color 0.15s ease;
-    }
-
-    .cu-page-btn:hover {
-      border-color: var(--cu-dust);
-    }
-
-    .cu-page-btn:disabled {
-      opacity: 0.3;
-      cursor: default;
-      pointer-events: none;
-    }
-
-    .cu-page-info {
-      font-family: var(--cu-mono);
-      font-size: 10.5px;
-      color: var(--cu-ash);
-    }
-
-    /* ---- Settings: scope chips + options ---- */
-
-    .cu-chip {
-      border: 1px solid var(--cu-seam-strong);
-      border-radius: 4px;
-      padding: 3px 7px;
-      display: inline-flex;
-      gap: 5px;
-      align-items: center;
-      background: var(--cu-raise);
-      color: var(--cu-ash);
-      font-size: 11px;
-      cursor: pointer;
-      transition: border-color 0.15s ease, color 0.15s ease;
-    }
-
-    .cu-chip:hover {
-      border-color: var(--cu-dust);
-      color: var(--cu-bone);
-    }
-
-    .cu-option {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      color: var(--cu-ash);
-      font-size: 11.5px;
-      cursor: pointer;
-      margin: 4px 0;
-    }
-
-    .cu-settings-body {
-      margin-top: 8px;
-    }
-
-    /* ---- Resolved roots ---- */
-
-    .cu-roots-sum {
-      font-family: var(--cu-mono);
-      font-size: 9.5px;
-      color: var(--cu-dust);
-    }
-
-    .cu-roots {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      margin-top: 6px;
-      font-family: var(--cu-mono);
-      font-size: 9.5px;
-      color: var(--cu-ash);
-    }
-
-    .cu-root-row {
-      display: grid;
-      grid-template-columns: 80px 1fr;
-      gap: 6px;
-      padding-bottom: 4px;
-      border-bottom: 1px solid var(--cu-seam);
-      overflow-wrap: anywhere;
-    }
-
-    .cu-root-type {
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--cu-dust);
-      font-size: 9px;
-    }
-
-
-    /* ---- Group bands ----
-       Hierarchy is carried by weight and colour, not indentation: a sidebar
-       has no horizontal room to spend on nesting. */
-
-    .cu-group-head-wrap {
-      margin: 13px 0 1px;
-    }
-
-    .cu-results > .cu-group-head-wrap:first-child {
-      margin-top: 1px;
-    }
-
-    .cu-group-head,
-    .cu-subgroup-head {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      width: 100%;
-      padding: 0 0 5px 0;
-      background: none;
-      border: none;
-      cursor: pointer;
-      text-align: left;
-      color: inherit;
-    }
-
-    .cu-group-head {
-      border-bottom: 1px solid var(--cu-seam-strong);
-    }
-
-    .cu-group-caret {
-      flex: 0 0 auto;
-      font-size: 8px;
-      line-height: 1;
-      color: var(--cu-dust);
-      transition: transform 140ms ease;
-    }
-
-    [data-collapsed="true"] .cu-group-caret {
-      transform: rotate(-90deg);
-    }
-
-    .cu-group-name {
-      font-family: var(--cu-mono);
-      font-size: 10px;
-      font-weight: 500;
-      text-transform: uppercase;
-      letter-spacing: 0.14em;
-      color: var(--cu-bone);
-    }
-
-    .cu-group-count,
-    .cu-subgroup-count {
-      margin-left: auto;
-      font-family: var(--cu-mono);
-      font-size: 9.5px;
-      color: var(--cu-dust);
-      white-space: nowrap;
-    }
-
-    /* The count of waiting releases keeps the release colour. */
-    .cu-group-count b {
-      font-weight: 500;
-      color: var(--cu-red-soft);
-    }
-
-    .cu-group-cont {
-      font-family: var(--cu-mono);
-      font-size: 8.5px;
-      letter-spacing: 0.08em;
-      color: var(--cu-dust);
-      border: 1px solid var(--cu-seam-strong);
-      border-radius: 3px;
-      padding: 0 4px;
-      line-height: 1.5;
-    }
-
-    .cu-subgroup-head-wrap {
-      margin: 9px 0 0;
-      padding-left: 9px;
-      border-left: 1px solid var(--cu-seam);
-    }
-
-    .cu-subgroup-name {
-      font-family: var(--cu-mono);
-      font-size: 9.5px;
-      letter-spacing: 0.08em;
-      color: var(--cu-ash);
-    }
-
-    .cu-group-head:hover .cu-group-name,
-    .cu-subgroup-head:hover .cu-subgroup-name {
-      color: #ffffff;
-    }
-
-    .cu-mature-note {
-      margin-top: 10px;
-      font-family: var(--cu-mono);
-      font-size: 9.5px;
-      color: var(--cu-dust);
-    }
-
-    /* ---- Mature previews: blur the picture, never the information ---- */
-
-    .cu-item[data-mature="blur"] .cu-thumb img,
-    .cu-item[data-mature="blur"] .cu-thumb video {
-      filter: blur(10px) saturate(0.6);
-      transform: scale(1.06);
-    }
-
-    .cu-item[data-mature="blur"] .cu-thumb::before {
-      content: "MATURE";
-      position: absolute;
-      inset: auto 0 4px 0;
-      z-index: 1;
-      text-align: center;
-      font-family: var(--cu-mono);
-      font-size: 7.5px;
-      letter-spacing: 0.09em;
-      color: var(--cu-bone);
-      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
-      pointer-events: none;
-    }
-
-    /* ---- Gallery ----
-       The Updates look: the summary line, one control, the group bands. Every
-       box has a fixed size, so a card without a preview or a creator is as tall
-       as the rest, and a thumbnail arriving late moves nothing. */
-
-    .cu-g-top {
-      margin-bottom: 9px;
-    }
-
-    /* The type switch, the note, the marks, the version chip and its list, folding. */
-    .cu-g-types { display: flex; gap: 14px; margin-bottom: 9px; }
-    .cu-g-type { padding: 0 0 3px; background: none; border: none; border-bottom: 1px solid transparent; color: var(--cu-dust); font-family: var(--cu-mono); font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; cursor: pointer; }
-    .cu-g-type:hover { color: var(--cu-bone); }
-    .cu-g-type[aria-pressed="true"] { color: var(--cu-bone); border-bottom-color: var(--cu-seam-strong); }
-    .cu-g-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 9px; }
-    .cu-g-note:empty { display: none; }
-    .cu-g .cu-g-band-head { cursor: pointer; }
-    .cu-g .cu-g-band-head:hover .cu-group-name { color: #ffffff; }
-    .cu-g-band:not([data-workflow="true"]) .cu-g-fit { visibility: hidden; }
-    .cu-g-band[data-folded] .cu-g-grid { display: none; }
-    .cu-g-card[data-mark="on"] .cu-g-pick { border-color: rgba(147, 181, 120, 0.55); }
-    .cu-g-layer { position: absolute; inset: 0 0 auto 0; aspect-ratio: 3 / 4; pointer-events: none; }
-    /* The versions pill matches the type pill; its list is the panel's own menu. */
-    .cu-g-vers { position: absolute; right: 6px; top: 34px; pointer-events: auto; display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; height: 22px; padding: 0 8px; border: 0; border-radius: 11px; background: rgba(19, 19, 22, 0.72); color: var(--cu-bone); font-family: var(--cu-mono); font-size: 9.5px; line-height: 1; cursor: pointer; }
-    .cu-g-vers .pi { font-size: 9px; color: var(--cu-ash); }
-    .cu-g-vers:hover, .cu-g-vers:focus-visible, .cu-g-vers[aria-expanded="true"] { background: rgba(19, 19, 22, 0.92); }
-    .cu-g-vmenu { position: absolute; z-index: 3; top: 60px; right: 6px; left: 6px; max-height: calc(100% - 66px); box-sizing: border-box; display: flex; flex-direction: column; padding: 4px; overflow: auto; border: 1px solid var(--cu-seam-strong); border-radius: 6px; background: #202026; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); animation: cu-fade-in 0.12s ease-out; }
-    .cu-g-vitem { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 0; border-radius: 4px; background: none; color: var(--cu-bone); font-family: var(--cu-body); font-size: 11px; text-align: left; cursor: pointer; }
-    .cu-g-vitem:hover, .cu-g-vitem:focus-visible { background: var(--cu-seam); }
-    .cu-g-vcheck { flex: 0 0 auto; font-size: 9px; color: var(--cu-moss); visibility: hidden; }
-    .cu-g-vitem[aria-current="true"] .cu-g-vcheck { visibility: visible; }
-    .cu-g-vname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .cu-g-vdate { flex: 0 0 auto; font-family: var(--cu-mono); font-size: 9.5px; color: var(--cu-dust); }
-    /* The picker: which Prompt + LoRAs node a click goes to, in the version chip's look. */
-    .cu-g-dest-wrap { position: relative; display: inline-block; flex: 0 1 auto; min-width: 0; max-width: 100%; vertical-align: top; }
-    /* The base filter, beside the picker: pressed, it lists only the workflow's base. */
-    .cu-g-only { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; box-sizing: border-box; height: 22px; padding: 0 9px; border: 1px solid var(--cu-seam); border-radius: 11px; background: transparent; color: var(--cu-dust); font-family: var(--cu-mono); font-size: 10px; line-height: 1; white-space: nowrap; cursor: pointer; }
-    .cu-g-only .pi { font-size: 8px; }
-    .cu-g-only:hover, .cu-g-only:focus-visible { border-color: var(--cu-seam-strong); color: var(--cu-bone); }
-    .cu-g-only[aria-pressed="true"] { border-color: rgba(147, 181, 120, 0.55); background: var(--cu-raise); color: var(--cu-bone); }
-    .cu-g-only[aria-pressed="true"] .pi { color: var(--cu-moss); }
-    /* A card's version list may reach past the card, so a long name shows whole. */
-    .cu-g-card > .cu-g-vmenu { left: auto; width: max-content; min-width: calc(100% - 12px); }
-    .cu-g-dest { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: 100%; height: 22px; padding: 0 9px; border: 1px solid var(--cu-seam); border-radius: 11px; background: var(--cu-raise); color: var(--cu-bone); font-family: var(--cu-mono); font-size: 10px; line-height: 1; cursor: pointer; }
-    .cu-g-dest:hover, .cu-g-dest:focus-visible, .cu-g-dest[aria-expanded="true"] { border-color: var(--cu-seam-strong); }
-    .cu-g-dest-lead { flex: 0 0 auto; color: var(--cu-dust); font-size: 9px; letter-spacing: 0.12em; text-transform: uppercase; }
-    .cu-g-dest-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .cu-g-dest .pi { flex: 0 0 auto; font-size: 8px; color: var(--cu-ash); }
-    .cu-g-dmenu { top: calc(100% + 4px); right: auto; left: 0; z-index: 20; width: max-content; min-width: 100%; max-width: min(320px, 90vw); max-height: 280px; }
-
-    .cu-g-error {
-      padding: 6px 9px;
-      border-left: 2px solid var(--cu-amber);
-      color: var(--cu-amber);
-      font-size: 11px;
-      overflow-wrap: anywhere;
-    }
-
-    .cu-g-band {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .cu-g-bands > .cu-g-band:first-child > .cu-group-head-wrap {
-      margin-top: 1px;
-    }
-
-    .cu-g .cu-g-band-head {
-      cursor: pointer;
-    }
-
-    .cu-g .cu-g-band-head .cu-group-name {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      color: var(--cu-bone);
-    }
-
-    /* With a connected model, the bases that don't fit it step back. */
-    .cu-g .cu-g-band[data-quiet] .cu-group-name {
-      color: var(--cu-ash);
-    }
-
-    .cu-g-fit {
-      flex: 0 0 auto;
-      font-family: var(--cu-mono);
-      font-size: 8.5px;
-      letter-spacing: 0.08em;
-      color: var(--cu-moss);
-      border: 1px solid rgba(147, 181, 120, 0.35);
-      border-radius: 3px;
-      background: rgba(147, 181, 120, 0.07);
-      padding: 0 4px;
-      line-height: 1.5;
-    }
-
-    .cu-g-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-      gap: 6px;
-      align-items: start;
-    }
-
-    .cu-g-card {
-      position: relative;
-      min-width: 0;
-    }
-
-    /* The face only shows; Add is the button that puts the model in the workflow. */
-    .cu-g-pick {
-      position: relative;
-      display: block;
-      aspect-ratio: 3 / 4;
-      box-sizing: border-box;
-      width: 100%;
-      margin: 0;
-      padding: 0;
-      border: 1px solid var(--cu-seam);
-      border-radius: 5px;
-      background: rgba(0, 0, 0, 0.18);
-      color: inherit;
-      font: inherit;
-      text-align: left;
-      overflow: hidden;
-      /* Off screen it is not drawn: a search over thousands of cards stays quick. */
-      content-visibility: auto;
-      transition: border-color 0.15s ease;
-    }
-
-    /* Not on this drive: dimmed, and it can't be added to a prompt. */
-    .cu-g-card[data-missing] .cu-g-pick {
-      opacity: 0.45;
-      cursor: default;
-    }
-
-    /* The whole card is the picture; what it says lies over it. */
-    .cu-g-thumb {
-      position: absolute;
-      inset: 0;
-      display: block;
-      overflow: hidden;
-      background: var(--cu-raise);
-    }
-
-    .cu-g-thumb img {
-      position: absolute;
-      inset: 0;
-      display: block;
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-    }
-
-    /* Mature: the picture only; what lies over it stays readable. */
-    .cu-g-card[data-mature="blur"] .cu-g-thumb img {
-      filter: blur(16px) saturate(0.6);
-      transform: scale(1.12);
-    }
-
-    .cu-g-noimg {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      box-sizing: border-box;
-      padding: 10px;
-      overflow: hidden;
-      color: var(--cu-dust);
-      font-family: var(--cu-mono);
-      font-size: 9px;
-      line-height: 1.4;
-      text-align: center;
-      overflow-wrap: anywhere;
-    }
-
-    /* Top row: the pill. The right is left to the link out. */
-    .cu-g-pills {
-      position: absolute;
-      top: 6px;
-      left: 6px;
-      right: 34px;
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      pointer-events: none;
-    }
-
-    .cu-g-pill {
-      box-sizing: border-box;
-      flex: 0 1 auto;
-      min-width: 0;
-      height: 22px;
-      padding: 0 9px;
-      overflow: hidden;
-      border-radius: 11px;
-      background: rgba(19, 19, 22, 0.72);
-      color: var(--cu-bone);
-      font-family: var(--cu-mono);
-      font-size: 9.5px;
-      line-height: 22px;
-      white-space: nowrap;
-      text-overflow: ellipsis;
-    }
-
-    /* Green, as trigger words are in the prompt. */
-    .cu-g-badge {
-      flex: none;
-      margin-left: auto;
-      display: inline-flex;
-      align-items: center;
-      height: 16px;
-      padding: 0 5px;
-      border-radius: 3px;
-      border: 1px solid rgba(147, 181, 120, 0.35);
-      background: rgba(19, 19, 22, 0.8);
-      color: var(--cu-moss);
-      font-family: var(--cu-mono);
-      font-size: 9px;
-      line-height: 1;
-    }
-
-    /* The bottom: the creator, the title and the numbers on a gradient. Three
-       fixed rows, so a card without numbers is as tall as one with them. */
-    .cu-g-info {
-      position: absolute;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      box-sizing: border-box;
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      padding: 30px 7px 7px;
-      background: linear-gradient(to top, rgba(10, 10, 12, 0.92) 0%, rgba(10, 10, 12, 0.7) 60%, rgba(10, 10, 12, 0));
-      color: var(--cu-bone);
-      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
-      pointer-events: none;
-    }
-
-    .cu-g-by {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      height: 20px;
-      min-width: 0;
-    }
-
-    .cu-g-avatar {
-      box-sizing: border-box;
-      flex: none;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 20px;
-      height: 20px;
-      border-radius: 50%;
-      object-fit: cover;
-      background: var(--cu-raise);
-      border: 1px solid var(--cu-seam-strong);
-      color: var(--cu-bone);
-      font-family: var(--cu-disp);
-      font-size: 10px;
-      line-height: 1;
-      text-shadow: none;
-    }
-
-    .cu-g-creator {
-      display: block;
-      min-width: 0;
-      overflow: hidden;
-      white-space: nowrap;
-      text-overflow: ellipsis;
-      font-size: 10.5px;
-      line-height: 20px;
-      color: var(--cu-bone);
-    }
-
-    .cu-g-title {
-      display: block;
-      height: 17px;
-      overflow: hidden;
-      white-space: nowrap;
-      text-overflow: ellipsis;
-      font-family: var(--cu-disp);
-      font-size: 13px;
-      font-weight: 700;
-      line-height: 17px;
-      letter-spacing: 0.01em;
-      color: #ffffff;
-    }
-
-    .cu-g-ver {
-      font-weight: 400;
-      color: var(--cu-dust);
-    }
-
-    .cu-g-foot {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      height: 22px;
-    }
-
-    .cu-g-stats {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      align-content: flex-start;
-      gap: 20px 8px;
-      min-width: 0;
-      height: 20px;
-      overflow: hidden;
-      font-family: var(--cu-mono);
-      font-size: 9.5px;
-      line-height: 20px;
-    }
-
-    /* A number that does not fit drops out whole (Buzz first) instead of being cut. */
-    .cu-g-stat,
-    .cu-g-likes {
-      display: inline-flex;
-      align-items: center;
-      gap: 3px;
-      white-space: nowrap;
-      color: rgba(236, 233, 226, 0.72);
-    }
-
-    .cu-g-stat .pi,
-    .cu-g-likes .pi {
-      font-size: 9.5px;
-    }
-
-    .cu-g-likes {
-      box-sizing: border-box;
-      flex: none;
-      height: 20px;
-      padding: 0 8px;
-      border-radius: 10px;
-      background: rgba(255, 255, 255, 0.14);
-      font-family: var(--cu-mono);
-      font-size: 10px;
-    }
-
-    .cu-g-likes:empty {
-      visibility: hidden;
-    }
-
-    /* The number the Gallery is sorted by. */
-    .cu-g-hot {
-      color: #ffffff;
-      font-weight: 600;
-    }
-
-    .cu-g-likes.cu-g-hot {
-      background: rgba(255, 255, 255, 0.28);
-    }
-
-    /* Add, then Download, Cancel, Stop or Delete: top-left, under the pill.
-       Delete shows on hover or focus; visibility keeps the box where it is. */
-    .cu-g-acts {
-      position: absolute;
-      top: 32px;
-      left: 6px;
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      height: 22px;
-    }
-
-    .cu-g-add,
-    .cu-g-act {
-      display: flex;
-      align-items: center;
-    }
-
-    .cu-g .cu-g-btn {
-      height: 22px;
-      padding: 0;
-      border-color: var(--cu-seam-strong);
-      background: rgba(19, 19, 22, 0.72);
-      color: var(--cu-bone);
-      line-height: 1;
-    }
-
-    .cu-g .cu-g-btn:hover:not(:disabled),
-    .cu-g .cu-g-btn:focus-visible {
-      border-color: var(--cu-dust);
-    }
-
-    .cu-g .cu-g-btn:disabled {
-      cursor: default;
-      color: var(--cu-dust);
-    }
-
-    .cu-g .cu-g-btn[data-confirm] {
-      border-color: var(--cu-red);
-      color: var(--cu-red);
-      background: rgba(40, 14, 14, 0.88);
-    }
-
-    /* Add shows where the model is: in (moss), parked (dust), or not yet (+). */
-    .cu-g .cu-g-addbtn[data-on] {
-      border-color: rgba(147, 181, 120, 0.55);
-      color: var(--cu-moss);
-    }
-
-    .cu-g .cu-g-addbtn[data-parked] {
-      color: var(--cu-dust);
-    }
-
-    .cu-g .cu-g-addbtn:disabled:not([data-on]) {
-      opacity: 0.55;
-    }
-
-    .cu-g-card:not(:hover):not(:focus-within) .cu-g-del:not([data-confirm]):not([data-deleting]) {
-      visibility: hidden;
-    }
-
-    /* Covers exactly the thumbnail; the state sits in its middle. */
-    .cu-g-over {
-      position: absolute;
-      inset: 0 0 auto 0;
-      aspect-ratio: 3 / 4;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      box-sizing: border-box;
-      padding: 30px 8px;
-      overflow: hidden;
-      pointer-events: none;
-    }
-
-    .cu-g-state {
-      max-width: 100%;
-      max-height: 100%;
-      box-sizing: border-box;
-      padding: 5px 10px;
-      overflow: hidden;
-      border-radius: var(--cu-radius);
-      border: 1px solid var(--cu-seam-strong);
-      background: rgba(19, 19, 22, 0.88);
-      color: var(--cu-bone);
-      font-family: var(--cu-mono);
-      font-size: 9.5px;
-      line-height: 1.4;
-      text-align: center;
-      overflow-wrap: anywhere;
-    }
-
-    .cu-g-state[data-error] {
-      border-color: rgba(255, 75, 62, 0.35);
-      color: var(--cu-red-soft);
-    }
-
-    .cu-g-state:empty {
-      display: none;
-    }
-
-    /* The link out sits on the card, beside its button rather than inside it. */
-    .cu-g-open {
-      position: absolute;
-      top: 6px;
-      right: 6px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      box-sizing: border-box;
-      width: 22px;
-      height: 22px;
-      border-radius: 3px;
-      border: 1px solid var(--cu-seam-strong);
-      background: rgba(19, 19, 22, 0.72);
-      color: var(--cu-bone);
-      font-size: 12px;
-      line-height: 1;
-      text-decoration: none;
-      opacity: 0.62;
-      transition: opacity 0.12s ease, border-color 0.12s ease;
-    }
-
-    .cu-g-card:hover .cu-g-open {
-      opacity: 0.9;
-    }
-
-    .cu-g-open:hover,
-    .cu-g-open:focus-visible {
-      opacity: 1;
-      border-color: var(--cu-dust);
-    }
-
-    /* ---- Motion ----
-       Four moments only: results arriving, a card settling from provisional
-       to checked, the card Show in Updates leads to, and a caret turning.
-       Nothing else moves. */
-
-    @keyframes cu-rise {
-      from { opacity: 0; transform: translateY(6px); }
-      to { opacity: 1; transform: none; }
-    }
-
-    .cu-results .cu-item {
-      animation: cu-rise 220ms cubic-bezier(0.2, 0.7, 0.3, 1) backwards;
-      animation-delay: calc(var(--cu-i, 1) * 18ms);
-    }
-
-    /* Same page, fresher data: update in place. Only a card that actually
-       changed state still announces itself. */
-    .cu-results.cu-quiet .cu-item:not(.cu-settled) {
-      animation: none;
-    }
-
-    @keyframes cu-settle {
-      0% { border-color: var(--cu-red); background: rgba(255, 75, 62, 0.07); opacity: 0.42; }
-      100% { border-color: var(--cu-seam); background: rgba(0, 0, 0, 0.18); }
-    }
-
-    .cu-item.cu-settled {
-      animation: cu-rise 220ms cubic-bezier(0.2, 0.7, 0.3, 1) backwards,
-                 cu-settle 900ms ease-out 220ms backwards;
-    }
-
-    @keyframes cu-found {
-      0%, 40% { border-color: var(--cu-red); background: rgba(255, 75, 62, 0.07); }
-    }
-
-    .cu-results .cu-item.cu-u-card.cu-found {
-      animation: cu-found 1800ms ease-out;
-    }
-
-    @keyframes cu-ignite {
-      0% { transform: scale(0.4); opacity: 0; }
-      60% { transform: scale(1.25); opacity: 1; }
-      100% { transform: scale(1); opacity: 1; }
-    }
-
-    .cu-item.cu-settled .cu-ver-label[data-role="new"]::before {
-      animation: cu-ignite 420ms cubic-bezier(0.2, 0.8, 0.3, 1) 260ms backwards;
-    }
-
-    /* ---- Focus + reduced motion ---- */
-
-    .cu-root :focus-visible,
-    .cu-lightbox :focus-visible {
-      outline: 1px solid var(--cu-red);
-      outline-offset: 2px;
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-      .cu-root *,
-      .cu-root *::before,
-      .cu-root *::after,
-      .cu-lightbox,
-      .cu-lightbox * {
-        transition-duration: 0.01ms !important;
-        animation-duration: 0.01ms !important;
-        animation-delay: 0ms !important;
-      }
-
-      /* The loading indicators loop: cut to 0.01ms they would flicker, so they
-         slow down instead. More specific than the rule above, so they win. */
-      .cu-root .cu-spinner,
-      .cu-root .cu-loading-bar.is-on::after {
-        animation-duration: 5s !important;
-      }
-    }
-
-    /* ---- Very narrow sidebar ----
-       The panel's own width decides, not the window's: a viewport query
-       never fired for a sidebar. Below this the thumbnail stacks on top. */
-
-    @container (max-width: 280px) {
-      .cu-item {
-        grid-template-columns: 1fr;
-      }
-
-      .cu-thumb {
-        width: 100%;
-        height: 120px;
-      }
-    }
-
-    /* ---- Lightbox (appended to body, outside .cu-root) ---- */
-
-    .cu-lightbox {
-      position: fixed;
-      inset: 0;
-      z-index: 99999;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      opacity: 0;
-      transition: opacity 150ms ease;
-    }
-
-    .cu-lightbox.cu-lb-open {
-      opacity: 1;
-    }
-
-    .cu-lb-backdrop {
-      position: absolute;
-      inset: 0;
-      background: rgba(8, 8, 10, 0.85);
-    }
-
-    .cu-lb-container {
-      position: relative;
-      background: #1b1b20;
-      border: 1px solid #40404b;
-      border-radius: 8px;
-      max-width: 92vw;
-      max-height: 92vh;
-      overflow-y: auto;
-      display: flex;
-      flex-direction: column;
-      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
-      box-shadow: 0 12px 48px rgba(0, 0, 0, 0.6);
-    }
-
-    .cu-lb-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 13px 16px;
-      border-bottom: 1px solid #2e2e36;
-      flex-shrink: 0;
-    }
-
-    .cu-lb-title {
-      color: #eceae4;
-      font-family: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
-      font-size: 14px;
-      font-weight: 500;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      min-width: 0;
-    }
-
-    .cu-lb-title .cu-creator {
-      color: #6a6772;
-      font-family: "Segoe UI", system-ui, sans-serif;
-      font-size: 11px;
-    }
-
-    .cu-lb-close {
-      background: none;
-      border: none;
-      color: #6a6772;
-      font-size: 24px;
-      cursor: pointer;
-      padding: 0 2px;
-      line-height: 1;
-      flex-shrink: 0;
-      transition: color 120ms;
-    }
-
-    .cu-lb-close:hover {
-      color: #eceae4;
-    }
-
-    .cu-lb-body {
-      padding: 16px;
-      display: flex;
-      gap: 16px;
-      justify-content: center;
-      flex-wrap: wrap;
-    }
-
-    .cu-lb-card {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-      flex: 0 1 auto;
-    }
-
-    .cu-lb-label {
-      font-family: "IBM Plex Mono", Consolas, ui-monospace, monospace;
-      font-size: 8.5px;
-      font-weight: 500;
-      text-transform: uppercase;
-      letter-spacing: 0.12em;
-      color: #6a6772;
-    }
-
-    .cu-lb-label[data-role="new"] {
-      color: #f2857b;
-    }
-
-    .cu-lb-vname {
-      font-size: 12px;
-      color: #96939c;
-      text-align: center;
-      max-width: 400px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .cu-lb-base {
-      font-family: "IBM Plex Mono", Consolas, ui-monospace, monospace;
-      font-size: 9.5px;
-      color: #6a6772;
-    }
-
-    .cu-lb-card img,
-    .cu-lb-card video {
-      max-width: min(420px, 42vw);
-      max-height: 65vh;
-      border-radius: 5px;
-      border: 1px solid #2e2e36;
-      object-fit: contain;
-      background: rgba(0, 0, 0, 0.3);
-    }
-
-    .cu-lb-body:not(.cu-lb-compare) .cu-lb-card img,
-    .cu-lb-body:not(.cu-lb-compare) .cu-lb-card video {
-      max-width: min(600px, 80vw);
-      max-height: 75vh;
-    }
-
-    .cu-lb-empty {
-      width: min(240px, 42vw);
-      aspect-ratio: 1;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      border-radius: 5px;
-      border: 1px solid #2e2e36;
-      background: rgba(0, 0, 0, 0.3);
-      color: #6a6772;
-      font-family: "IBM Plex Mono", Consolas, ui-monospace, monospace;
-      font-size: 9.5px;
-    }
-
-    /* ---- Updates and Issues cards (updates_card.js) ---- */
-    ${UPDATES_CARD_CSS}
-    ${NEW_MODEL_CSS}
-
-    /* A second-level band head spans the grid like the first-level one. */
-    .cu-results > .cu-subgroup-head-wrap {
-      grid-column: 1 / -1;
-    }
-  `;
+  style.textContent = `${fieldStyles(WIDE_SETTINGS, MEDIUM_SETTINGS)}\n${PANEL_CSS}`;
   document.head.appendChild(style);
 }

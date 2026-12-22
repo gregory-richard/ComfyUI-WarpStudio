@@ -8,7 +8,8 @@
 // part that touches the page.
 
 import { downloadRing, percent, recordMessage, waitingText } from "./model_actions.js";
-import { flagInfo } from "./rename_view.js";
+import { flagInfo, flagParts } from "./rename_core.js";
+import { isHttps } from "./text.js";
 import { fileSize, paidChip, sizedImage } from "./updates_card.js";
 
 export const NEW_MODEL_COPY = {
@@ -63,7 +64,7 @@ const hasForbidden = (text) => [...text].some((ch) => FORBIDDEN.has(ch) || ch < 
 const TYPE_NAMES = { TextualInversion: "Embedding", LORA: "LoRA" };
 
 /* A part of a name as the server keeps it: lowercase, single spaces. */
-export const formatPart = (text) =>
+const formatPart = (text) =>
   String(text ?? "")
     .split(/\s+/)
     .filter(Boolean)
@@ -76,24 +77,28 @@ const lastFolder = (path) =>
     .split(/[\\/]/)
     .pop();
 
-export const versionOf = (found, choice) =>
-  (found?.versions || []).find((version) => version.versionId === choice?.versionId) || null;
-export const fileOf = (found, choice) =>
-  (versionOf(found, choice)?.files || []).find((file) => file.id === choice?.fileId) || null;
+const versionOf = (found, choice) =>
+  found.versions.find((version) => version.versionId === choice.versionId) || null;
+const fileOf = (found, choice) =>
+  versionOf(found, choice)?.files.find((file) => file.id === choice.fileId) || null;
 
 /* The folders to pick from: every one the library has, and the suggested one when it is still to be made. */
-export function folderOptions(found, choice) {
-  const folders = [...(found?.folders || [])];
-  const place = choice?.place;
-  if (place?.new) folders.unshift(place);
-  return folders;
-}
+const folderOptions = (found, { place }) =>
+  place?.new ? [place, ...found.folders] : found.folders;
 
 const folderOf = (found, choice) =>
   folderOptions(found, choice).find((folder) => folder.path === choice.folder) || null;
 
+/* The kind of model folder the file goes to: the picked one's, else the suggested one's. */
+const modelTypeOf = (found, choice) =>
+  folderOf(found, choice)?.modelType || fileOf(found, choice).place?.modelType || "";
+
+const NAME_PARTS = ["creator", "title", "version", "tag"];
+/* This type keeps Civitai's file name: one field takes the place of the parts. */
+const keepsFileName = (choice) => choice.name?.fileName !== undefined;
+
 /* A folder that is still to be made is named after the tag: it follows the tag as it is typed. */
-export function placeForTag(place, tag) {
+function placeForTag(place, tag) {
   if (!place?.new || !tag) return place;
   const cut = (path) => path.slice(0, path.length - lastFolder(path).length);
   // Kept from the start: a slash typed into the tag must not move the folder.
@@ -138,14 +143,12 @@ export function withFile(found, choice, fileId) {
 /* The suggested name put into every field nobody typed into. */
 export function withName(found, choice, name) {
   const next = { ...choice, name, draft: null };
-  for (const field of ["creator", "title", "version", "fileName", "tag"]) {
+  for (const field of [...NAME_PARTS, "fileName"]) {
     if (!choice.typed.includes(field) && typeof name[field] === "string") next[field] = name[field];
   }
   if (next.tag !== choice.tag && !choice.typed.includes("folder")) {
     // The version's own name says another base than Civitai lists: its files go to that base's folder.
-    const home = (found?.folders || []).find(
-      (folder) => lastFolder(folder.path).toLowerCase() === next.tag
-    );
+    const home = found.folders.find((folder) => lastFolder(folder.path).toLowerCase() === next.tag);
     if (home) next.folder = home.path;
   }
   return next;
@@ -211,26 +214,20 @@ function partProblem(choice, field) {
 /* What is wrong with the name as it stands, or "". The server checks it again. */
 export function nameProblem(choice) {
   if (unnamed(choice)) return choice.typed.includes("tag") ? partProblem(choice, "tag") : "";
-  if (choice.name?.fileName !== undefined) {
-    const name = String(choice.fileName || "").trim();
+  if (keepsFileName(choice)) {
+    const name = choice.fileName.trim();
     if (!name) return "Type a file name.";
     return hasForbidden(name) ? "The file name has a character Windows does not allow." : "";
   }
-  const problems = ["creator", "title", "version", "tag"].map((field) =>
-    partProblem(choice, field)
-  );
-  return problems.find(Boolean) || "";
+  return NAME_PARTS.map((field) => partProblem(choice, field)).find(Boolean) || "";
 }
 
 /* The file's whole name as it will be on disk; "" while there is none. */
 export function wholeName(found, choice) {
   const file = fileOf(found, choice);
   if (!file || (unnamed(choice) && !choice.draft)) return "";
-  if (choice.name?.fileName !== undefined)
-    return String(choice.fileName || "").trim() + extension(file.name);
-  const [creator, title, version, tag] = ["creator", "title", "version", "tag"].map((name) =>
-    formatPart(choice[name])
-  );
+  if (keepsFileName(choice)) return choice.fileName.trim() + extension(file.name);
+  const [creator, title, version, tag] = NAME_PARTS.map((field) => formatPart(choice[field]));
   const words = version.split(" ").filter(Boolean);
   if (file.precision && words.at(-1) === file.precision) words.pop();
   const tail = [...words, file.precision].filter(Boolean).join(" ");
@@ -245,13 +242,12 @@ export function wholeName(found, choice) {
 export function downloadPayload(found, choice) {
   const version = versionOf(found, choice);
   const file = fileOf(found, choice);
-  const folder = folderOf(found, choice);
   const payload = {
     source: "new",
     modelId: found.modelId,
     versionId: choice.versionId,
     fileId: choice.fileId,
-    modelType: folder?.modelType || file.place?.modelType || "",
+    modelType: modelTypeOf(found, choice),
     folder: choice.folder,
     tag: formatPart(choice.tag),
     precision: file.precision || "",
@@ -260,15 +256,21 @@ export function downloadPayload(found, choice) {
   if (file.owned?.infoOnly)
     return { ...payload, modelType: file.owned.modelType, infoPath: file.owned.path };
   if (unnamed(choice)) return { ...payload, own: found.own };
-  const newName =
-    choice.name?.fileName !== undefined
-      ? { fileName: choice.fileName }
-      : { creator: choice.creator, title: choice.title, version: choice.version };
+  const { creator, title, version: release, fileName } = choice;
+  const newName = keepsFileName(choice) ? { fileName } : { creator, title, version: release };
   // The base the tag stands for: the version's own name may have said another than Civitai lists.
   const baseModel =
     (!choice.typed.includes("tag") && choice.name?.baseModel) || version.baseModel || "";
   return { ...payload, baseModel, newName };
 }
+
+/* The naming model's own flags in this box's words; every other flag reads as in Rename. */
+const NAMING_HINTS = {
+  invented: (word) =>
+    `The naming model added "${word}", which Civitai doesn't say. Please check it.`,
+  "other-version": (word) => `"${word}" belongs to another version of this model. Please check it.`,
+  unparsed: () => "The naming model's answer could not be read. Please check the name.",
+};
 
 /* What to look at in the suggested name, in words. Once a part is changed, the naming
    model's doubts are about a name that is gone. */
@@ -281,15 +283,9 @@ export function nameHints(found, choice) {
     baseModel: name.baseModel,
     liveTitle: found.name,
   };
-  return (name.flags || []).map((flag) => {
-    const [kind, word] = [flag.split(":")[0], flag.slice(flag.indexOf(":") + 1)];
-    if (kind === "invented")
-      return `The naming model added "${word}", which Civitai doesn't say. Please check it.`;
-    if (kind === "other-version")
-      return `"${word}" belongs to another version of this model. Please check it.`;
-    if (kind === "unparsed")
-      return "The naming model's answer could not be read. Please check the name.";
-    return flagInfo(flag, row).text;
+  return name.flags.map((flag) => {
+    const [kind, word] = flagParts(flag);
+    return NAMING_HINTS[kind]?.(word) ?? flagInfo(flag, row).text;
   });
 }
 
@@ -347,119 +343,112 @@ const fileLabel = (file) => {
 };
 
 function haveHtml(found, choice, esc) {
-  const names = new Map((found.versions || []).map((version) => [version.versionId, version.name]));
-  const rows = (found.owned || []).filter(
-    (own) => own.versionId !== choice.versionId || own.archived
-  );
+  const names = new Map(found.versions.map((version) => [version.versionId, version.name]));
+  const rows = found.owned.filter((own) => own.versionId !== choice.versionId || own.archived);
   if (!rows.length) return "";
-  const said = rows
-    .slice(0, 3)
-    .map((own) => [
-      names.get(own.versionId),
-      own.archived ? `${own.name}, ${NEW_MODEL_COPY.archived}` : own.name,
-    ])
-    .map(([version, text]) => (version ? `${version} (${text})` : text));
+  const said = rows.slice(0, 3).map((own) => {
+    const version = names.get(own.versionId);
+    const text = own.archived ? `${own.name}, ${NEW_MODEL_COPY.archived}` : own.name;
+    return version ? `${version} (${text})` : text;
+  });
   if (rows.length > 3) said.push(`${rows.length - 3} more`);
   return `<p class="cu-nm-have">${esc(`${NEW_MODEL_COPY.have}: ${said.join("; ")}.`)}</p>`;
 }
+
+/* The picture beside the title and what the model is; the version and file lists go under it. */
+function headHtml(found, version, mature, picks, esc) {
+  const about = [
+    TYPE_NAMES[found.type] || found.type,
+    version?.baseModel,
+    found.creator ? `by ${found.creator}` : "",
+  ];
+  const url = version?.url || found.url;
+  const title = isHttps(url)
+    ? `<a class="cu-nm-title" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(found.name)}</a>`
+    : `<span class="cu-nm-title">${esc(found.name)}</span>`;
+  return (
+    `<div class="cu-nm-head">${pictureHtml(found, version, mature, esc)}<div class="cu-nm-about">` +
+    `${title}<span class="cu-nm-sub">${esc(about.filter(Boolean).join(" · "))}</span>${picks}</div></div>`
+  );
+}
+
+function picksHtml(found, choice, files, esc) {
+  const versions = found.versions.map((version) =>
+    option(version.versionId, versionLabel(version), choice.versionId, esc)
+  );
+  const options = files.map((file) => option(file.id, fileLabel(file), choice.fileId, esc));
+  return (
+    (versions.length ? select("version-pick", "Version", versions) : "") +
+    (options.length ? select("file-pick", "File", options) : "")
+  );
+}
+
+/* The fields of the name: its parts, or the one name of a type that keeps Civitai's. */
+function nameFieldsHtml(choice, version, esc) {
+  if (keepsFileName(choice)) return input("fileName", "File name", choice.fileName, esc);
+  // An empty field would ask to be filled in: until its name is there it can't be typed into.
+  const part = (field, label) => {
+    const filled = choice.name || choice.draft || choice.typed.includes(field);
+    const waiting = ` placeholder="${esc(NEW_MODEL_COPY.namingPlace)}" readonly`;
+    return input(field, label, choice[field], esc, filled ? "" : waiting);
+  };
+  const tip = `${version.baseModel || "This base"} is new here: its files end in this tag.`;
+  return (
+    part("creator", "Creator") +
+    part("title", "Title") +
+    part("version", "Version") +
+    (version.newTag ? input("tag", "Base tag", choice.tag, esc, ` title="${esc(tip)}"`) : "")
+  );
+}
+
+const folderLabel = (folder) =>
+  folder.new ? `${folder.label} (${NEW_MODEL_COPY.madeFolder})` : folder.label;
 
 /* A looked-up model: its picture, version, file, and the name and folder to check. */
 export function newModelBodyHtml(found, choice, { mature = "show", formatDate } = {}, escapeHtml) {
   const esc = escapeHtml;
   const version = versionOf(found, choice);
-  const file = fileOf(found, choice);
-  const type = TYPE_NAMES[found.type] || found.type;
-  const about = [type, version?.baseModel, found.creator ? `by ${found.creator}` : ""]
-    .filter(Boolean)
-    .join(" · ");
-  const url = /^https:\/\//i.test(version?.url || found.url || "") ? version?.url || found.url : "";
-  const title = url
-    ? `<a class="cu-nm-title" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(found.name)}</a>`
-    : `<span class="cu-nm-title">${esc(found.name)}</span>`;
-  const head = (inner) =>
-    `<div class="cu-nm-head">${pictureHtml(found, version, mature, esc)}<div class="cu-nm-about">${title}<span class="cu-nm-sub">${esc(about)}</span>${inner}</div></div>`;
+  const state = (kind, text) =>
+    text ? `<p class="cu-nm-state" data-kind="${kind}">${esc(text)}</p>` : "";
   if (found.refused)
-    return `${head("")}<p class="cu-nm-state" data-kind="blocked">${esc(found.refused)}</p>`;
+    return headHtml(found, version, mature, "", esc) + state("blocked", found.refused);
 
-  const files = version?.files || [];
-  const picks =
-    (found.versions.length
-      ? select(
-          "version-pick",
-          "Version",
-          found.versions.map((v) => option(v.versionId, versionLabel(v), choice.versionId, esc))
-        )
-      : "") +
-    (files.length
-      ? select(
-          "file-pick",
-          "File",
-          files.map((f) => option(f.id, fileLabel(f), choice.fileId, esc))
-        )
-      : "");
+  const picks = picksHtml(found, choice, version?.files || [], esc);
+  const top = headHtml(found, version, mature, picks, esc) + haveHtml(found, choice, esc);
   const now = situation(found, choice, formatDate);
-  const state = now.text
-    ? `<p class="cu-nm-state" data-kind="${now.kind}">${esc(now.text)}</p>`
-    : "";
-  if (now.kind !== "ready") return head(picks) + haveHtml(found, choice, esc) + state;
+  if (now.kind !== "ready") return top + state(now.kind, now.text);
 
-  // An empty field would ask to be filled in: until its name is there it can't be typed into.
-  const waiting = (field) =>
-    choice.name || choice.draft || choice.typed.includes(field)
-      ? ""
-      : ` placeholder="${esc(NEW_MODEL_COPY.namingPlace)}" readonly`;
-  const named =
-    choice.name?.fileName !== undefined
-      ? input("fileName", "File name", choice.fileName, esc)
-      : input("creator", "Creator", choice.creator, esc, waiting("creator")) +
-        input("title", "Title", choice.title, esc, waiting("title")) +
-        input("version", "Version", choice.version, esc, waiting("version"));
-  const tag =
-    version.newTag && choice.name?.fileName === undefined
-      ? input(
-          "tag",
-          "Base tag",
-          choice.tag,
-          esc,
-          ` title="${esc(`${version.baseModel || "This base"} is new here: its files end in this tag.`)}"`
-        )
-      : "";
   const folders = folderOptions(found, choice).map((folder) =>
-    option(
-      folder.path,
-      folder.new ? `${folder.label} (${NEW_MODEL_COPY.madeFolder})` : folder.label,
-      choice.folder,
-      esc
-    )
+    option(folder.path, folderLabel(folder), choice.folder, esc)
   );
   return (
-    head(picks) +
-    haveHtml(found, choice, esc) +
-    `<div class="cu-nm-fields">${named}${tag}${select("folder", "Folder", folders)}</div>` +
-    `<p class="cu-nm-name" data-nm-name title="${esc(file.name)}"></p>` +
+    top +
+    `<div class="cu-nm-fields">${nameFieldsHtml(choice, version, esc)}${select("folder", "Folder", folders)}</div>` +
+    `<p class="cu-nm-name" data-nm-name title="${esc(fileOf(found, choice).name)}"></p>` +
     `<ul class="cu-nm-hints" data-nm-hints></ul>`
   );
+}
+
+/* What the naming model is doing while its name is not there yet. */
+function namingText(choice, changed, waits) {
+  const copy = NEW_MODEL_COPY;
+  if (!choice.draft) return changed ? copy.namingComing : copy.namingFirst;
+  if (changed) return copy.namingRest;
+  return waits ? copy.namingWaits : copy.naming;
 }
 
 /* The lines under the name: where it comes from, what to check in it, what is wrong with it.
    `waits`: the naming model waits behind a running workflow. */
 export function hintsHtml(found, choice, { hasKey = true, waits = false } = {}, escapeHtml) {
+  const { name, draft, typed } = choice;
   const problem = nameProblem(choice);
-  const name = choice.name;
-  const lines = [];
   // Before the first name is there, a part still empty isn't a mistake yet. A tag never waits for it.
-  const coming = !name && !choice.draft && !unnamed(choice) && problem.startsWith("Type a ");
-  if (problem && !coming) lines.push(["problem", problem]);
-  if (!name) {
-    const copy = NEW_MODEL_COPY;
-    const changed = !unnamed(choice) || problem;
-    if (!choice.draft) lines.push(["wait", changed ? copy.namingComing : copy.namingFirst]);
-    else if (changed) lines.push(["wait", copy.namingRest]);
-    else lines.push(["wait", waits ? copy.namingWaits : copy.naming]);
-  } else {
+  const coming = !name && !draft && !unnamed(choice) && problem.startsWith("Type a ");
+  const lines = [["problem", coming ? "" : problem]];
+  if (!name) lines.push(["wait", namingText(choice, !unnamed(choice) || problem, waits)]);
+  else {
     lines.push(...nameHints(found, choice).map((text) => ["check", text]));
-    if (!choice.typed.length)
-      lines.push(["", name.note || NEW_MODEL_COPY.sources[name.source] || ""]);
+    if (!typed.length) lines.push(["", name.note || NEW_MODEL_COPY.sources[name.source]]);
   }
   if (!hasKey) lines.push(["", NEW_MODEL_COPY.noKey]);
   return lines
@@ -482,43 +471,56 @@ function doneText(record) {
   return parts.map((part) => part.replace(/\.$/, "")).join(". ") + (parts.length > 1 ? "." : "");
 }
 
+const REQUEST_ICONS = { waiting: "pi-clock", done: "pi-check", error: "pi-exclamation-triangle" };
+const REQUEST_TEXTS = {
+  waiting: (record) => waitingText(record) || "Waiting",
+  downloading: (record) => (percent(record) ? `${percent(record)}%` : "Starting…"),
+  done: doneText,
+  error: (record) => recordMessage(record) || "It failed.",
+};
+
+function requestHtml(record, esc) {
+  const { state } = record;
+  const mark =
+    state === "downloading"
+      ? downloadRing(percent(record))
+      : `<i class="pi ${REQUEST_ICONS[state]}" aria-hidden="true"></i>`;
+  const stop = { waiting: "Cancel", downloading: "Stop" }[state];
+  return (
+    `<div class="cu-nm-req" data-state="${esc(state)}">${mark}` +
+    `<span class="cu-nm-req-text"><span>${esc(record.fileName || record.name)}</span><small>${esc(REQUEST_TEXTS[state](record))}</small></span>` +
+    (stop
+      ? `<button type="button" class="cu-text-btn" data-nm-stop="${esc(record.id)}">${stop}</button>`
+      : "") +
+    (state === "done" && record.alsoHere?.length
+      ? `<button type="button" class="cu-text-btn" data-nm-show="${esc(record.modelId)}" title="${esc(NEW_MODEL_COPY.showTip)}">${NEW_MODEL_COPY.show}</button>`
+      : "") +
+    `</div>`
+  );
+}
+
 /* The new models asked for so far, the latest first: waiting, downloading, done or failed. */
 export function requestsHtml(records, escapeHtml) {
-  const esc = escapeHtml;
-  const rows = [...(records || [])]
+  return records
     .filter((record) => record.source === "new" && record.state !== "stopped")
     .reverse()
-    .slice(0, SHOWN_REQUESTS);
-  return rows
-    .map((record) => {
-      const active = record.state === "waiting" || record.state === "downloading";
-      const pct = record.state === "downloading" ? percent(record) : null;
-      const mark =
-        record.state === "downloading"
-          ? downloadRing(pct)
-          : `<i class="pi ${{ done: "pi-check", error: "pi-exclamation-triangle" }[record.state] || "pi-clock"}" aria-hidden="true"></i>`;
-      const said = {
-        waiting: waitingText(record) || "Waiting",
-        downloading: pct ? `${pct}%` : "Starting…",
-        done: doneText(record),
-        error: recordMessage(record) || "It failed.",
-      }[record.state];
-      return (
-        `<div class="cu-nm-req" data-state="${esc(record.state)}">${mark}` +
-        `<span class="cu-nm-req-text"><span>${esc(record.fileName || record.name)}</span><small>${esc(said)}</small></span>` +
-        (active
-          ? `<button type="button" class="cu-text-btn" data-nm-stop="${esc(record.id)}">${record.state === "waiting" ? "Cancel" : "Stop"}</button>`
-          : "") +
-        (record.state === "done" && record.alsoHere?.length
-          ? `<button type="button" class="cu-text-btn" data-nm-show="${esc(record.modelId)}" title="${esc(NEW_MODEL_COPY.showTip)}">${NEW_MODEL_COPY.show}</button>`
-          : "") +
-        `</div>`
-      );
-    })
+    .slice(0, SHOWN_REQUESTS)
+    .map((record) => requestHtml(record, escapeHtml))
     .join("");
 }
 
 // --- the box ----------------------------------------------------------------------
+
+const errorText = (error) => error?.message || String(error);
+
+/* What the server needs to name this file. */
+const nameQuestion = (found, choice) => ({
+  modelId: found.modelId,
+  versionId: choice.versionId,
+  fileId: choice.fileId,
+  modelType: modelTypeOf(found, choice),
+  own: found.own,
+});
 
 /**
  * Open the box over the page. `deps`: postJson(path, payload, signal), queue(payload)
@@ -536,6 +538,7 @@ export function openNewModelBox(root, deps) {
   dialog.innerHTML = newModelDialogHtml(escapeHtml);
   root.appendChild(dialog);
   const at = (selector) => dialog.querySelector(selector);
+  const focused = () => dialog.ownerDocument.activeElement;
   const link = at('[data-nm="link"]');
   const note = at("[data-nm-note]");
   const body = at("[data-nm-body]");
@@ -556,10 +559,11 @@ export function openNewModelBox(root, deps) {
     note.dataset.kind = kind;
     note.hidden = !text;
   };
-  const ready = () =>
-    Boolean(found && choice && !sending && !found.refused) &&
-    (situation(found, choice).kind === "restore" ||
-      (situation(found, choice).kind === "ready" && !nameProblem(choice)));
+  const ready = () => {
+    if (!found || sending || found.refused) return false;
+    const { kind } = situation(found, choice);
+    return kind === "restore" || (kind === "ready" && !nameProblem(choice));
+  };
 
   /* The parts that follow every key typed; the fields themselves stay as they are. */
   const paintName = () => {
@@ -567,36 +571,24 @@ export function openNewModelBox(root, deps) {
     const name = at("[data-nm-name]");
     if (!name) return;
     name.textContent = wholeName(found, choice) || "…";
-    at("[data-nm-hints]").innerHTML = hintsHtml(
-      found,
-      choice,
-      { hasKey: deps.hasKey(), waits },
-      escapeHtml
-    );
+    const about = { hasKey: deps.hasKey(), waits };
+    at("[data-nm-hints]").innerHTML = hintsHtml(found, choice, about, escapeHtml);
   };
   const paintBody = () => {
-    const held = body.contains(dialog.ownerDocument.activeElement)
-      ? dialog.ownerDocument.activeElement.dataset.nm
-      : "";
-    body.innerHTML = found
-      ? newModelBodyHtml(
-          found,
-          choice,
-          { mature: deps.mature(), formatDate: deps.formatDate },
-          escapeHtml
-        )
-      : "";
+    const held = body.contains(focused()) ? focused().dataset.nm : "";
+    const about = { mature: deps.mature(), formatDate: deps.formatDate };
+    body.innerHTML = found ? newModelBodyHtml(found, choice, about, escapeHtml) : "";
     if (held) at(`[data-nm="${held}"]`)?.focus();
     paintName();
   };
   const paintFolders = () => {
     const folder = at('[data-nm="folder"]');
     if (!folder) return;
-    const place = choice.place;
-    const made = place?.new ? folder.options[0] : null;
-    if (made) {
-      made.value = place.path;
-      made.textContent = `${place.label} (${NEW_MODEL_COPY.madeFolder})`;
+    // The one still to be made comes first; its name follows the tag.
+    if (choice.place?.new) {
+      const made = folder.options[0];
+      made.value = choice.place.path;
+      made.textContent = folderLabel(choice.place);
     }
     folder.value = choice.folder;
   };
@@ -606,7 +598,7 @@ export function openNewModelBox(root, deps) {
     const html = requestsHtml(deps.records(), escapeHtml);
     if (html === drawn) return;
     drawn = html;
-    const { nmStop, nmShow } = dialog.ownerDocument.activeElement?.dataset || {};
+    const { nmStop, nmShow } = focused()?.dataset || {};
     requests.innerHTML = html;
     if (nmStop) at(`[data-nm-stop="${CSS.escape(nmStop)}"]`)?.focus({ preventScroll: true });
     if (nmShow) at(`[data-nm-show="${CSS.escape(nmShow)}"]`)?.focus({ preventScroll: true });
@@ -614,14 +606,14 @@ export function openNewModelBox(root, deps) {
 
   /* A name that arrived, put into the fields. Those typed into keep their text and the cursor. */
   const fillFields = () => {
-    for (const field of ["creator", "title", "version", "tag"]) {
+    for (const field of NAME_PARTS) {
       const box = at(`[data-nm="${field}"]`);
       if (!box) continue;
       box.placeholder = "";
       box.readOnly = false;
       if (!choice.typed.includes(field)) box.value = choice[field];
     }
-    if (choice.name?.fileName !== undefined) paintBody();
+    if (keepsFileName(choice)) paintBody();
     else paintFolders();
     paintName();
   };
@@ -631,13 +623,7 @@ export function openNewModelBox(root, deps) {
     naming = null;
     if (!found || found.refused || situation(found, choice).kind !== "ready") return;
     const turn = (naming = new AbortController());
-    const question = {
-      modelId: found.modelId,
-      versionId: choice.versionId,
-      fileId: choice.fileId,
-      modelType: folderOf(found, choice)?.modelType || fileOf(found, choice).place?.modelType || "",
-      own: found.own,
-    };
+    const question = nameQuestion(found, choice);
     const ask = (quick) =>
       deps.postJson("/warp-studio/updater/new-model/name", { ...question, quick }, turn.signal);
     // The first name, at once. If it can't be had, the question after it says why.
@@ -650,19 +636,11 @@ export function openNewModelBox(root, deps) {
       fillFields();
       if (done) return;
     }
-    try {
-      const name = await ask(false);
-      if (turn.signal.aborted) return;
-      choice = withName(found, choice, name);
-    } catch (error) {
-      if (turn.signal.aborted) return;
-      // No suggestion: the fields are there to type into.
-      choice = withName(found, choice, {
-        source: "",
-        note: error?.message || String(error),
-        flags: [],
-      });
-    }
+    // No suggestion: the fields are there to type into.
+    const none = (error) => ({ source: "", note: errorText(error), flags: [] });
+    const name = await ask(false).catch(none);
+    if (turn.signal.aborted) return;
+    choice = withName(found, choice, name);
     fillFields();
   };
   const start = (next) => {
@@ -695,7 +673,7 @@ export function openNewModelBox(root, deps) {
       say("");
       start(choiceFor(found, found.versionId));
     } catch (error) {
-      if (!turn.signal.aborted) say(error?.message || String(error), "problem");
+      if (!turn.signal.aborted) say(errorText(error), "problem");
     }
   };
 
@@ -707,28 +685,28 @@ export function openNewModelBox(root, deps) {
     paintName();
     try {
       await deps.queue(payload);
-      if (found !== sent || choice.versionId !== payload.versionId) {
-        // Another link or version was picked meanwhile: it stays.
-        sending = false;
-        paintName();
-        paint();
-        return;
-      }
-      // The server goes on with it: the box is free for the next link.
-      naming?.abort();
-      found = null;
-      choice = null;
-      link.value = "";
-      say(NEW_MODEL_COPY.intro);
-      sending = false;
-      paintBody();
-      paint();
-      link.focus();
     } catch (error) {
       sending = false;
-      say(error?.message || String(error), "problem");
+      say(errorText(error), "problem");
       paintName();
+      return;
     }
+    sending = false;
+    if (found !== sent || choice.versionId !== payload.versionId) {
+      // Another link or version was picked meanwhile: it stays.
+      paintName();
+      paint();
+      return;
+    }
+    // The server goes on with it: the box is free for the next link.
+    naming?.abort();
+    found = null;
+    choice = null;
+    link.value = "";
+    say(NEW_MODEL_COPY.intro);
+    paintBody();
+    paint();
+    link.focus();
   };
 
   link.addEventListener("paste", (event) => {
@@ -778,26 +756,20 @@ export function openNewModelBox(root, deps) {
   dialog.addEventListener("pointerdown", (event) => {
     pressedBeside = event.target === dialog;
   });
-  dialog.addEventListener("click", (event) => {
-    if (event.target === dialog && pressedBeside) {
-      dialog.close();
-      return;
-    }
-    const stop = event.target.closest?.("[data-nm-stop]");
-    if (stop) {
-      stop.disabled = true;
+  dialog.addEventListener("click", ({ target }) => {
+    if (target === dialog && pressedBeside) return dialog.close();
+    const button = target.closest("button");
+    if (!button) return;
+    const { nmStop, nmShow, nmAct } = button.dataset;
+    if (nmStop) {
+      button.disabled = true;
       // A stop that failed leaves the row as it was: its button can be pressed again.
-      deps.stop(stop.dataset.nmStop).finally(() => (stop.disabled = false));
-    }
-    const show = event.target.closest?.("[data-nm-show]")?.dataset.nmShow;
-    if (show) {
+      deps.stop(nmStop).finally(() => (button.disabled = false));
+    } else if (nmShow) {
       dialog.close();
-      deps.show(show);
-      return;
-    }
-    const act = event.target.closest?.("[data-nm-act]")?.dataset.nmAct;
-    if (act === "close") dialog.close();
-    else if (act === "look") look();
+      deps.show(nmShow);
+    } else if (nmAct === "close") dialog.close();
+    else if (nmAct === "look") look();
   });
   const unwatch = deps.watchQueue((jobs) => {
     if (!dialog.isConnected) {

@@ -11,7 +11,7 @@ from comfy_updater.civitai_client import CivitaiClient, CivitaiRequestError, _re
 from comfy_updater.jobs import JobManager
 from comfy_updater.model_actions import OUTSIDE_FOLDERS_ERROR, delete_model
 from comfy_updater.model_download import DownloadError
-from comfy_updater.routes import NAMING_MODEL_URL, download_naming_model
+from comfy_updater.naming_model_download import NAMING_MODEL_URL, download_naming_model
 
 FOREIGN = ("https://evil.example/a.png", "http://civitai.red/x", "file:///C:/Windows/win.ini", "https://civitai.red@evil.example/")
 

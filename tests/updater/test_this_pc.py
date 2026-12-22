@@ -16,7 +16,8 @@ from comfy_updater.jobs import JobManager
 from comfy_updater.release_names import ReleaseNameStore
 from comfy_updater.rename_store import AnswerCache, BaseCodeStore, DecisionStore, RenameJournal
 from comfy_updater.request_guard import THIS_PC_ERROR, this_pc_rejection
-from comfy_updater.routes import REVEAL_REMOTE_ERROR, register_routes
+from comfy_updater.routes import register_routes
+from comfy_updater.routes_files import REVEAL_REMOTE_ERROR
 
 # A browser on another machine, ComfyUI listening on this PC's network address.
 LAN = {"remote": "192.168.1.66", "host": "192.168.1.20:8188", "sockname": ("192.168.1.20", 8188)}
@@ -238,7 +239,7 @@ class GatedRouteTests(unittest.TestCase):
             "customPaths": {"lora": [str(folder)]},
             "fallbackAiToolkitFolders": [str(folder)],
         }
-        with mock.patch("comfy_updater.routes.custom_path_problem") as problem:
+        with mock.patch("comfy_updater.routes_config.custom_path_problem") as problem:
             status, body, _ = self.call("POST", "/warp-studio/updater/config", payload, **LAN)
         self.assertEqual(200, status, body)
         problem.assert_not_called()  # no folder from elsewhere is even looked at
@@ -264,7 +265,7 @@ class GatedRouteTests(unittest.TestCase):
         folder.mkdir()
         self.store.update({"customPaths": {"lora": [str(folder)]}})
         respelled = {"customPaths": {"lora": [str(folder) + "\\."]}}
-        with mock.patch("comfy_updater.routes.custom_path_problem") as problem:
+        with mock.patch("comfy_updater.routes_config.custom_path_problem") as problem:
             status, body, _ = self.call("POST", "/warp-studio/updater/config", respelled, **LAN)
         self.assertEqual(200, status, body)
         problem.assert_not_called()

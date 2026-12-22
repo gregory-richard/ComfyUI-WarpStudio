@@ -7,49 +7,21 @@
 //
 // What a write depends on is module-level, not part of the pop-up: several
 // chats can write at once, and all of them carry on after it is closed.
+//
+// This module holds the state: the chats, the writes under way and the open
+// pop-up. What needs none of it is in the prompt_writer_*.js beside it.
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { loras as loraLibrary } from "./library.js";
 import { connectedBase, connectedModelName } from "./model_base.js";
+import { button, el, icon, iconButton, labelledButton } from "./prompt_dom.js";
 import { BOX_WIDGETS, LIST_WIDGET, TEXT_WIDGET, textareaOf } from "./prompt_target.js";
-import { guardHeaders } from "./request_guard.js";
-import { pathField } from "./settings_fields.js";
-import { remember } from "./warp_route.js";
-import { nodeKeyOf, onTabShown } from "./workflow_tab.js";
-import {
-  addPiece,
-  addTriggerLine,
-  appendLoraTag,
-  buildLoraLists,
-  cannotSeeImages,
-  isLoraListed,
-  listTargets,
-  disableLoraTag,
-  enableLoraTag,
-  loraScopeCounts,
-  targetOffLoraTags,
-  modelLabel,
-  modelPrice,
-  removeLoraTag,
-  removeTriggerLine,
-  resolveSuggestions,
-  REASONING_LEVELS,
-  diffLines,
-  diffStats,
-  diffWords,
-  reasoningLevel,
-  resolveTarget,
-  splitLines,
-  targetLoraTags,
-  folderChoice,
-} from "./prompt_writer_core.js";
 import {
   CHATS_FILE,
   CURRENT_PROMPT,
-  KIND_HAND,
-  KIND_NODE,
   KIND_WRITTEN,
+  LORA_SCOPES,
   NEW_PROMPT,
   addVersion,
   adoptStore,
@@ -66,24 +38,20 @@ import {
   failuresOf,
   foldedCount,
   hasFollowUps,
-  historyLayout,
   isStore,
   keepSystemPrompt,
   keptPaths,
   latestChatFor,
   markSent,
-  mergedDraft,
   mergeStores,
+  mergedDraft,
   nextVersionNumber,
   normalizeStore,
   openQuestion,
-  originLabel,
-  pathTo,
   printsOf,
   recordFailure,
   renameChat,
   replaceVersion,
-  rowText,
   sentOf,
   setAutoTitle,
   setVersionTitle,
@@ -92,27 +60,75 @@ import {
   stampChanges,
   startOptions,
   startValue,
-  systemPromptOf,
   toggleFold,
   unfoldTo,
   untitledVersions,
+  versionOf,
   visibleVersions,
 } from "./prompt_chats.js";
+import { postJson, readJson, streamJson } from "./prompt_writer_api.js";
+import {
+  changesView,
+  compare,
+  comparisons,
+  rowLine,
+  versionBase,
+} from "./prompt_writer_changes.js";
+import {
+  addPiece,
+  addTriggerLine,
+  appendLoraTag,
+  buildLoraLists,
+  cannotSeeImages,
+  disableLoraTag,
+  enableLoraTag,
+  folderChoice,
+  isLoraListed,
+  listTargets,
+  loraScopeCounts,
+  removeLoraTag,
+  removeTriggerLine,
+  resolveSuggestions,
+  resolveTarget,
+  targetLoraTags,
+  targetOffLoraTags,
+} from "./prompt_writer_core.js";
+import { findModel, loadLists, settingsPanel } from "./prompt_writer_gear.js";
+import { NEXT, drawGraph, svgEl } from "./prompt_writer_graph.js";
+import { infoDialog } from "./prompt_writer_info.js";
+import {
+  cardHead,
+  metaToggle,
+  requestText,
+  said,
+  secondsEl,
+  secondsSince,
+  stepTurns,
+  thumbUrl,
+  timeAgo,
+  turnLines,
+  versionsWord,
+} from "./prompt_writer_parts.js";
+import {
+  HIDDEN_SETTINGS,
+  LORA_SCOPE_NAMES,
+  SETTING_DIR,
+  SETTING_LORA_SCOPE,
+  baseUrl,
+  chosenModel,
+  chosenSystemPrompt,
+  chosenTemperature,
+  chosenThinking,
+  loraScope,
+  setSetting,
+} from "./prompt_writer_settings.js";
+import { COMPOSER_PAD, INPUT_LINE, STYLE } from "./prompt_writer_styles.js";
+import { askTitle, titleKind, titleOf } from "./prompt_writer_titles.js";
+import { guardHeaders } from "./request_guard.js";
+import { pathField } from "./settings_fields.js";
+import { remember } from "./warp_route.js";
+import { nodeKeyOf, onTabShown } from "./workflow_tab.js";
 
-const SETTING_DIR = "WarpStudio.PromptWriter.SystemPromptDir";
-const SETTING_BASE_URL = "WarpStudio.PromptWriter.BaseUrl";
-const SETTING_MODEL = "WarpStudio.PromptWriter.Model";
-const SETTING_SYSTEM_PROMPT = "WarpStudio.PromptWriter.SystemPrompt";
-const SETTING_TEMPERATURE = "WarpStudio.PromptWriter.Temperature";
-const SETTING_TITLE_MODEL = "WarpStudio.PromptWriter.TitleModel";
-const SETTING_LORA_SCOPE = "WarpStudio.PromptWriter.LoraScope";
-const SETTING_REASONING = "WarpStudio.PromptWriter.ReasoningEffort";
-const LORA_SCOPES = ["off", "list", "all"];
-const DEFAULT_TITLE_MODEL = "gemma-4-26b-a4b-it-chimeraxheretic";
-
-const DEFAULT_BASE_URL = "https://nano-gpt.com/api/v1";
-const DEFAULT_TEMPERATURE = 0.6;
-const NOT_LISTED = " (not listed)";
 const MAX_IMAGES = 8;
 const MAX_UNSEEN = 200;
 const STOPPED = "Stopped, and kept here because the input already holds something else.";
@@ -121,8 +137,7 @@ const TICK_MS = 1000;
 const TOAST_MS = 4000;
 const LIVE_MS = 100;
 
-// The composer's height, in lines of its CSS line-height plus padding and border.
-const INPUT_LINE = 19;
+// The input's height, in lines plus its padding and border.
 const INPUT_CHROME = 19;
 const INPUT_MIN_LINES = 3;
 const INPUT_MAX_LINES = 10;
@@ -133,532 +148,6 @@ const ATTACH_TITLE = "Add images (or drop or paste them here)";
 const REWIND_TITLE = "Take this request back into the input";
 const followedTitle = (n) =>
   `Versions were made from v${n}, so writing over it would change what they came from. Recreate writes a new version beside it instead.`;
-
-// The AI Prompt Writer button floats just above the prompt box, in the middle of
-// the node's last row of slots, where nothing is drawn: it takes no room of its own.
-// Canvas pixels from the box's top edge to the button's bottom edge.
-const WRITE_BUTTON_GAP = 12;
-// Below this width (canvas pixels) the full name would run into the slot labels.
-const WRITE_BUTTON_SHORT = 280;
-// The height of a card's first line, which the graph's dots sit in the middle of.
-const HEAD_LINE = 30;
-// The side padding of the conversation and of the input, which line up.
-const COMPOSER_PAD = 24;
-
-const STYLE = `
-/* Above the prompt box, never over its text, in the empty middle of the node's last
-   row of slots. The row it spans lets every press through but the button's own, so
-   the slots and the node still drag as before; the canvas scales it with the box. */
-.wpw-open-bar {
-  position: absolute; left: 0; right: 0; bottom: calc(100% + ${WRITE_BUTTON_GAP}px); z-index: 4; height: 20px;
-  display: flex; justify-content: center; pointer-events: none; container-type: inline-size;
-}
-.wpw-open {
-  position: relative; height: 20px; padding: 0 10px; cursor: pointer; white-space: nowrap; pointer-events: auto;
-  font: 500 12px/20px var(--font-inter, Inter, Arial, sans-serif);
-  color: #fff; background: var(--primary-background, #0b8ce9); border: 0; border-radius: 5px;
-}
-@container (max-width: ${WRITE_BUTTON_SHORT - 1}px) { .wpw-open-more { display: none; } }
-.wpw-open:hover { background: var(--primary-background-hover, #31b9f4); }
-.wpw-open.is-writing { color: #1a1a1a; background: #e8c44e; border-color: #e8c44e; }
-.wpw-open.has-unseen::after {
-  content: ""; position: absolute; top: -3px; right: -3px; width: 8px; height: 8px;
-  border-radius: 50%; background: #5fd38a; box-shadow: 0 0 0 1px #1a1a1a;
-}
-
-/* The pop-up sits over ComfyUI's toasts otherwise, and they report from here. */
-body:has(.wpw-backdrop) .p-toast { z-index: 1500 !important; }
-
-.wpw-backdrop {
-  position: fixed; inset: 0; z-index: 1400;
-  background: rgba(0, 0, 0, 0.62);
-  display: flex; align-items: center; justify-content: center;
-}
-.wpw-modal {
-  --wpw-warp: var(--primary-background, #0b8ce9);
-  --wpw-warp-hover: var(--primary-background-hover, #31b9f4);
-  --wpw-raised: var(--secondary-background, #262729);
-  --wpw-raised-hover: var(--secondary-background-hover, #313235);
-  --wpw-yellow: #e8c44e;
-  --wpw-green: #5fd38a;
-  --wpw-red: #f07070;
-  --wpw-ground: var(--comfy-menu-bg, #202020);
-  --wpw-panel: var(--secondary-background, var(--comfy-input-bg, #262729));
-  --wpw-ink: var(--base-foreground, var(--input-text, #fff));
-  --wpw-rule: var(--border-default, var(--border-color, #494a50));
-  --wpw-line: color-mix(in srgb, var(--wpw-rule) 55%, transparent);
-  --wpw-muted: color-mix(in srgb, var(--wpw-ink) 58%, transparent);
-
-  position: relative; width: min(1280px, 94vw); height: 88vh;
-  display: grid; grid-template-columns: 248px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
-  grid-template-areas: "rail main";
-  background: var(--wpw-ground); color: var(--wpw-ink); color-scheme: dark;
-  border: 1px solid var(--wpw-rule); border-radius: 10px; outline: none;
-  overflow: hidden; box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
-  font: 400 14px/1.45 var(--font-inter, Inter, Arial, sans-serif);
-}
-.wpw-modal button, .wpw-modal input, .wpw-modal select, .wpw-modal textarea { font: inherit; color: inherit; }
-.wpw-modal :focus-visible { outline: 2px solid var(--wpw-warp); outline-offset: 1px; }
-/* Parts given a display of their own still hide while they have nothing to show. */
-.wpw-modal [hidden] { display: none !important; }
-.wpw-modal .pi { font-size: inherit; line-height: 1; }
-.wpw-spacer { flex: 1; }
-
-.wpw-icon {
-  flex: none; width: 30px; height: 30px; padding: 0; background: none; cursor: pointer; font-size: 14px;
-  border: 0; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: var(--wpw-muted);
-}
-.wpw-icon:hover { background: var(--wpw-raised-hover); color: var(--wpw-ink); }
-.wpw-btn {
-  height: 30px; padding: 0 12px; background: var(--wpw-raised); cursor: pointer; white-space: nowrap;
-  border: 0; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-}
-.wpw-btn .pi { font-size: 12px; }
-.wpw-btn:hover { background: var(--wpw-raised-hover); }
-.wpw-btn:disabled { opacity: 0.45; cursor: default; }
-.wpw-primary { background: var(--wpw-warp); color: #fff !important; }
-.wpw-primary:hover { background: var(--wpw-warp-hover); }
-.wpw-field {
-  height: 30px; box-sizing: border-box; background: var(--wpw-ground);
-  border: 1px solid var(--wpw-rule); border-radius: 6px; padding: 0 8px;
-}
-.wpw-danger { color: var(--wpw-red); }
-
-/* The rail: the app, its settings, and the chats. */
-.wpw-rail {
-  grid-area: rail; display: flex; flex-direction: column; min-height: 0;
-  border-right: 1px solid var(--wpw-line); background: var(--wpw-panel);
-}
-.wpw-rail-head { display: flex; align-items: center; gap: 6px; padding: 12px 10px 6px 16px; }
-.wpw-brand { flex: 1; display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
-.wpw-brand .pi { color: var(--wpw-warp); }
-.wpw-new { margin: 6px 10px 10px; flex: none; background: none; border: 1px solid var(--wpw-line); }
-.wpw-new:hover { background: var(--wpw-raised-hover); }
-.wpw-chats { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 10px; }
-.wpw-chat { position: relative; border-radius: 7px; }
-.wpw-chat + .wpw-chat { margin-top: 1px; }
-.wpw-chat:hover { background: rgba(255, 255, 255, 0.04); }
-.wpw-chat.is-open { background: color-mix(in srgb, var(--wpw-warp) 16%, transparent); }
-.wpw-chat-open {
-  display: block; width: 100%; padding: 8px 30px 8px 10px; background: none; border: 0;
-  text-align: left; cursor: pointer;
-}
-.wpw-chat-title { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; }
-.wpw-chat-title span:first-child { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.wpw-check { flex: none; color: var(--wpw-green); font-size: 11px; }
-.wpw-chat-sub {
-  display: flex; gap: 10px; margin-top: 1px; font-size: 11.5px; color: var(--wpw-muted);
-  white-space: nowrap; overflow: hidden;
-}
-.wpw-chat-sub.is-writing, .wpw-chat-sub.is-question { color: var(--wpw-yellow); }
-.wpw-chat-sub.is-failed { color: var(--wpw-red); }
-.wpw-chat-more {
-  position: absolute; top: 7px; right: 4px; width: 22px; height: 22px; padding: 0; cursor: pointer;
-  display: inline-flex; align-items: center; justify-content: center;
-  background: none; border: 0; border-radius: 5px; font-size: 12px; color: var(--wpw-muted); opacity: 0;
-}
-.wpw-chat:hover .wpw-chat-more, .wpw-chat.is-open .wpw-chat-more, .wpw-chat-more:focus-visible { opacity: 1; }
-.wpw-chat-more:hover { background: var(--wpw-raised-hover); color: var(--wpw-ink); }
-.wpw-rename-input {
-  width: 100%; height: 30px; box-sizing: border-box; padding: 0 8px;
-  background: var(--wpw-ground); border: 1px solid var(--wpw-warp); border-radius: 6px;
-}
-.wpw-confirm { padding: 8px 10px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.wpw-confirm span { flex: 1 1 100%; font-size: 12px; }
-
-/* Pop-overs: the settings and the chat menu. */
-.wpw-pop {
-  position: absolute; z-index: 6; box-sizing: border-box;
-  background: var(--wpw-ground); border: 1px solid var(--wpw-rule); border-radius: 9px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5); padding: 6px;
-}
-.wpw-chat-menu { position: fixed; width: 130px; display: flex; flex-direction: column; }
-.wpw-menu-item {
-  height: 30px; padding: 0 8px; background: none; border: 0; border-radius: 5px;
-  text-align: left; cursor: pointer;
-}
-.wpw-menu-item:hover { background: var(--wpw-raised-hover); }
-.wpw-menu-item.is-danger { color: var(--wpw-red); }
-.wpw-settings {
-  top: 48px; left: 12px; width: 420px; max-width: calc(100% - 24px); max-height: calc(100% - 60px);
-  overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px;
-}
-.wpw-settings-title { font-size: 14px; font-weight: 600; margin-bottom: 2px; }
-.wpw-set { display: grid; grid-template-columns: 104px minmax(0, 1fr); align-items: center; gap: 10px; font-size: 13px; }
-.wpw-set-name { color: var(--wpw-muted); font-size: 12px; }
-.wpw-set-control { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.wpw-set-control > .wpw-field { flex: 1; min-width: 0; }
-.wpw-set-group { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--wpw-line); }
-.wpw-combo {
-  display: flex; align-items: center; gap: 8px; cursor: pointer; text-align: left; white-space: nowrap; overflow: hidden;
-}
-.wpw-combo.is-error { color: var(--wpw-red); }
-.wpw-combo:hover, .wpw-prompts:hover { border-color: var(--wpw-warp); }
-.wpw-combo .pi-chevron-down { font-size: 10px; color: var(--wpw-muted); }
-.wpw-prompts { cursor: pointer; }
-.wpw-prompts option { background: var(--wpw-ground); color: var(--wpw-ink); }
-.wpw-models { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--wpw-line); border-radius: 8px; }
-.wpw-filter { width: 100%; }
-.wpw-options { max-height: 38vh; overflow-y: auto; }
-.wpw-option {
-  display: flex; align-items: center; gap: 10px; width: 100%; padding: 5px 8px; background: none; border: 0;
-  border-radius: 5px; text-align: left; cursor: pointer;
-}
-.wpw-option:hover { background: color-mix(in srgb, var(--wpw-warp) 14%, transparent); }
-.wpw-option.is-current { color: var(--wpw-warp); }
-.wpw-option-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.wpw-option-price { flex: none; font-size: 11.5px; color: var(--wpw-muted); font-variant-numeric: tabular-nums; }
-.wpw-option .pi-eye { flex: none; font-size: 11px; color: var(--wpw-muted); }
-.wpw-none { padding: 8px; color: var(--wpw-muted); }
-.wpw-peek-text {
-  max-height: 34vh; overflow-y: auto; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere;
-  font-size: 12.5px; line-height: 1.55; user-select: text; background: var(--wpw-panel); border-radius: 8px;
-}
-.wpw-key-state { font-size: 12px; color: var(--wpw-muted); }
-.wpw-key-state.is-set { color: var(--wpw-green); }
-
-.wpw-spin {
-  display: inline-block; flex: none; width: 9px; height: 9px; margin-right: 6px; vertical-align: -1px;
-  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
-  animation: wpw-turn 0.8s linear infinite;
-}
-@keyframes wpw-turn { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .wpw-spin { animation-duration: 2.4s; } }
-
-/* The chat: its title and node on top, then a reading column of cards and the input. */
-.wpw-main { grid-area: main; display: flex; flex-direction: column; min-height: 0; }
-.wpw-chat-head {
-  display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 24px;
-  border-bottom: 1px solid var(--wpw-line);
-}
-.wpw-title, .wpw-title-input { flex: 0 1 auto; min-width: 0; max-width: 60%; font-size: 16px; font-weight: 600; }
-.wpw-title {
-  background: none; border: 1px solid transparent; border-radius: 6px; padding: 3px 8px; margin-left: -9px;
-  cursor: text; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.wpw-title:hover { border-color: var(--wpw-line); }
-.wpw-title-input { flex: 1 1 auto; background: var(--wpw-panel); border: 1px solid var(--wpw-warp); border-radius: 6px; padding: 3px 8px; }
-.wpw-for { flex: none; display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--wpw-muted); }
-.wpw-modal .wpw-target {
-  height: 30px; box-sizing: border-box; min-width: 120px; max-width: 240px; padding: 0 8px; cursor: pointer;
-  font-size: 13px; font-weight: 500; color: var(--wpw-ink); background: var(--wpw-panel);
-  border: 1px solid color-mix(in srgb, var(--wpw-warp) 65%, transparent); border-radius: 6px;
-}
-.wpw-modal .wpw-target:hover { border-color: var(--wpw-warp); }
-.wpw-modal .wpw-target:disabled { opacity: 0.6; cursor: default; }
-.wpw-target option { background: var(--wpw-ground); color: var(--wpw-ink); }
-
-.wpw-convo { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 24px 28px; display: flex; flex-direction: column; gap: 14px; }
-.wpw-convo > * { width: 100%; max-width: 780px; margin-inline: auto; box-sizing: border-box; flex: none; }
-.wpw-convo > .wpw-hint { margin: auto; max-width: 420px; text-align: center; color: var(--wpw-muted); }
-.wpw-hint.is-error { color: var(--wpw-red); }
-
-/* The versions in the order they were made, with a graph on their left of what came from
-   what. A closed version is a light row and only an open one is a card, so the history
-   reads as a list and the open card is what stands out. */
-.wpw-history { position: relative; display: flex; flex-direction: column; gap: 2px; }
-.wpw-graph { position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; }
-.wpw-edge { fill: none; stroke: var(--wpw-muted); stroke-width: 1.5; opacity: 0.55; }
-.wpw-edge.is-path { stroke: var(--wpw-warp); stroke-width: 2; opacity: 1; }
-.wpw-edge.is-next { stroke: var(--wpw-yellow); stroke-dasharray: 3 3; opacity: 0.8; }
-.wpw-node { fill: var(--wpw-muted); stroke: var(--wpw-muted); stroke-width: 1.5; }
-.wpw-node.is-path { fill: var(--wpw-warp); stroke: var(--wpw-warp); }
-.wpw-node.is-hand { fill: var(--wpw-ground); stroke-width: 2; }
-.wpw-node.is-next { fill: var(--wpw-ground); stroke: var(--wpw-yellow); stroke-dasharray: 2 2; }
-/* A version's dot is a button: it makes the version the input of the next request. The
-   chosen one has a ring; pointing at another shows where its ring would be. */
-.wpw-graph .wpw-pick { pointer-events: auto; cursor: pointer; }
-.wpw-graph .wpw-hit { fill: transparent; pointer-events: all; }
-.wpw-ring { fill: none; stroke: transparent; stroke-width: 1.5; }
-.wpw-pick:hover .wpw-ring { stroke: color-mix(in srgb, var(--wpw-warp) 55%, transparent); }
-.wpw-pick.is-chosen .wpw-ring { stroke: var(--wpw-warp); }
-/* Fold controls sit in the graph's margin, beside the dot of the version they fold. */
-.wpw-modal .wpw-fold {
-  position: absolute; left: 0; top: 0; z-index: 1; width: 16px; height: 16px; padding: 0;
-  border: 0; border-radius: 4px; background: transparent; opacity: 0.55;
-  color: var(--wpw-muted); cursor: pointer; font-size: 9px;
-  display: flex; align-items: center; justify-content: center;
-}
-.wpw-modal .wpw-fold:hover { opacity: 1; color: var(--wpw-ink); background: var(--wpw-raised-hover); }
-
-.wpw-card { border: 1px solid transparent; border-radius: 8px; padding: 3px 10px; }
-.wpw-card:not(.is-open):hover { background: color-mix(in srgb, var(--wpw-ink) 4%, transparent); }
-/* Open, a card grows only downwards: its first line stays exactly where it was. */
-.wpw-card.is-open {
-  margin-bottom: 6px; padding: 3px 10px 12px; background: var(--wpw-panel); border-color: var(--wpw-line);
-}
-.wpw-card.is-writing, .wpw-card.is-question { border-color: color-mix(in srgb, var(--wpw-yellow) 45%, transparent); }
-.wpw-card.is-error { border-color: color-mix(in srgb, var(--wpw-red) 50%, transparent); }
-/* One line of one height, closed or open: the number, the title, the menu. */
-.wpw-card-head { display: flex; align-items: center; gap: 10px; height: ${HEAD_LINE}px; line-height: ${HEAD_LINE}px; }
-.wpw-card-head.is-toggle { cursor: pointer; }
-.wpw-ver { flex: none; min-width: 20px; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.wpw-fold-count { flex: none; font-size: 11.5px; color: var(--wpw-muted); }
-.wpw-head-text {
-  flex: 1; min-width: 0; color: var(--wpw-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.wpw-card.is-open .wpw-head-text { color: var(--wpw-ink); font-weight: 500; }
-.wpw-card .wpw-head-text.is-empty { font-style: italic; font-weight: 400; color: var(--wpw-muted); }
-/* A version's ⋮: always there on the open card, on a closed one while pointed at. */
-.wpw-modal .wpw-card-menu { width: 26px; height: 26px; }
-.wpw-card:not(.is-open):not(:hover) .wpw-card-menu:not(.is-active):not(:focus-visible) { opacity: 0; }
-.wpw-modal .wpw-card-menu.is-active { background: var(--wpw-raised-hover); color: var(--wpw-ink); }
-
-/* The menu of a version. Each line says what it does, so Retry and Recreate read apart. */
-.wpw-vmenu { position: fixed; width: 280px; display: flex; flex-direction: column; padding: 5px; }
-.wpw-vmenu-item {
-  display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 6px 8px; text-align: left;
-  background: none; border: 0; border-radius: 6px; cursor: pointer;
-}
-.wpw-vmenu-item .pi { flex: none; width: 14px; margin-top: 3px; font-size: 12px; color: var(--wpw-muted); }
-.wpw-vmenu-item:hover:not(:disabled) { background: var(--wpw-raised-hover); }
-.wpw-vmenu-item:disabled { cursor: default; opacity: 0.5; }
-.wpw-vmenu-item.is-danger, .wpw-vmenu-item.is-danger .pi { color: var(--wpw-red); }
-.wpw-vmenu-words { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; }
-.wpw-vmenu-label { font-size: 13px; }
-.wpw-vmenu-sub { font-size: 11.5px; color: var(--wpw-muted); }
-.wpw-vmenu-rule { height: 1px; margin: 4px 6px; background: var(--wpw-line); }
-.wpw-vmenu-confirm { padding: 8px 8px 10px; font-size: 12.5px; line-height: 1.45; }
-.wpw-vmenu-buttons { display: flex; justify-content: flex-end; gap: 6px; padding: 0 4px 4px; }
-
-/* Generation info: everything about how a version came to be, over the conversation. */
-.wpw-info-shade {
-  position: absolute; inset: 0; z-index: 7; padding: 28px;
-  display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.45);
-}
-.wpw-info {
-  width: min(720px, 100%); max-height: 100%; display: flex; flex-direction: column; outline: none;
-  background: var(--wpw-ground); border: 1px solid var(--wpw-rule); border-radius: 10px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
-}
-.wpw-info-head { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 18px; border-bottom: 1px solid var(--wpw-line); }
-.wpw-info-title { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.wpw-info-body { overflow-y: auto; padding: 14px 18px 18px; display: flex; flex-direction: column; gap: 16px; }
-.wpw-info-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 18px; margin: 0; font-size: 12.5px; }
-.wpw-info-grid dt { color: var(--wpw-muted); }
-.wpw-info-grid dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
-.wpw-info-name { margin: 0 0 6px; font-size: 12px; font-weight: 500; color: var(--wpw-muted); }
-.wpw-info-text {
-  max-height: 220px; overflow-y: auto; padding: 8px 10px; border-radius: 6px; background: var(--wpw-panel);
-  font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
-}
-.wpw-info-text.is-note { padding: 0; background: none; font-style: italic; color: var(--wpw-muted); }
-.wpw-info-part .wpw-turns { margin-top: 8px; }
-.wpw-status {
-  flex: none; display: flex; align-items: center; gap: 8px; height: ${HEAD_LINE}px;
-  font-size: 12px; color: var(--wpw-muted); white-space: nowrap; font-variant-numeric: tabular-nums;
-}
-.wpw-card.is-writing .wpw-status, .wpw-card.is-question .wpw-status { color: var(--wpw-yellow); }
-.wpw-card.is-error .wpw-status { color: var(--wpw-red); }
-/* Puts the request back into the input. On a version only while pointed at. */
-.wpw-modal .wpw-rewind {
-  flex: none; width: 26px; height: 26px; margin-top: 2px; padding: 0;
-  display: inline-flex; align-items: center; justify-content: center;
-  border: 0; border-radius: 6px; background: transparent; color: var(--wpw-muted);
-  font-size: 12px; cursor: pointer; opacity: 0;
-}
-.wpw-card:hover .wpw-rewind, .wpw-modal .wpw-rewind:focus-visible, .wpw-modal .wpw-rewind.is-shown { opacity: 1; }
-.wpw-modal .wpw-rewind:hover { background: var(--wpw-raised-hover); color: var(--wpw-ink); }
-
-/* The images a request sent and the questions on the way, quiet under the request. */
-.wpw-turns { margin: 0 0 4px; font-size: 12.5px; }
-.wpw-said-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 10px; line-height: 19px; }
-.wpw-who { font-size: 11px; color: var(--wpw-muted); }
-.wpw-said { white-space: pre-wrap; overflow-wrap: anywhere; }
-.wpw-who.is-question, .wpw-said.is-question { color: var(--wpw-yellow); }
-.wpw-said.is-empty { font-style: italic; color: var(--wpw-muted); }
-/* Your request on an open version: quiet, with a rule so it does not read as the prompt. */
-.wpw-request { padding: 2px 0 2px 10px; border-left: 2px solid var(--wpw-line); font-size: 13px; }
-.wpw-request .wpw-thumbs { margin: 6px 0 2px; }
-/* Recreate: the request in a field of its own, in the place where it was shown. */
-.wpw-modal .wpw-recreate-input {
-  display: block; width: 100%; box-sizing: border-box; margin: 0; padding: 6px 10px; resize: none;
-  font-size: 13px; line-height: 19px; background: var(--wpw-ground); border-radius: 6px; outline: none;
-  border: 1px solid color-mix(in srgb, var(--wpw-warp) 70%, transparent);
-}
-.wpw-recreate-row { display: flex; justify-content: flex-end; gap: 6px; margin: 8px 0 2px; }
-.wpw-thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
-.wpw-thumbs img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; display: block; }
-.wpw-hint-line { margin-top: 8px; font-size: 12px; color: var(--wpw-muted); }
-
-/* Above the prompt, one row of switches: the changes and the LoRAs. An open switch shows
-   its part below the row, so the switch itself never moves. */
-.wpw-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; margin: 0 0 2px; font-size: 12px; color: var(--wpw-muted); }
-.wpw-modal .wpw-toggle {
-  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0;
-  border: 0; background: none; color: var(--wpw-muted); cursor: pointer; font-size: 12px;
-}
-.wpw-modal .wpw-toggle:hover, .wpw-modal .wpw-toggle.is-open { color: var(--wpw-ink); }
-.wpw-modal .wpw-toggle .pi { font-size: 8px; transition: transform 0.12s ease; }
-.wpw-modal .wpw-toggle.is-open .pi { transform: rotate(90deg); }
-@media (prefers-reduced-motion: reduce) { .wpw-modal .wpw-toggle .pi { transition: none; } }
-.wpw-toggle-count { color: var(--wpw-muted); font-variant-numeric: tabular-nums; }
-.wpw-toggle-count.is-new { color: var(--wpw-ink); }
-.wpw-meta-note { line-height: 26px; }
-.wpw-panel { margin: 4px 0 6px; }
-/* The one button under the prompt, naming where it writes; a long group name is cut short. */
-.wpw-send-to { max-width: 100%; }
-.wpw-send-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.wpw-diff-added { color: var(--wpw-green); font-variant-numeric: tabular-nums; }
-.wpw-diff-removed { color: var(--wpw-red); font-variant-numeric: tabular-nums; }
-.wpw-diff, .wpw-diff-col {
-  background: var(--wpw-ground); border-radius: 8px; padding: 10px 12px; max-height: 60vh; overflow-y: auto;
-  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
-}
-.wpw-diff { margin-top: 6px; padding-left: 14px; font-size: 13.5px; line-height: 1.6; }
-/* The new text reads as it is; a changed line has its old self small above it. */
-.wpw-diff-row { min-height: 1lh; margin-left: -14px; padding-left: 12px; border-left: 2px solid transparent; }
-.wpw-diff-row.is-changed { border-left-color: color-mix(in srgb, var(--wpw-warp) 70%, transparent); }
-.wpw-diff-row.is-added { border-left-color: color-mix(in srgb, var(--wpw-green) 75%, transparent); }
-.wpw-diff-row.is-removed {
-  border-left-color: color-mix(in srgb, var(--wpw-red) 60%, transparent);
-  font-size: 12px; line-height: 1.5; color: color-mix(in srgb, var(--wpw-red) 80%, var(--wpw-ink));
-}
-/* A line with something replaced keeps room above each line it wraps to, for what was there. */
-.wpw-diff-row.has-old { line-height: 2.35; padding-top: 5px; }
-.wpw-diff-add { background: color-mix(in srgb, var(--wpw-green) 20%, transparent); border-radius: 3px; }
-.wpw-diff-change { position: relative; }
-.wpw-diff-old {
-  position: absolute; left: 0; bottom: 100%; max-width: 32ch; overflow: hidden; text-overflow: ellipsis;
-  font-size: 10.5px; line-height: 1.2; white-space: nowrap; pointer-events: none;
-  color: color-mix(in srgb, var(--wpw-red) 80%, var(--wpw-ink));
-}
-/* Near the right edge it hangs to the left instead, so it stays in view. */
-.wpw-diff-old.is-flipped { left: auto; right: 0; }
-/* Where something was only taken out: a thin mark, with what went small above it. */
-.wpw-diff-mark {
-  display: inline-block; width: 2px; height: 1.05em; margin: 0 2px; vertical-align: -0.15em;
-  border-radius: 1px; background: color-mix(in srgb, var(--wpw-red) 75%, transparent);
-}
-.wpw-diff-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; margin-top: 6px; }
-.wpw-diff-col { font-size: 13px; line-height: 1.55; }
-.wpw-diff-col-name { margin-bottom: 6px; font-size: 11px; color: var(--wpw-muted); white-space: normal; }
-/* What the model thought: quiet, scrolled to its newest line while it comes. */
-.wpw-thinking-text {
-  margin-top: 6px; max-height: 180px; overflow-y: auto; padding: 8px 10px; border-radius: 6px;
-  background: var(--wpw-ground); color: var(--wpw-muted); font-size: 12px; line-height: 1.5;
-  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
-}
-.wpw-text.is-live { color: color-mix(in srgb, var(--wpw-ink) 80%, transparent); }
-
-/* The prompt itself, set for reading: the one thing on a card with a field of its own. */
-.wpw-modal .wpw-editor, .wpw-text { font-size: 13.5px; line-height: 1.6; }
-.wpw-modal .wpw-editor, .wpw-text {
-  display: block; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 10px 12px;
-  background: var(--wpw-ground); border: 1px solid transparent; border-radius: 8px;
-}
-.wpw-modal .wpw-editor { resize: none; }
-.wpw-modal .wpw-editor:hover { border-color: var(--wpw-line); }
-.wpw-modal .wpw-editor:focus { border-color: color-mix(in srgb, var(--wpw-warp) 70%, transparent); outline: none; }
-.wpw-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.wpw-actions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; flex: none; }
-.wpw-actions.is-block { margin-top: 10px; flex-wrap: wrap; }
-.wpw-vmenu-buttons .wpw-danger { background: color-mix(in srgb, var(--wpw-red) 22%, var(--wpw-raised)); color: var(--wpw-red); }
-.wpw-vmenu-buttons .wpw-danger:hover { background: color-mix(in srgb, var(--wpw-red) 32%, var(--wpw-raised)); }
-.wpw-error-text { margin-top: 10px; color: var(--wpw-red); white-space: pre-wrap; overflow-wrap: anywhere; }
-
-.wpw-suggest + .wpw-suggest { margin-top: 10px; }
-.wpw-suggest-label { font-size: 12px; color: var(--wpw-muted); margin-bottom: 6px; }
-.wpw-suggest-row { display: flex; flex-wrap: wrap; gap: 6px; }
-/* A fixed box, and + and the check share one size: pressing moves nothing. */
-.wpw-lora {
-  display: flex; align-items: center; gap: 8px; box-sizing: border-box;
-  width: 290px; max-width: 100%; height: 48px; padding: 4px 6px 4px 4px;
-  background: var(--wpw-ground); border: 1px solid var(--wpw-line); border-radius: 8px;
-}
-.wpw-lora.is-added { border-color: color-mix(in srgb, var(--wpw-warp) 70%, transparent); }
-.wpw-lora-thumb {
-  flex: none; display: block; width: 38px; height: 38px; object-fit: cover;
-  border-radius: 5px; background: var(--wpw-raised);
-}
-.wpw-lora-body { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
-.wpw-lora-top { display: flex; align-items: baseline; gap: 6px; font-size: 12px; font-weight: 500; }
-.wpw-lora-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.wpw-lora-strength { flex: none; font-size: 11px; font-weight: 400; color: var(--wpw-muted); font-variant-numeric: tabular-nums; }
-.wpw-lora-reason { font-size: 11px; color: var(--wpw-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.wpw-lora-add {
-  flex: none; width: 26px; height: 26px; padding: 0; cursor: pointer; font-size: 11px;
-  display: inline-flex; align-items: center; justify-content: center;
-  background: var(--wpw-raised); border: 0; border-radius: 6px;
-}
-.wpw-lora-add:hover { background: var(--wpw-raised-hover); }
-.wpw-lora.is-added .wpw-lora-add { background: var(--wpw-warp); color: #fff; }
-.wpw-lora.is-added .wpw-lora-add:hover { background: var(--wpw-warp-hover); }
-.wpw-lora-add:disabled { cursor: default; opacity: 0.6; }
-/* What is on already takes little room, so what is new stands out. */
-.wpw-lora.is-compact { width: auto; max-width: 260px; height: 30px; padding: 2px 4px 2px 2px; gap: 6px; }
-.wpw-lora.is-compact .wpw-lora-thumb { width: 24px; height: 24px; }
-.wpw-lora.is-compact .wpw-lora-add { width: 22px; height: 22px; font-size: 10px; }
-
-/* The input: one box with the settings of the next request on top, its images, its text,
-   and send in the corner. Its edges line up with the cards above (alignComposer). */
-.wpw-composer { flex: none; padding: 4px ${COMPOSER_PAD}px 18px; }
-.wpw-composer > * { max-width: 780px; margin-inline: auto; }
-.wpw-box { position: relative; border: 1px solid var(--wpw-rule); border-radius: 12px; background: var(--wpw-panel); }
-.wpw-box:focus-within { border-color: color-mix(in srgb, var(--wpw-warp) 75%, transparent); }
-.wpw-composer.is-drag .wpw-box { border-color: var(--wpw-warp); box-shadow: 0 0 0 3px color-mix(in srgb, var(--wpw-warp) 25%, transparent); }
-.wpw-attached { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 12px 0; }
-.wpw-attached:empty { display: none; }
-.wpw-input {
-  display: block; width: 100%; box-sizing: border-box; padding: 11px 56px 10px 14px; resize: none;
-  line-height: ${INPUT_LINE}px; background: transparent; border: 0;
-}
-.wpw-modal .wpw-input:focus-visible { outline: none; }
-.wpw-tools {
-  display: flex; align-items: center; gap: 6px; padding: 8px 8px 7px;
-  border-bottom: 1px solid var(--wpw-line);
-}
-.wpw-tools-left { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.wpw-tool {
-  flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: none;
-  display: inline-flex; align-items: center; justify-content: center; cursor: pointer; font-size: 14px; color: var(--wpw-muted);
-}
-.wpw-tool:hover { background: var(--wpw-raised-hover); color: var(--wpw-ink); }
-.wpw-chip {
-  display: inline-flex; align-items: center; gap: 6px; height: 26px; box-sizing: border-box; padding: 0 8px;
-  background: var(--wpw-ground); border: 1px solid var(--wpw-line); border-radius: 13px; font-size: 12px;
-}
-.wpw-chip img { width: 20px; height: 20px; object-fit: cover; border-radius: 4px; display: block; }
-.wpw-chip.is-base { border-color: color-mix(in srgb, var(--wpw-warp) 60%, transparent); color: var(--wpw-warp); }
-.wpw-chip-x { background: none; border: 0; padding: 0 1px; cursor: pointer; font-size: 14px; line-height: 1; color: var(--wpw-muted); }
-.wpw-chip-x:hover { color: var(--wpw-red); }
-.wpw-start-chip { gap: 6px; padding: 0 4px 0 10px; font-size: 11px; }
-/* Use as input changes this choice: it lights up so you see where it went. */
-.wpw-start-chip.is-flash { animation: wpw-flash 1.1s ease-out; }
-@keyframes wpw-flash {
-  0%, 35% {
-    background: color-mix(in srgb, var(--wpw-warp) 30%, var(--wpw-ground));
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--wpw-warp) 40%, transparent);
-  }
-  100% { box-shadow: 0 0 0 3px transparent; }
-}
-.wpw-modal .wpw-start {
-  height: 22px; max-width: 280px; padding: 0 2px; border: 0; background: transparent;
-  color: var(--wpw-warp); font-size: 12px; font-weight: 500; cursor: pointer;
-}
-.wpw-start option { background: var(--wpw-ground); color: var(--wpw-ink); }
-.wpw-seg {
-  display: inline-flex; align-items: center; height: 26px; overflow: hidden;
-  border: 1px solid var(--wpw-line); border-radius: 13px; font-size: 12px;
-}
-.wpw-seg-label { padding: 0 8px 0 10px; color: var(--wpw-muted); white-space: nowrap; }
-.wpw-seg-btn { height: 100%; padding: 0 9px; background: none; border: 0; cursor: pointer; white-space: nowrap; }
-.wpw-seg-btn:hover { background: var(--wpw-raised-hover); }
-/* A quiet fill: the send button is the one solid colour in the input. */
-.wpw-seg-btn.is-on { background: color-mix(in srgb, var(--wpw-ink) 16%, transparent); color: var(--wpw-ink); }
-.wpw-seg-count { margin-left: 5px; opacity: 0.6; font-variant-numeric: tabular-nums; }
-.wpw-seg-btn.is-on .wpw-seg-count { opacity: 0.85; }
-/* Round and the same size whatever it does: write, answer or stop. */
-.wpw-send {
-  position: absolute; right: 10px; bottom: 10px;
-  width: 32px; height: 32px; padding: 0; border-radius: 50%; font-size: 13px;
-  display: inline-flex; align-items: center; justify-content: center;
-}
-.wpw-send.is-stop { background: var(--wpw-yellow); color: #1a1a1a !important; }
-.wpw-note { font-size: 12px; margin-top: 6px; padding-left: 4px; color: var(--wpw-muted); }
-.wpw-note.is-error { color: var(--wpw-red); }
-.wpw-note:empty { display: none; }
-`;
 
 // --- State that outlives the pop-up -------------------------------------------
 
@@ -671,7 +160,6 @@ let known = new Map();
 // False once the server turned out to have no chats route (started before it had one).
 let chatsRoute = true;
 let ticker = null;
-let listsRun = 0;
 let loraRun = 0;
 
 /** chat id → the running job. */
@@ -680,58 +168,15 @@ const jobs = new Map();
 const unseen = new Map();
 /** chat id → the unsent composer. */
 const drafts = new Map();
-/** Prompt + LoRAs node → its AI Prompt Writer button, and the band it sits in. */
-const buttons = new WeakMap();
+/** Prompt + LoRAs node → the row its AI Prompt Writer button sits in. */
 const bars = new WeakMap();
 /** An AI Prompt Writer button → its node. */
 const buttonNodes = new WeakMap();
-
-/** Settings changed from here, readable at once however the frontend stores them. */
-const written = new Map();
-
-const lists = { models: [], prompts: [], loading: false, error: "" };
 
 /** The open pop-up: its elements and what it is showing. Null while closed. */
 let view = null;
 
 // --- Small helpers ------------------------------------------------------------
-
-function el(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(props)) {
-    if (value == null) continue;
-    if (key === "class") node.className = value;
-    else if (key === "text") node.textContent = value;
-    else if (key.startsWith("on")) node.addEventListener(key.slice(2).toLowerCase(), value);
-    else if (key in node) node[key] = value;
-    else node.setAttribute(key, value);
-  }
-  node.append(...children.filter((child) => child != null && child !== false));
-  return node;
-}
-
-function button(text, onClick, className = "wpw-btn", title) {
-  return el("button", { type: "button", class: className, text, title, onClick });
-}
-
-/** One of ComfyUI's own PrimeIcons. */
-function icon(name) {
-  return el("i", { class: `pi ${name}`, "aria-hidden": "true" });
-}
-
-/** A button that is only an icon; the title says what it does. */
-function iconButton(name, onClick, className, title) {
-  return el(
-    "button",
-    { type: "button", class: className, title, "aria-label": title, onClick },
-    icon(name)
-  );
-}
-
-/** A button with an icon before its words. */
-function labelledButton(name, text, onClick, className = "wpw-btn", title) {
-  return el("button", { type: "button", class: className, title, onClick }, icon(name), text);
-}
 
 function uid() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -740,31 +185,6 @@ function uid() {
 function ensureStyle() {
   if (document.getElementById("ws-prompt-writer-style")) return;
   document.head.appendChild(el("style", { id: "ws-prompt-writer-style", textContent: STYLE }));
-}
-
-function getSetting(id, fallback) {
-  if (written.has(id)) return written.get(id);
-  const value = app.extensionManager?.setting?.get?.(id) ?? app.ui?.settings?.getSettingValue?.(id);
-  return value ?? fallback;
-}
-
-function setSetting(id, value) {
-  written.set(id, value);
-  const manager = app.extensionManager?.setting;
-  const done = manager?.set
-    ? manager.set(id, value)
-    : app.ui?.settings?.setSettingValue?.(id, value);
-  Promise.resolve(done).catch((error) => console.error("[WarpPipe] setting", id, error));
-}
-
-function baseUrl() {
-  return String(getSetting(SETTING_BASE_URL, "")).trim() || DEFAULT_BASE_URL;
-}
-
-function clampTemperature(value) {
-  const number = Number(value);
-  if (value === "" || value == null || !Number.isFinite(number)) return DEFAULT_TEMPERATURE;
-  return Math.min(2, Math.max(0, number));
 }
 
 function toast(severity, summary, detail, life = TOAST_MS) {
@@ -796,103 +216,6 @@ function flash(node) {
   }, FLASH_MS);
 }
 
-// Every /warp-studio/llm route refuses a request without the guard header.
-async function getJson(route, options = {}) {
-  const headers = guardHeaders(options.headers);
-  return readJson(await api.fetchApi(route, { ...options, headers }));
-}
-
-async function readJson(response) {
-  let body;
-  try {
-    body = await response.json();
-  } catch {
-    return { error: `HTTP ${response.status}: no JSON answer` };
-  }
-  if (!response.ok && !body?.error) return { error: `HTTP ${response.status}` };
-  return body ?? { error: "empty answer" };
-}
-
-function postJson(route, payload, signal) {
-  return getJson(route, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal,
-  });
-}
-
-/**
- * A write, read as it streams: each {"type": "delta"} line goes to `onPiece`, and
- * the final {"type": "done"} line is what this returns. A server that answers in
- * one piece, or with an error, is read as plain JSON.
- */
-async function streamJson(route, payload, signal, onPiece) {
-  const response = await api.fetchApi(route, {
-    method: "POST",
-    headers: guardHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(payload),
-    signal,
-  });
-  if (!response.body || !(response.headers.get("Content-Type") ?? "").includes("ndjson")) {
-    return readJson(response);
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let rest = "";
-  let done = null;
-  const take = (line) => {
-    let event;
-    try {
-      event = JSON.parse(line);
-    } catch {
-      return;
-    }
-    if (event?.type === "done") done = event;
-    else if (event?.type === "delta") onPiece(event);
-  };
-  for (;;) {
-    const { value, done: ended } = await reader.read();
-    if (ended) break;
-    const split = splitLines(rest + decoder.decode(value, { stream: true }));
-    rest = split.rest;
-    split.lines.forEach(take);
-  }
-  if (rest.trim()) take(rest);
-  return done ?? { error: "The answer broke off before it was complete." };
-}
-
-function secondsSince(started) {
-  return `${Math.max(0, Math.round((Date.now() - started) / 1000))} s`;
-}
-
-function timeAgo(when) {
-  const at = new Date(when).getTime();
-  if (!at) return "";
-  const minutes = Math.floor((Date.now() - at) / 60000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days} d ago`;
-  return new Date(at).toLocaleDateString("en-US");
-}
-
-/** Uploaded names are "subfolder/name" when there is a subfolder. */
-function thumbUrl(name) {
-  const at = name.lastIndexOf("/");
-  const filename = encodeURIComponent(at < 0 ? name : name.slice(at + 1));
-  const subfolder = at < 0 ? "" : `&subfolder=${encodeURIComponent(name.slice(0, at))}`;
-  return api.apiURL(`/view?filename=${filename}&type=input${subfolder}`);
-}
-
-function secondsEl(started) {
-  const span = el("span", { text: secondsSince(started) });
-  span.dataset.started = String(started);
-  return span;
-}
-
 function tick() {
   if (!jobs.size) {
     clearInterval(ticker);
@@ -906,17 +229,18 @@ function tick() {
 
 // --- Persistence --------------------------------------------------------------
 
-async function readStore() {
+/** The chats in the file; null while there is no file. */
+async function readChatsFile() {
   const response = await api.getUserData(CHATS_FILE);
-  if (response.status === 404) {
-    store = emptyStore();
-    known = new Map();
-    return;
-  }
+  if (response.status === 404) return null;
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const raw = await response.json();
   if (!isStore(raw)) throw new Error("not a chat file this version can read");
-  store = normalizeStore(raw);
+  return normalizeStore(raw);
+}
+
+async function readStore() {
+  store = (await readChatsFile()) ?? emptyStore();
   known = printsOf(store);
 }
 
@@ -926,31 +250,29 @@ async function readStore() {
  * cannot lose each other's chats.
  */
 async function pushStore(body) {
-  if (chatsRoute) {
-    const response = await api.fetchApi("/warp-studio/llm/chats", {
-      method: "POST",
-      headers: guardHeaders({ "Content-Type": "application/json" }),
-      body,
-    });
-    // 405: ComfyUI's static files answer a POST to a path no route has.
-    if (response.status !== 404 && response.status !== 405) {
-      const out = await readJson(response);
-      if (out.error) throw new Error(String(out.error));
-      if (!isStore(out.store)) throw new Error("the server sent no chats back");
-      return out.store;
-    }
+  if (!chatsRoute) return mergeIntoFile(body);
+  const response = await api.fetchApi("/warp-studio/llm/chats", {
+    method: "POST",
+    headers: guardHeaders({ "Content-Type": "application/json" }),
+    body,
+  });
+  // 405: ComfyUI's static files answer a POST to a path no route has.
+  if (response.status === 404 || response.status === 405) {
     chatsRoute = false;
+    return mergeIntoFile(body);
   }
-  // A server started before the route: merged here just before writing. That
-  // narrows the window in which another tab's save is lost; it cannot close it.
-  const response = await api.getUserData(CHATS_FILE);
-  let file = emptyStore();
-  if (response.status !== 404) {
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const raw = await response.json();
-    if (!isStore(raw)) throw new Error("not a chat file this version can read");
-    file = normalizeStore(raw);
-  }
+  const out = await readJson(response);
+  if (out.error) throw new Error(String(out.error));
+  if (!isStore(out.store)) throw new Error("the server sent no chats back");
+  return out.store;
+}
+
+/**
+ * For a server started before the route: merged here just before writing. That
+ * narrows the window in which another tab's save is lost; it cannot close it.
+ */
+async function mergeIntoFile(body) {
+  const file = (await readChatsFile()) ?? emptyStore();
   const merged = mergeStores(file, normalizeStore(JSON.parse(body)), Date.now());
   await api.storeUserData(CHATS_FILE, merged, {
     stringify: true,
@@ -963,15 +285,14 @@ async function pushStore(body) {
 /** Shows what another tab saved: a new or newer chat, or the open one gone. */
 function showAdopted(changed) {
   if (!view) return;
-  if (!changed.has(view.chatId)) {
-    renderRail();
-    return;
-  }
-  if (currentChat()) {
-    refresh(view.chatId);
-    return;
-  }
-  // Deleted in another tab.
+  if (!changed.has(view.chatId)) renderRail();
+  else if (currentChat()) refresh(view.chatId);
+  else openNextChat();
+}
+
+/** The open chat is gone, deleted here or in another tab: the next one opens, or a new one. */
+function openNextChat() {
+  // Nothing typed in it is saved any more.
   view.editors = [];
   const next = sortedChats(store)[0];
   if (next) selectChat(next.id);
@@ -1038,7 +359,7 @@ function originOf(node) {
 }
 
 function syncButton(node) {
-  const element = buttons.get(node);
+  const element = bars.get(node)?.firstElementChild;
   if (!element) return;
   const origin = jobs.size || unseen.size ? originOf(node) : null;
   const writing = [...jobs.values()].some((job) => job.origin === origin);
@@ -1075,11 +396,12 @@ function markSeen(chatId) {
  * On a narrow node it says only "✨ AI".
  */
 export function writeBarFor(node) {
-  let bar = bars.get(node);
-  if (bar) {
-    syncButton(node);
-    return bar;
-  }
+  if (!bars.has(node)) bars.set(node, makeWriteBar(node));
+  syncButton(node);
+  return bars.get(node);
+}
+
+function makeWriteBar(node) {
   ensureStyle();
   // The canvas selects and drags on the same press underneath.
   const keep = (event) => event.stopPropagation();
@@ -1099,12 +421,8 @@ export function writeBarFor(node) {
     "✨ AI",
     el("span", { class: "wpw-open-more", text: " Prompt Writer" })
   );
-  bar = el("div", { class: "wpw-open-bar" }, element);
-  buttons.set(node, element);
   buttonNodes.set(element, node);
-  bars.set(node, bar);
-  syncButton(node);
-  return bar;
+  return el("div", { class: "wpw-open-bar" }, element);
 }
 
 // --- Drafts and the base of the next write ------------------------------------
@@ -1132,45 +450,50 @@ function currentChat() {
   return store.chats.find((chat) => chat.id === view.chatId) ?? null;
 }
 
-/** What the next write starts from: {id, text, prompt}, or null for nothing. */
-function chosenBase(chat, draft) {
-  const value = startValue(chat, draft.base);
-  if (value === NEW_PROMPT) return null;
-  if (value === CURRENT_PROMPT) {
-    const widget = targetNow()?.node?.widgets?.find((w) => w.name === TEXT_WIDGET);
-    return { id: CURRENT_PROMPT, text: String(widget?.value ?? ""), prompt: true };
-  }
-  const version = chat.versions.find((v) => v.id === value);
-  return { id: version.id, text: version.text, prompt: false };
+/** What the next write starts from, as the input's "Edit …" says: startValue of its choice. */
+function chosenStart(chat) {
+  return startValue(chat, draftOf(chat.id).base);
+}
+
+/** The text a step starts from, or "" when its version is gone or it had none. */
+function textOf(chat, versionId) {
+  return versionOf(chat, versionId)?.text ?? "";
 }
 
 /** What a Write sends: a new request, or the answer to the question the AI asked. */
 function nextStep(chat, draft) {
   const typed = draft.text.trim();
-  const pending = chat.pending;
-  if (pending) {
-    if (!typed) return { error: "Type your answer first." };
-    return {
-      request: pending.request,
-      images: pending.images,
-      baseId: pending.baseId,
-      baseText: chat.versions.find((v) => v.id === pending.baseId)?.text ?? "",
-      turns: [...pending.turns, { question: pending.question, answer: typed }],
-      answer: typed,
-      // A Retry that was asked a question still writes over its version.
-      replaceId: pending.replaceId,
-    };
-  }
-  const base = chosenBase(chat, draft);
-  if (base?.prompt && !base.text.trim()) return { error: "That Prompt + LoRAs is empty." };
-  if (!typed && !base?.text?.trim()) return { error: "Type what you want first." };
+  return chat.pending ? answerStep(chat, typed) : requestStep(chat, draft, typed);
+}
+
+function answerStep(chat, answer) {
+  if (!answer) return { error: "Type your answer first." };
+  const { request, images, baseId, turns, question, replaceId } = chat.pending;
   return {
-    request: typed,
+    request,
+    images,
+    baseId,
+    baseText: textOf(chat, baseId),
+    turns: [...turns, { question, answer }],
+    answer,
+    // A Retry that was asked a question still writes over its version.
+    replaceId,
+  };
+}
+
+function requestStep(chat, draft, request) {
+  const start = chosenStart(chat);
+  const fromNode = start === CURRENT_PROMPT;
+  const baseText = fromNode ? String(targetWidget(TEXT_WIDGET)?.value ?? "") : textOf(chat, start);
+  if (fromNode && !baseText.trim()) return { error: "That Prompt + LoRAs is empty." };
+  if (!request && !baseText.trim()) return { error: "Type what you want first." };
+  return {
+    request,
     images: [...draft.images],
-    baseId: base?.id ?? null,
+    baseId: start === NEW_PROMPT ? null : start,
     // The node's text, which becomes a version of the chat when the request is sent.
-    nodeText: base?.prompt ? base.text : null,
-    baseText: base?.text ?? "",
+    nodeText: fromNode ? baseText : null,
+    baseText,
     turns: [],
     answer: null,
   };
@@ -1182,11 +505,6 @@ function setNote(chatId, text, isError = false) {
 }
 
 // --- What the LLM is told about LoRAs -----------------------------------------
-
-function loraScope() {
-  const scope = getSetting(SETTING_LORA_SCOPE, "all");
-  return LORA_SCOPES.includes(scope) ? scope : "all";
-}
 
 /** The lists a write for this node would send; null when there is nothing to send. */
 async function loraListsFor(node, scope) {
@@ -1216,8 +534,11 @@ async function attachLoras(spec) {
 
 // --- Writing ------------------------------------------------------------------
 
-function findModel(id) {
-  return lists.models.find((m) => m.id === id) ?? null;
+/** Is there a model to ask? Says so in the note when there is none. */
+function hasModel(chat) {
+  if (chosenModel()) return true;
+  setNote(chat.id, "Pick a model first.", true);
+  return false;
 }
 
 function hostOf(url) {
@@ -1233,10 +554,10 @@ function hostOf(url) {
  * Retry may be because of the model. `step` is what is asked and what it edits.
  */
 function writeSpec(chat, step, images) {
-  const model = String(getSetting(SETTING_MODEL, ""));
-  const systemPrompt = String(getSetting(SETTING_SYSTEM_PROMPT, ""));
-  const temperature = clampTemperature(getSetting(SETTING_TEMPERATURE, DEFAULT_TEMPERATURE));
-  const thinkingLevel = reasoningLevel(getSetting(SETTING_REASONING, ""));
+  const model = chosenModel();
+  const systemPrompt = chosenSystemPrompt();
+  const temperature = chosenTemperature();
+  const thinkingLevel = chosenThinking();
   const scope = loraScope();
   return {
     request: step.request,
@@ -1275,7 +596,7 @@ function writeSpec(chat, step, images) {
 function imagesFor(images) {
   const names = (images ?? []).filter((name) => typeof name === "string");
   // An unloaded or cleared model list says nothing: keep the images then.
-  if (!names.length || !cannotSeeImages(findModel(String(getSetting(SETTING_MODEL, ""))))) {
+  if (!names.length || !cannotSeeImages(findModel(chosenModel()))) {
     return { images: names, note: null };
   }
   return {
@@ -1289,10 +610,7 @@ function startWrite(chat) {
   flushEdits();
   refreshTargets();
   const draft = draftOf(chat.id);
-  if (!String(getSetting(SETTING_MODEL, ""))) {
-    setNote(chat.id, "Pick a model first.", true);
-    return;
-  }
+  if (!hasModel(chat)) return;
   if (draft.uploading) {
     setNote(chat.id, "Wait for the images to finish uploading.", true);
     return;
@@ -1328,45 +646,45 @@ function startWrite(chat) {
   launch(chat, spec);
 }
 
+/** Why no other request can go out now, or null: an answer to a question is typed in the input. */
+function waitingFor(chat) {
+  if (jobs.has(chat.id)) return "Wait for the write in progress to finish";
+  if (chat.pending) return "Answer the question below first";
+  return null;
+}
+
 /**
  * A version the AI wrote, written again from its own base and images: over
  * itself with its own request and answers (Retry), or as a new version beside
  * it (Recreate), with the request as it was or as you changed it. Sent at once.
  */
 function writeAgainNow(chat, version, { replace, request = version.request }) {
-  if (jobs.has(chat.id) || chat.pending) return;
+  if (waitingFor(chat)) return;
   flushEdits();
   refreshTargets();
-  if (!String(getSetting(SETTING_MODEL, ""))) {
-    setNote(chat.id, "Pick a model first.", true);
-    return;
-  }
+  if (!hasModel(chat)) return;
   // Typing in it just now may have made a version from it.
   if (replace && hasFollowUps(chat, version.id)) {
     setNote(chat.id, followedTitle(version.n), true);
     return;
   }
   const asked = String(request ?? "").trim();
-  const changed = asked !== String(version.request ?? "").trim();
   if (!asked && !version.baseId) {
     setNote(chat.id, "Type what you want first.", true);
     return;
   }
+  const changed = asked !== String(version.request ?? "").trim();
+  const step = {
+    request: changed ? asked : version.request,
+    baseId: version.baseId,
+    baseText: textOf(chat, version.baseId),
+    replaceId: replace ? version.id : null,
+    // The answers were to its own request; a changed one may be asked again.
+    turns: changed ? [] : version.questions,
+    answer: null,
+  };
   const { images, note } = imagesFor(version.images);
-  const baseText = chat.versions.find((v) => v.id === version.baseId)?.text ?? "";
-  const spec = writeSpec(
-    chat,
-    {
-      request: changed ? asked : version.request,
-      baseId: version.baseId,
-      replaceId: replace ? version.id : null,
-      // The answers were to its own request; a changed one may be asked again.
-      turns: changed ? [] : version.questions,
-      answer: null,
-      baseText,
-    },
-    images
-  );
+  const spec = writeSpec(chat, step, images);
   spec.titleAsked = true;
   // Same request, same title: a Retry keeps its own, a Recreate takes it along.
   // A changed request is a request of its own: it is named, and a Stop puts it in the input.
@@ -1385,11 +703,10 @@ function writeAgainNow(chat, version, { replace, request = version.request }) {
 async function launch(chat, spec, { retry = false } = {}) {
   const answered = spec.answer != null && chat.failure?.answer != null;
   if ((retry || answered) && clearFailure(chat)) save();
-  const controller = new AbortController();
   const job = {
     ...spec,
     chatId: chat.id,
-    controller,
+    controller: new AbortController(),
     startedAt: Date.now(),
     dropped: false,
     thinking: "",
@@ -1400,40 +717,18 @@ async function launch(chat, spec, { retry = false } = {}) {
   syncButtons();
   ticker ??= setInterval(tick, TICK_MS);
   refresh(chat.id);
-  const named = chat.versions.some((v) => v.kind === KIND_WRITTEN);
-  if (!named && !spec.titleAsked && spec.answer == null) {
-    spec.titleAsked = true;
-    nameChat(chat, spec);
-  }
-  // The version's own title is asked for while it is written, so it is there when it is done.
-  if (!spec.title && !spec.fromVersion) askTitle(spec.request, titleKind(spec));
+  askForTitles(chat, spec);
 
-  let out = null;
-  let message = null;
-  let cancelled = false;
-  try {
-    await attachLoras(spec);
-    out = await streamJson("/warp-studio/llm/write", spec.payload, controller.signal, (piece) => {
-      addPiece(job, piece);
-      paintLiveSoon();
-    });
-    if (out?.error) message = String(out.error);
-    else if (!String(out?.question ?? out?.text ?? "").trim()) {
-      message = "The model returned no text.";
-    }
-  } catch (error) {
-    if (error?.name === "AbortError") cancelled = true;
-    else message = String(error?.message ?? error);
-  }
+  const { out, message, cancelled } = await requestWrite(job, spec);
 
   jobs.delete(chat.id);
   syncButtons();
   if (job.dropped) return;
 
-  // A Retry or Recreate came from a version, which still holds its request: nothing to give back.
   if (cancelled) {
+    // A Retry or Recreate came from a version, which still holds its request: nothing to give back.
     if (!spec.fromVersion) takeBack(chat, spec);
-  } else if (message) {
+  } else if (!out) {
     recordFailure(chat, spec, message, Date.now());
     save();
     toast("error", "Prompt failed", chat.title, 6000);
@@ -1445,10 +740,38 @@ async function launch(chat, spec, { retry = false } = {}) {
   refresh(chat.id);
 }
 
+/** Asked while the prompt is written, so the titles are there when it is done. */
+function askForTitles(chat, spec) {
+  const named = chat.versions.some((v) => v.kind === KIND_WRITTEN);
+  if (!named && !spec.titleAsked && spec.answer == null) {
+    spec.titleAsked = true;
+    nameChat(chat, spec);
+  }
+  // The version's own title.
+  if (!spec.title && !spec.fromVersion) askTitle(spec.request, titleKind(spec));
+}
+
+/** Answers with {out}, what the model wrote or asked; {message}, what went wrong; or {cancelled}. */
+async function requestWrite(job, spec) {
+  const { signal } = job.controller;
+  try {
+    await attachLoras(spec);
+    const out = await streamJson("/warp-studio/llm/write", spec.payload, signal, (piece) => {
+      addPiece(job, piece);
+      paintLiveSoon();
+    });
+    if (out.error) return { message: String(out.error) };
+    const answer = String(out.question ?? out.text ?? "").trim();
+    return answer ? { out } : { message: "The model returned no text." };
+  } catch (error) {
+    if (error?.name === "AbortError") return { cancelled: true };
+    return { message: String(error?.message ?? error) };
+  }
+}
+
 function finish(chat, spec, out) {
-  const now = Date.now();
   const written = {
-    now,
+    now: Date.now(),
     text: String(out.text),
     model: spec.model,
     systemPrompt: spec.systemPrompt,
@@ -1466,96 +789,52 @@ function finish(chat, spec, out) {
     questions: spec.turns ?? [],
     reasoning: String(out.reasoning ?? ""),
   };
-  // A Retry writes over its version, unless something was made from it meanwhile
-  // or it is gone: then the answer is a new version, so nothing is lost.
-  const over =
-    spec.replaceId && !hasFollowUps(chat, spec.replaceId)
-      ? replaceVersion(chat, spec.replaceId, written)
-      : null;
-  if (over) comparisons.delete(over.id);
-  const version =
-    over ??
-    addVersion(chat, {
-      id: uid(),
-      request: spec.request,
-      // A Recreate keeps the title of the version it wrote again: same request.
-      title: spec.title ?? "",
-      images: spec.images,
-      baseId: spec.baseId,
-      ...written,
-    });
+  const version = writeOver(chat, spec, written) ?? addWritten(chat, spec, written);
   unfoldTo(chat, version.id);
   dropQuestion(chat);
   nameVersion(chat, version, spec);
   // The new answer is the one open card.
   if (view?.chatId === chat.id) view.open = version.id;
+  keepAnswer(chat, spec);
+  toast("success", "Prompt ready", chat.title);
+}
+
+/**
+ * A Retry writes over its version. Null when something was made from it
+ * meanwhile or it is gone: then the answer is a new version, so nothing is lost.
+ */
+function writeOver(chat, spec, written) {
+  if (!spec.replaceId || hasFollowUps(chat, spec.replaceId)) return null;
+  const version = replaceVersion(chat, spec.replaceId, written);
+  if (version) comparisons.delete(version.id);
+  return version;
+}
+
+function addWritten(chat, spec, written) {
+  return addVersion(chat, {
+    id: uid(),
+    request: spec.request,
+    // A Recreate keeps the title of the version it wrote again: same request.
+    title: spec.title ?? "",
+    images: spec.images,
+    baseId: spec.baseId,
+    ...written,
+  });
+}
+
+/** Saves the answer, and marks the chat when it is not the one on screen. */
+function keepAnswer(chat, spec) {
   // The first version titles the chat with its first words; a generated title wins.
   if (spec.aiTitle) setAutoTitle(chat, spec.aiTitle);
   save();
-  if (view?.chatId !== chat.id) {
-    markUnseen(chat.id, spec.origin);
-  }
-  toast("success", "Prompt ready", chat.title);
+  if (view?.chatId !== chat.id) markUnseen(chat.id, spec.origin);
 }
 
 /** The AI asked instead of writing: the step waits in the chat for the answer. */
 function askQuestion(chat, spec, out) {
   openQuestion(chat, spec, String(out.question), Date.now());
-  if (spec.aiTitle) setAutoTitle(chat, spec.aiTitle);
-  save();
-  if (view?.chatId !== chat.id) {
-    markUnseen(chat.id, spec.origin);
-  }
+  keepAnswer(chat, spec);
   toast("info", "The AI has a question", chat.title);
-}
-
-/** What the cheap model is asked to name, once per text: kind, model and text → its answer. */
-const titleAsks = new Map();
-
-/** How a step is named: a new prompt for what it shows, an edit for what it changes. */
-function titleKind(step) {
-  return step.baseId ? "edit" : "chat";
-}
-
-/**
- * The cheap title model's answer, {title, kind}, or null. `kind` is what the
- * server says it named, which a server from before edit titles leaves out.
- * The same text is asked once, so a chat and its first version share one
- * answer. A failure is asked again next time.
- */
-function titleOf(source, kind = "chat") {
-  const text = String(source ?? "").trim();
-  const model = String(getSetting(SETTING_TITLE_MODEL, DEFAULT_TITLE_MODEL)).trim();
-  if (!text || !model) return Promise.resolve(null);
-  const key = `${kind}\n${model}\n${text}`;
-  let ask = titleAsks.get(key);
-  if (!ask) {
-    const failed = (why) => {
-      console.warn("[WarpPipe] title", why);
-      titleAsks.delete(key);
-      return null;
-    };
-    ask = getJson("/warp-studio/llm/title", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ base_url: baseUrl(), model, source: text, kind }),
-    })
-      .then((out) => {
-        if (out?.error) return failed(out.error);
-        // A server from before edit titles is asked again after it restarts.
-        if (!out?.kind) titleAsks.delete(key);
-        const title = String(out?.title ?? "").trim();
-        return title ? { title, kind: out.kind ?? null } : null;
-      })
-      .catch(failed);
-    titleAsks.set(key, ask);
-  }
-  return ask;
-}
-
-/** A short title from the cheap title model, or null. */
-function askTitle(source, kind = "chat") {
-  return titleOf(source, kind).then((out) => out?.title ?? null);
 }
 
 /** Ask the cheap model for a title while the prompt is written. On failure the first words stay. */
@@ -1587,14 +866,12 @@ function giveTitle(chat, version, title) {
   setVersionTitle(version, title);
   save();
   if (view?.chatId !== chat.id) return;
-  const line = view.convo.querySelector(
-    `.wpw-card[data-id="${CSS.escape(version.id)}"] .wpw-head-text`
-  );
+  const line = cardOf(version.id)?.querySelector(".wpw-head-text");
   if (line) {
     line.textContent = rowLine(chat, version);
     line.classList.remove("is-empty");
   }
-  renderStart(chat, draftOf(chat.id));
+  renderStart(chat);
 }
 
 // Naming the versions from before titles: once per page, and again only if it could not finish.
@@ -1674,12 +951,13 @@ function fillDraft(chat, spec) {
 /** Show the composer again after a request moved back into it. */
 function focusComposer() {
   renderRail();
-  renderConvo(false);
-  renderChips();
-  renderSend();
-  renderNote();
-  view.input.focus();
-  view.input.setSelectionRange(view.input.value.length, view.input.value.length);
+  renderChat(false);
+  focusAtEnd(view.input);
+}
+
+function focusAtEnd(field) {
+  field.focus();
+  field.setSelectionRange(field.value.length, field.value.length);
 }
 
 /** The request of a step that waits for an answer goes back into the input instead. */
@@ -1705,8 +983,8 @@ function rewindFailure(chat) {
 
 /** A failed request built again from what the chat kept, so a Retry works after a reload too. */
 function retrySpec(chat, failure) {
-  const baseText = chat.versions.find((v) => v.id === failure.baseId)?.text ?? "";
-  const spec = writeSpec(chat, { ...failure, baseText }, imagesFor(failure.images).images);
+  const step = { ...failure, baseText: textOf(chat, failure.baseId) };
+  const spec = writeSpec(chat, step, imagesFor(failure.images).images);
   spec.titleAsked = true;
   return spec;
 }
@@ -1723,7 +1001,7 @@ async function uploadImage(file) {
 }
 
 async function addImages(chatId, files) {
-  const images = files.filter((file) => file.type.startsWith("image/"));
+  const images = imagesIn(files);
   if (!images.length) return;
   const draft = draftOf(chatId);
   const room = Math.max(0, MAX_IMAGES - draft.images.length - draft.uploading);
@@ -1747,12 +1025,16 @@ async function addImages(chatId, files) {
   }
 }
 
+function imagesIn(files) {
+  return [...(files ?? [])].filter((file) => file.type.startsWith("image/"));
+}
+
 function pickImages() {
   const chatId = view.chatId;
   // No chat yet while they are being read.
   if (!chatId) return;
   const input = el("input", { type: "file", accept: "image/*", multiple: true });
-  input.addEventListener("change", () => addImages(chatId, [...(input.files ?? [])]));
+  input.addEventListener("change", () => addImages(chatId, input.files));
   input.click();
 }
 
@@ -1767,7 +1049,12 @@ function refresh(chatId) {
   renderRail();
   if (view.chatId !== chatId) return;
   renderTitle();
-  renderConvo(true);
+  renderChat(true);
+}
+
+/** The conversation and what is under it. `stick` scrolls to its end. */
+function renderChat(stick) {
+  renderConvo(stick);
   renderChips();
   renderSend();
   renderNote();
@@ -1776,45 +1063,6 @@ function refresh(chatId) {
 function renderTitle() {
   const chat = currentChat();
   view.title.textContent = chat?.title || "New chat";
-}
-
-function modelButtonState() {
-  const id = String(getSetting(SETTING_MODEL, ""));
-  const model = findModel(id);
-  if (model)
-    return { text: model.name || model.id, price: modelPrice(model), title: modelLabel(model) };
-  if (!lists.models.length && lists.error) {
-    return { text: id || "Model list failed", title: lists.error, isError: true };
-  }
-  if (!lists.models.length && lists.loading) return { text: "Loading models…" };
-  if (id) return { text: `${id}${NOT_LISTED}`, title: id };
-  return { text: "Pick a model" };
-}
-
-/** The settings are a pop-over: while it is closed there is nothing to draw. */
-function renderModelButton() {
-  if (!view?.model) return;
-  const state = modelButtonState();
-  view.model.replaceChildren(
-    el("span", { class: "wpw-option-name", text: state.text }),
-    ...(state.price ? [el("span", { class: "wpw-option-price", text: state.price })] : []),
-    icon("pi-chevron-down")
-  );
-  view.model.title = state.title ?? "";
-  view.model.classList.toggle("is-error", !!state.isError);
-}
-
-function renderPrompts() {
-  if (!view?.prompts) return;
-  const current = String(getSetting(SETTING_SYSTEM_PROMPT, ""));
-  const names = [...lists.prompts];
-  if (current && !names.includes(current)) names.unshift(current);
-  const options = names.map((name) => el("option", { value: name, text: name }));
-  if (!options.length) {
-    options.push(el("option", { value: "", text: "No system prompts" }));
-  }
-  view.prompts.replaceChildren(...options);
-  view.prompts.value = current;
 }
 
 function failedText(failure) {
@@ -1832,38 +1080,29 @@ const MENU_W = 130;
 const MENU_H = 76;
 
 function openChatMenu(chat, anchor) {
-  if (view.popover?.chatId === chat.id) {
-    closePopover();
-    return;
-  }
-  const item = (label, action, extra = "") =>
-    button(
-      label,
-      () => {
-        closePopover();
-        action();
-      },
-      `wpw-menu-item${extra}`
-    );
+  if (closesPopover(chat.id)) return;
   const root = el(
     "div",
     { class: "wpw-pop wpw-chat-menu" },
-    item("Rename", () => beginRailRename(chat)),
-    item(
+    button(
+      "Rename",
+      thenClose(() => beginRailRename(chat)),
+      "wpw-menu-item"
+    ),
+    button(
       "Delete",
-      () => {
+      thenClose(() => {
         view.confirmDelete = chat.id;
         renderRail();
-      },
-      " is-danger"
+      }),
+      "wpw-menu-item is-danger"
     )
   );
   const box = anchor.getBoundingClientRect();
   const below = box.bottom + 2 + MENU_H <= window.innerHeight;
   root.style.top = `${below ? box.bottom + 2 : box.top - 2 - MENU_H}px`;
   root.style.left = `${Math.max(4, box.right - MENU_W)}px`;
-  openPopover(anchor, root);
-  view.popover.chatId = chat.id;
+  openPopover(chat.id, anchor, root);
 }
 
 /** The title in the list becomes a field. Enter or leaving it saves; Esc cancels. */
@@ -1892,58 +1131,9 @@ function endRailRename(chat, commit) {
 }
 
 function railRow(chat) {
-  if (view.railRename === chat.id) {
-    return el(
-      "div",
-      { class: "wpw-chat wpw-confirm" },
-      el("input", {
-        class: "wpw-rename-input",
-        value: chat.title ?? "",
-        maxLength: 120,
-        onBlur: () => endRailRename(chat, true),
-        onKeydown: (event) => {
-          if (event.key === "Enter") endRailRename(chat, true);
-        },
-      })
-    );
-  }
-  if (view.confirmDelete === chat.id) {
-    return el(
-      "div",
-      { class: "wpw-chat wpw-confirm" },
-      el("span", { text: `Delete "${chat.title}"?` }),
-      button("Delete", () => removeChat(chat), "wpw-btn wpw-danger"),
-      button("Keep", () => {
-        view.confirmDelete = null;
-        renderRail();
-      })
-    );
-  }
-  const job = jobs.get(chat.id);
-  const failure = shownFailure(chat);
-  const count = chat.versions.length;
-  let sub;
-  if (job) {
-    sub = el(
-      "div",
-      { class: "wpw-chat-sub is-writing" },
-      el("span", { class: "wpw-spin" }),
-      "Writing ",
-      secondsEl(job.startedAt)
-    );
-  } else if (failure) {
-    sub = el("div", { class: "wpw-chat-sub is-failed", text: failedText(failure) });
-  } else if (chat.pending) {
-    sub = el("div", { class: "wpw-chat-sub is-question", text: "Waiting for your answer" });
-  } else {
-    const when = timeAgo(chat.updated);
-    sub = el(
-      "div",
-      { class: "wpw-chat-sub" },
-      el("span", { text: `${count} version${count === 1 ? "" : "s"}` }),
-      when && el("span", { text: when })
-    );
-  }
+  if (view.railRename === chat.id) return renameRow(chat);
+  if (view.confirmDelete === chat.id) return confirmRow(chat);
+  const more = iconButton("pi-ellipsis-v", () => openChatMenu(chat, more), "wpw-chat-more", "More");
   return el(
     "div",
     { class: `wpw-chat${chat.id === view.chatId ? " is-open" : ""}` },
@@ -1954,99 +1144,84 @@ function railRow(chat) {
         "div",
         { class: "wpw-chat-title" },
         el("span", { text: chat.title, title: chat.title }),
-        unseen.has(chat.id) &&
-          el(
-            "span",
-            {
-              class: "wpw-check",
-              title: chat.pending ? "The AI has a question" : "Finished",
-            },
-            icon(chat.pending ? "pi-question-circle" : "pi-check")
-          )
+        unseen.has(chat.id) && unseenMark(chat)
       ),
-      sub
+      chatStatus(chat)
     ),
-    (() => {
-      const more = iconButton(
-        "pi-ellipsis-v",
-        () => openChatMenu(chat, more),
-        "wpw-chat-more",
-        "More"
-      );
-      return more;
-    })()
+    more
   );
 }
 
-/** What a request says on its card's first line; an empty one asked to optimise. */
-function requestText(step) {
-  return step.request ? { text: step.request } : { text: "Optimise the prompt", empty: true };
-}
-
-/**
- * Under a card's first line: the images its request sent and the questions the
- * AI asked on the way. `question` is one still waiting for its answer. Null
- * when there is neither.
- */
-function stepTurns(step, question = null) {
-  const names = (step.images ?? []).filter((name) => typeof name === "string");
-  const turns = step.turns ?? step.questions ?? [];
-  if (!names.length && !turns.length && !question) return null;
-  const said = (who, text, extra = "") => [
-    el("span", { class: `wpw-who${extra}`, text: who }),
-    el("span", { class: `wpw-said${extra}`, text }),
-  ];
-  const lines = [
-    ...turns.flatMap((turn) => [
-      ...said("AI", turn.question, " is-question"),
-      ...said("You", turn.answer),
-    ]),
-    ...(question ? said("AI", question, " is-question") : []),
-  ];
+function renameRow(chat) {
   return el(
     "div",
-    { class: "wpw-turns" },
-    names.length
-      ? el(
-          "div",
-          { class: "wpw-thumbs" },
-          ...names.map((name) => el("img", { src: thumbUrl(name), alt: "", loading: "lazy" }))
-        )
-      : null,
-    lines.length ? el("div", { class: "wpw-said-grid" }, ...lines) : null
+    { class: "wpw-chat wpw-confirm" },
+    el("input", {
+      class: "wpw-rename-input",
+      value: chat.title ?? "",
+      maxLength: 120,
+      onBlur: () => endRailRename(chat, true),
+      onKeydown: (event) => {
+        if (event.key === "Enter") endRailRename(chat, true);
+      },
+    })
+  );
+}
+
+function confirmRow(chat) {
+  return el(
+    "div",
+    { class: "wpw-chat wpw-confirm" },
+    el("span", { text: `Delete "${chat.title}"?` }),
+    button("Delete", () => removeChat(chat), "wpw-btn wpw-danger"),
+    button("Keep", () => {
+      view.confirmDelete = null;
+      renderRail();
+    })
+  );
+}
+
+function unseenMark(chat) {
+  return el(
+    "span",
+    { class: "wpw-check", title: chat.pending ? "The AI has a question" : "Finished" },
+    icon(chat.pending ? "pi-question-circle" : "pi-check")
+  );
+}
+
+/** The line under a chat's title: what it is doing or waits for, else its versions and age. */
+function chatStatus(chat) {
+  const line = (extra, ...content) => el("div", { class: `wpw-chat-sub${extra}` }, ...content);
+  const job = jobs.get(chat.id);
+  if (job) {
+    return line(
+      " is-writing",
+      el("span", { class: "wpw-spin" }),
+      "Writing ",
+      secondsEl(job.startedAt)
+    );
+  }
+  const failure = shownFailure(chat);
+  if (failure) return line(" is-failed", failedText(failure));
+  if (chat.pending) return line(" is-question", "Waiting for your answer");
+  const when = timeAgo(chat.updated);
+  return line(
+    "",
+    el("span", { text: versionsWord(chat.versions.length) }),
+    when && el("span", { text: when })
   );
 }
 
 /** The undo arrow on a card's first line: its request goes back into the input. */
-function rewindButton(onRewind, title, always = false) {
+function rewindButton(onRewind) {
   return iconButton(
     "pi-undo",
     (event) => {
       event.stopPropagation();
       onRewind();
     },
-    `wpw-rewind${always ? " is-shown" : ""}`,
-    title
-  );
-}
-
-/**
- * A switch in a card's row of extras, under the prompt: the changes, the
- * thinking, the LoRAs, what it was written with. Open, it shows its part.
- */
-function metaToggle(label, { open, onToggle, title }, ...extra) {
-  return el(
-    "button",
-    {
-      type: "button",
-      class: `wpw-toggle${open ? " is-open" : ""}`,
-      title,
-      "aria-expanded": String(open),
-      onClick: onToggle,
-    },
-    icon("pi-chevron-right"),
-    label,
-    ...extra
+    "wpw-rewind is-shown",
+    REWIND_TITLE
   );
 }
 
@@ -2147,35 +1322,6 @@ function paintLive() {
 }
 
 /**
- * A card's first line: its number, its title (or what was asked), what its
- * fold hides, how it stands, and its menu. One line of the same height closed
- * and open, so opening a card only adds what is under it. Where a version came
- * from is in the graph, and in its generation info.
- */
-function cardHead({
-  label,
-  text,
-  empty = false,
-  status = null,
-  folded = null,
-  rewind = null,
-  menu = null,
-}) {
-  return el(
-    "div",
-    { class: "wpw-card-head" },
-    el("span", { class: "wpw-ver", text: label }),
-    el("span", { class: `wpw-head-text${empty ? " is-empty" : ""}`, text, title: text }),
-    folded,
-    rewind,
-    status,
-    menu
-  );
-}
-
-const versionsWord = (count) => `${count} ${count === 1 ? "version" : "versions"}`;
-
-/**
  * The fold control in the graph's margin, beside a version's dot: − folds the
  * versions made from it that lead away from the kept ones, + shows them again.
  * Null when folding would hide nothing.
@@ -2219,6 +1365,14 @@ function refreshTargets() {
 
 function targetIndex() {
   return view.targets.findIndex((target) => target.node === view.targetNode);
+}
+
+function targetNow() {
+  return view.targets[targetIndex()] ?? null;
+}
+
+function targetWidget(name) {
+  return targetNow()?.node?.widgets?.find((w) => w.name === name);
 }
 
 /** The options are rebuilt only when they change, so a re-render cannot close an open list. */
@@ -2275,43 +1429,27 @@ function sendButton(version) {
 
 /** The LoRA boxes of the target that count: the list, and list 2 while it is on. */
 function targetLoraWidgets() {
-  const widgets = targetNow()?.node?.widgets ?? [];
-  const named = (name) => widgets.find((w) => w.name === name);
-  const list = [named(LIST_WIDGET)];
-  if (named("loras_2_on")?.value === true) list.push(named("loras_2"));
-  return list.filter(Boolean);
-}
-
-/** A tag written in the prompt itself is on, but sits in a line of prose. */
-function isInPromptText(tag) {
-  const widgets = targetNow()?.node?.widgets ?? [];
-  return isLoraListed(widgets.find((w) => w.name === TEXT_WIDGET)?.value, tag);
+  const second = targetWidget("loras_2_on")?.value === true && targetWidget("loras_2");
+  return [targetWidget(LIST_WIDGET), second].filter(Boolean);
 }
 
 /** One LoRA under a version. `compact` is for one that was on when the version was written. */
 function loraChip(chat, version, item, compact) {
-  const listed = targetLoraWidgets().some((w) => isLoraListed(w.value, item.tag));
-  const inText = !listed && isInPromptText(item.tag);
+  const { tag, triggers, thumbnail, strength, reason } = item;
+  const listed = targetLoraWidgets().some((w) => isLoraListed(w.value, tag));
+  // A tag written in the prompt itself is on, but sits in a line of prose.
+  const inText = !listed && isLoraListed(targetWidget(TEXT_WIDGET)?.value, tag);
   const on = listed || inText;
-  const where = targetNow()?.label ?? "the chosen node";
-  const title = item.title || item.name || item.tag;
-  const words = item.triggers.join(", ");
-  const verb = compact ? (on ? "Switch off in" : "Switch on in") : on ? "Remove from" : "Add to";
-  const toggle = iconButton(
-    on ? "pi-check" : "pi-plus",
-    () => toggleSuggestion(chat, version, item, { keepText: compact }),
-    "wpw-lora-add",
-    inText ? "Written in the prompt text" : `${verb} the LoRA list of ${where}`
-  );
-  toggle.disabled = inText;
+  const title = item.title || item.name || tag;
+  const words = triggers.join(", ");
   return el(
     "div",
     {
       class: `wpw-lora${on ? " is-added" : ""}${compact ? " is-compact" : ""}`,
       title: words ? `${title}\n${words}` : title,
     },
-    item.thumbnail
-      ? el("img", { class: "wpw-lora-thumb", src: item.thumbnail, alt: "", loading: "lazy" })
+    thumbnail
+      ? el("img", { class: "wpw-lora-thumb", src: thumbnail, alt: "", loading: "lazy" })
       : el("span", { class: "wpw-lora-thumb" }),
     el(
       "span",
@@ -2320,12 +1458,28 @@ function loraChip(chat, version, item, compact) {
         "span",
         { class: "wpw-lora-top" },
         el("span", { class: "wpw-lora-title", text: title }),
-        el("span", { class: "wpw-lora-strength", text: item.strength.toFixed(2) })
+        el("span", { class: "wpw-lora-strength", text: strength.toFixed(2) })
       ),
-      !compact && el("span", { class: "wpw-lora-reason", text: item.reason })
+      !compact && el("span", { class: "wpw-lora-reason", text: reason })
     ),
-    toggle
+    loraSwitch({ on, inText, compact }, () =>
+      toggleSuggestion(chat, version, item, { keepText: compact })
+    )
   );
+}
+
+/** Puts a LoRA in the target's list or takes it out; one in the prompt text is yours to take out. */
+function loraSwitch({ on, inText, compact }, onClick) {
+  const [add, remove] = compact ? ["Switch on in", "Switch off in"] : ["Add to", "Remove from"];
+  const where = targetNow()?.label ?? "the chosen node";
+  const toggle = iconButton(
+    on ? "pi-check" : "pi-plus",
+    onClick,
+    "wpw-lora-add",
+    inText ? "Written in the prompt text" : `${on ? remove : add} the LoRA list of ${where}`
+  );
+  toggle.disabled = inText;
+  return toggle;
 }
 
 function loraRow(label, chips) {
@@ -2368,166 +1522,18 @@ function loraPanel(chat, version) {
   );
 }
 
-const LORA_SCOPE_NAMES = { off: "Off", list: "List", all: "All" };
-
-function thinkingName(level) {
-  return REASONING_LEVELS.find(([value]) => value === level)?.[1] ?? level;
-}
-
-function writtenAt(when) {
-  const at = new Date(when);
-  return Number.isNaN(at.getTime())
-    ? ""
-    : at.toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
-}
-
-/** One part of the generation info: its name, then what it holds. */
-function infoPart(name, ...body) {
-  return el(
-    "section",
-    { class: "wpw-info-part" },
-    el("h3", { class: "wpw-info-name", text: name }),
-    ...body
-  );
-}
-
-function infoText(text, note = false) {
-  return el("div", { class: `wpw-info-text${note ? " is-note" : ""}`, text });
-}
-
 function closeInfo() {
   if (!view?.info) return;
   view.info.remove();
   view.info = null;
 }
 
-/**
- * Everything about how a version came to be, in one place: where it came
- * from, when, the model and settings, what it cost, your request and the
- * questions on the way, the prompt it edited, the system prompt as it was
- * read for that write, and the model's thinking.
- */
 function openInfo(chat, version) {
   closePopover();
   closeInfo();
-  const written = version.kind === KIND_WRITTEN;
-  const base = chat.versions.find((v) => v.id === version.baseId);
-  const from = originLabel(chat, version);
-  const usage = version.usage ?? {};
-  const count = (n) => Number(n).toLocaleString("en-US");
-  const rows = [
-    ["Made from", from.charAt(0).toUpperCase() + from.slice(1)],
-    [written ? "Written" : "Made", writtenAt(version.created)],
-    written && ["Model", version.model],
-    written && version.temperature != null && ["Temperature", String(version.temperature)],
-    written &&
-      version.thinkingLevel != null && ["Thinking level", thinkingName(version.thinkingLevel)],
-    written && version.loraScope && ["LoRAs offered", LORA_SCOPE_NAMES[version.loraScope]],
-    written && version.server && ["Server", version.server],
-    version.cost != null && ["Cost", `${Number((version.cost * 100).toFixed(2))} ¢`],
-    version.seconds != null && ["Time", `${Math.round(version.seconds)} s`],
-    usage.prompt_tokens != null &&
-      usage.completion_tokens != null && [
-        "Tokens",
-        `${count(usage.prompt_tokens)} in → ${count(usage.completion_tokens)} out`,
-      ],
-    version.sentAt != null && ["Sent to ComfyUI", writtenAt(version.sentAt)],
-  ].filter((row) => row && row[1]);
-
-  const parts = [];
-  if (written) {
-    parts.push(
-      infoPart(
-        "Your request",
-        version.request ? infoText(version.request) : infoText("Optimise the prompt", true),
-        stepTurns({ images: version.images })
-      )
-    );
-    const turns = stepTurns({ questions: version.questions });
-    if (version.questions?.length) parts.push(infoPart("Questions on the way", turns));
-  }
-  if (base) {
-    parts.push(
-      infoPart(
-        written ? `The prompt it edited · v${base.n}` : `Edited from · v${base.n}`,
-        infoText(base.text)
-      )
-    );
-  }
-  if (written) {
-    const text = systemPromptOf(chat, version);
-    parts.push(
-      infoPart(
-        version.systemPrompt ? `System prompt · ${version.systemPrompt}` : "System prompt",
-        text
-          ? infoText(text)
-          : infoText(
-              version.temperature == null
-                ? "Written before versions kept their settings: only the model and the system prompt's name are known."
-                : "The system prompt's text was not kept with this version.",
-              true
-            )
-      )
-    );
-    if (version.reasoning) parts.push(infoPart("Thinking", infoText(version.reasoning)));
-  }
-
-  const panel = el(
-    "div",
-    {
-      class: "wpw-info",
-      role: "dialog",
-      "aria-modal": "true",
-      "aria-label": `Generation info for v${version.n}`,
-      tabIndex: -1,
-    },
-    el(
-      "div",
-      { class: "wpw-info-head" },
-      el("span", { class: "wpw-ver", text: `v${version.n}` }),
-      el("span", { class: "wpw-info-title", text: rowLine(chat, version) }),
-      iconButton("pi-times", closeInfo, "wpw-icon", "Close (Esc)")
-    ),
-    el(
-      "div",
-      { class: "wpw-info-body" },
-      el(
-        "dl",
-        { class: "wpw-info-grid" },
-        ...rows.flatMap(([name, value]) => [el("dt", { text: name }), el("dd", { text: value })])
-      ),
-      ...parts
-    )
-  );
-  const shade = el("div", { class: "wpw-info-shade" }, panel);
-  shade.addEventListener("pointerdown", (event) => {
-    if (event.target === shade) closeInfo();
-  });
-  view.modal.append(shade);
-  view.info = shade;
-  panel.focus();
-}
-
-/** The version this one was made from, as a text to compare it with. */
-function versionBase(chat, version) {
-  const base = chat.versions.find((v) => v.id === version.baseId);
-  return base ? { text: base.text, name: `v${base.n}` } : null;
-}
-
-/**
- * version id → its last comparison; the texts say when it is out of date. The
- * line rows are worked out the first time the changes are shown. Emptied when
- * the pop-up closes.
- */
-const comparisons = new Map();
-
-function compare(version, before) {
-  const known = comparisons.get(version.id);
-  if (known?.before === before && known.after === version.text) return known;
-  const parts = diffWords(before, version.text);
-  const fresh = { before, after: version.text, parts, stats: diffStats(parts), rows: null };
-  comparisons.set(version.id, fresh);
-  return fresh;
+  view.info = infoDialog(chat, version, closeInfo);
+  view.modal.append(view.info);
+  view.info.firstElementChild.focus();
 }
 
 /**
@@ -2541,7 +1547,6 @@ function changesToggle(chat, version) {
   if (!stats.added && !stats.removed) {
     return el("span", { class: "wpw-meta-note", text: `Same as ${base.name}` });
   }
-  const words = stats.added + stats.removed === 1 ? "word" : "words";
   return metaToggle(
     stats.rewrite ? "Rewritten" : "Changes",
     {
@@ -2549,7 +1554,7 @@ function changesToggle(chat, version) {
       onToggle: flip(view.changes, version.id),
       title: stats.rewrite
         ? `Mostly rewritten from ${base.name}: show the two side by side`
-        : `Show what changed from ${base.name}, in ${words}`,
+        : `Show what changed from ${base.name}`,
     },
     el("span", { class: "wpw-diff-added", text: `+${stats.added}` }),
     el("span", { class: "wpw-diff-removed", text: `−${stats.removed}` })
@@ -2563,16 +1568,13 @@ function changesToggle(chat, version) {
  */
 function metaParts(chat, version) {
   const request = requestToggle(version);
-  const row = [request, changesToggle(chat, version), loraToggle(version)].filter(Boolean);
+  const loras = loraToggle(version);
+  const row = [request, changesToggle(chat, version), loras].filter(Boolean);
   if (!row.length) return [];
   return [
     el("div", { class: "wpw-meta" }, ...row),
-    request && !view.requestClosed.has(version.id)
-      ? view.recreating?.id === version.id
-        ? recreatePanel(chat, version)
-        : requestPanel(version)
-      : null,
-    view.loras.has(version.id) && loraToggle(version) ? loraPanel(chat, version) : null,
+    request && !view.requestClosed.has(version.id) && requestPanel(chat, version),
+    loras && view.loras.has(version.id) && loraPanel(chat, version),
   ];
 }
 
@@ -2587,27 +1589,29 @@ function requestToggle(version) {
 }
 
 /** What you asked for, the questions and answers on the way, and the images it sent. */
-function requestPanel(version) {
-  const line = (who, text, extra = "") => [
-    el("span", { class: `wpw-who${extra}`, text: who }),
-    el("span", { class: `wpw-said${extra}`, text }),
-  ];
+function requestPanel(chat, version) {
+  if (view.recreating?.id === version.id) return recreatePanel(chat, version);
+  const { text, empty } = requestText(version);
   return el(
     "div",
     { class: "wpw-panel wpw-request" },
     el(
       "div",
       { class: "wpw-said-grid" },
-      ...(version.request
-        ? line("You", version.request)
-        : line("You", "Optimise the prompt", " is-empty")),
-      ...(version.questions ?? []).flatMap((turn) => [
-        ...line("AI", turn.question, " is-question"),
-        ...line("You", turn.answer),
-      ])
+      ...said("You", text, empty ? " is-empty" : ""),
+      ...turnLines(version.questions)
     ),
     stepTurns({ images: version.images })
   );
+}
+
+/** Ctrl+Enter in a field sends what it holds. */
+function onCtrlEnter(send) {
+  return (event) => {
+    if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    send();
+  };
 }
 
 /**
@@ -2617,11 +1621,7 @@ function requestPanel(version) {
  */
 function recreatePanel(chat, version) {
   const editing = view.recreating;
-  const waiting = jobs.has(chat.id)
-    ? "Wait for the write in progress to finish"
-    : chat.pending
-      ? "Answer the question below first"
-      : null;
+  const waiting = waitingFor(chat);
   const send = () => writeAgainNow(chat, version, { replace: false, request: editing.text });
   const input = el("textarea", {
     class: "wpw-recreate-input",
@@ -2633,11 +1633,7 @@ function recreatePanel(chat, version) {
       editing.text = input.value;
       fitRecreate(input);
     },
-    onKeydown: (event) => {
-      if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
-      event.preventDefault();
-      if (!waiting) send();
-    },
+    onKeydown: onCtrlEnter(send),
   });
   const go = button(
     "Recreate",
@@ -2666,7 +1662,7 @@ function fitRecreate(input) {
 
 /** Recreate from the ⋮: the version opens with its request ready to change. */
 function beginRecreate(chat, version) {
-  if (jobs.has(chat.id) || chat.pending) return;
+  if (waitingFor(chat)) return;
   flushEdits();
   view.requestClosed.delete(version.id);
   keepInPlace(version.id, () => {
@@ -2674,10 +1670,7 @@ function beginRecreate(chat, version) {
     view.recreating = { id: version.id, text: version.request ?? "" };
     renderConvo(false);
   });
-  const input = view.recreateInput;
-  if (!input?.isConnected) return;
-  input.focus();
-  input.setSelectionRange(input.value.length, input.value.length);
+  if (view.recreateInput?.isConnected) focusAtEnd(view.recreateInput);
 }
 
 /** Cancel, Esc, or another version opened: the request is shown again as it was. */
@@ -2688,103 +1681,6 @@ function endRecreate() {
     view.recreating = null;
     renderConvo(false);
   });
-}
-
-/** The changes: marked in the text, or side by side when most of it is new. */
-function changesView(chat, version) {
-  const base = versionBase(chat, version);
-  const comparison = compare(version, base.text);
-  if (comparison.stats.rewrite) {
-    const column = (name, text) =>
-      el(
-        "div",
-        { class: "wpw-diff-col" },
-        el("div", { class: "wpw-diff-col-name", text: name }),
-        el("div", { text })
-      );
-    return el(
-      "div",
-      { class: "wpw-diff-cols" },
-      column(base.name, base.text),
-      column(`v${version.n}`, version.text)
-    );
-  }
-  // What was there before sits small above what replaced it, or above a mark where it went.
-  const change = (old, now) =>
-    el(
-      "span",
-      { class: "wpw-diff-change", title: `Was: ${old}` },
-      el("span", { class: "wpw-diff-old", text: old }),
-      now
-        ? el("span", { class: "wpw-diff-add", text: now })
-        : el("span", { class: "wpw-diff-mark" })
-    );
-  // A comma or a dot that went is not worth a label.
-  const worthShowing = (old) => /[\p{L}\p{N}]/u.test(old);
-  const annotated = (parts) => {
-    const out = [];
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
-      if (part.type === "same") out.push(part.text);
-      else if (part.type === "add")
-        out.push(el("span", { class: "wpw-diff-add", text: part.text }));
-      else {
-        const next = parts[i + 1];
-        const old = part.text.trim();
-        if (next?.type === "add") {
-          out.push(
-            worthShowing(old)
-              ? change(old, next.text)
-              : el("span", { class: "wpw-diff-add", text: next.text })
-          );
-          i++;
-        } else if (worthShowing(old)) {
-          out.push(change(old, ""));
-        }
-      }
-    }
-    return out;
-  };
-  const line = (text) => text || " ";
-  comparison.rows ??= diffLines(base.text, version.text);
-  const rows = comparison.rows.map((row) => {
-    if (row.kind === "same")
-      return el("div", { class: "wpw-diff-row", text: line(row.now[0].text) });
-    if (row.kind === "added") {
-      return el("div", { class: "wpw-diff-row is-added", text: line(row.now[0].text) });
-    }
-    if (row.kind === "removed") {
-      return el("div", { class: "wpw-diff-row is-removed", text: line(row.was[0].text) });
-    }
-    const pieces = annotated(row.parts);
-    const hasOld = pieces.some((piece) => piece.classList?.contains("wpw-diff-change"));
-    return el(
-      "div",
-      { class: hasOld ? "wpw-diff-row is-changed has-old" : "wpw-diff-row is-changed" },
-      ...pieces
-    );
-  });
-  const diff = el("div", { class: "wpw-diff" }, ...rows);
-  requestAnimationFrame(() => keepLabelsInside(diff));
-  return diff;
-}
-
-/** A label that would run past the right edge hangs to the left of its change instead. */
-function keepLabelsInside(diff) {
-  if (!diff.isConnected) return;
-  const edge = diff.getBoundingClientRect().right - 8;
-  for (const label of diff.querySelectorAll(".wpw-diff-old")) {
-    if (label.getBoundingClientRect().right > edge) label.classList.add("is-flipped");
-  }
-}
-
-/** A closed row's line: what was asked, or for a hand edit how many words it changed. */
-function rowLine(chat, version) {
-  const text = rowText(version);
-  const base = version.kind === KIND_HAND ? versionBase(chat, version) : null;
-  if (!base) return text;
-  const { stats } = compare(version, base.text);
-  return `${text} · +${stats.added} −${stats.removed}`;
 }
 
 /** Why this version cannot be deleted now: something under way starts from it or its follow-ups. */
@@ -2826,98 +1722,95 @@ function menuItem(name, label, { sub = null, onClick, disabled = false, danger =
  * which asks first in the menu itself.
  */
 function openVersionMenu(chat, version, anchor) {
-  if (view.popover?.versionId === version.id) {
-    closePopover();
-    return;
-  }
-  const n = version.n;
-  const written = version.kind === KIND_WRITTEN;
-  // An answer to a question is typed in the input, so a request cannot go out meanwhile.
-  const waiting = jobs.has(chat.id)
-    ? "Wait for the write in progress to finish"
-    : chat.pending
-      ? "Answer the question below first"
-      : null;
-  const chosen = startValue(chat, draftOf(chat.id).base) === version.id;
-  const followed = hasFollowUps(chat, version.id);
-  const more = branchOf(chat, version.id).length - 1;
-  const blocked = deleteBlock(chat, version);
+  if (closesPopover(version.id)) return;
   const root = el("div", { class: "wpw-pop wpw-vmenu", role: "menu" });
-  const act = (work) => () => {
-    closePopover();
-    work();
+  const draw = (children) => {
+    root.replaceChildren(...children);
+    placeMenu(root, anchor);
   };
-  const rule = () => el("div", { class: "wpw-vmenu-rule" });
+  // Every version made from it goes with it.
+  const more = branchOf(chat, version.id).length - 1;
+  const items = versionItems(chat, version, more, () => draw(confirm));
+  const confirm = confirmItems(chat, version, more, () => draw(items));
+  openPopover(version.id, anchor, root);
+  anchor.classList.add("is-active");
+  draw(items);
+}
 
-  const items = () => [
+/** Under the ⋮, or above it when there is no room below. */
+function placeMenu(root, anchor) {
+  const at = anchor.getBoundingClientRect();
+  const box = root.getBoundingClientRect();
+  const below = at.bottom + 4 + box.height <= window.innerHeight - 8;
+  root.style.top = `${below ? at.bottom + 4 : Math.max(8, at.top - 4 - box.height)}px`;
+  root.style.left = `${Math.max(8, Math.min(at.right - box.width, window.innerWidth - box.width - 8))}px`;
+}
+
+function versionItems(chat, version, more, onDelete) {
+  const n = version.n;
+  const chosen = chosenStart(chat) === version.id;
+  const blocked = deleteBlock(chat, version);
+  const rule = () => el("div", { class: "wpw-vmenu-rule" });
+  return [
     menuItem("pi-info-circle", "Generation info", {
       sub: "Request, prompts, model, cost and thinking",
-      onClick: act(() => openInfo(chat, version)),
+      onClick: thenClose(() => openInfo(chat, version)),
     }),
     menuItem(chosen ? "pi-check" : "pi-pencil", chosen ? "Used as input" : "Use as input", {
-      sub: chosen
-        ? `Your next request edits v${n}`
-        : `Your next request edits v${n}. Sends nothing`,
+      sub: `Your next request edits v${n}${chosen ? "" : ". Sends nothing"}`,
       disabled: chosen,
-      onClick: act(() => continueFrom(chat, version)),
+      onClick: thenClose(() => continueFrom(chat, version)),
     }),
-    written && rule(),
-    written &&
-      menuItem("pi-refresh", "Retry", {
-        sub:
-          waiting ??
-          (followed
-            ? `Versions were made from v${n}: use Recreate`
-            : `Write it again and replace v${n}`),
-        disabled: !!waiting || followed,
-        onClick: act(() => writeAgainNow(chat, version, { replace: true })),
-      }),
-    written &&
-      menuItem("pi-clone", "Recreate", {
-        sub: waiting ?? `Change the request if you like, then a new version. v${n} stays`,
-        disabled: !!waiting,
-        onClick: act(() => beginRecreate(chat, version)),
-      }),
+    ...(version.kind === KIND_WRITTEN ? [rule(), ...writeAgainItems(chat, version)] : []),
     rule(),
     menuItem("pi-trash", `Delete v${n}`, {
       sub: blocked ?? (more ? `With the ${versionsWord(more)} made from it` : "Asks first"),
       disabled: !!blocked,
       danger: true,
-      onClick: () => draw(confirm),
+      onClick: onDelete,
     }),
   ];
-  const confirm = () => [
+}
+
+function writeAgainItems(chat, version) {
+  const n = version.n;
+  const waiting = waitingFor(chat);
+  const followed = hasFollowUps(chat, version.id);
+  const retrySub = followed
+    ? `Versions were made from v${n}: use Recreate`
+    : `Write it again and replace v${n}`;
+  return [
+    menuItem("pi-refresh", "Retry", {
+      sub: waiting ?? retrySub,
+      disabled: !!waiting || followed,
+      onClick: thenClose(() => writeAgainNow(chat, version, { replace: true })),
+    }),
+    menuItem("pi-clone", "Recreate", {
+      sub: waiting ?? `Change the request if you like, then a new version. v${n} stays`,
+      disabled: !!waiting,
+      onClick: thenClose(() => beginRecreate(chat, version)),
+    }),
+  ];
+}
+
+function confirmItems(chat, version, more, onKeep) {
+  const what = more ? `v${version.n} and the ${versionsWord(more)} made from it` : `v${version.n}`;
+  return [
     el("div", {
       class: "wpw-vmenu-confirm",
-      text: `${more ? `Delete v${n} and the ${versionsWord(more)} made from it?` : `Delete v${n}?`} This cannot be undone.`,
+      text: `Delete ${what}? This cannot be undone.`,
     }),
     el(
       "div",
       { class: "wpw-vmenu-buttons" },
-      button("Keep", () => draw(items)),
+      button("Keep", onKeep),
       button(
         "Delete",
-        act(() => removeVersion(chat, version)),
+        thenClose(() => removeVersion(chat, version)),
         "wpw-btn wpw-danger"
       )
     ),
   ];
-  // Under the ⋮, or above it when there is no room below.
-  const place = () => {
-    const at = anchor.getBoundingClientRect();
-    const box = root.getBoundingClientRect();
-    const below = at.bottom + 4 + box.height <= window.innerHeight - 8;
-    root.style.top = `${below ? at.bottom + 4 : Math.max(8, at.top - 4 - box.height)}px`;
-    root.style.left = `${Math.max(8, Math.min(at.right - box.width, window.innerWidth - box.width - 8))}px`;
-  };
-  const draw = (make) => {
-    root.replaceChildren(...make().filter(Boolean));
-    place();
-  };
-  openPopover(anchor, root);
-  view.popover.versionId = version.id;
-  anchor.classList.add("is-active");
-  draw(items);
 }
 
 /** The open version: the one you opened, else the newest; none once you closed it. */
@@ -2925,8 +1818,11 @@ const NONE_OPEN = "none";
 
 function openVersionId(chat) {
   if (view.open === NONE_OPEN) return null;
-  if (view.open && chat.versions.some((v) => v.id === view.open)) return view.open;
-  return chat.versions.at(-1)?.id ?? null;
+  return versionOf(chat, view.open)?.id ?? chat.versions.at(-1)?.id ?? null;
+}
+
+function cardOf(id) {
+  return view?.convo.querySelector(`.wpw-card[data-id="${CSS.escape(id)}"]`);
 }
 
 /**
@@ -2934,9 +1830,7 @@ function openVersionId(chat) {
  * screen: the conversation scrolls by what moved above it.
  */
 function keepInPlace(id, change) {
-  const top = () =>
-    view?.convo.querySelector(`.wpw-card[data-id="${CSS.escape(id)}"]`)?.getBoundingClientRect()
-      .top;
+  const top = () => cardOf(id)?.getBoundingClientRect().top;
   const before = top();
   change();
   const after = top();
@@ -2962,7 +1856,6 @@ function toggleOpen(chat, version) {
  */
 function versionCard(chat, version, newest, keep) {
   const written = version.kind === KIND_WRITTEN;
-  const open = openVersionId(chat) === version.id;
   const menu = iconButton(
     "pi-ellipsis-v",
     (event) => {
@@ -2981,59 +1874,39 @@ function versionCard(chat, version, newest, keep) {
   });
   head.classList.add("is-toggle");
   head.addEventListener("click", () => toggleOpen(chat, version));
-  if (!open) return el("div", { class: "wpw-card", "data-id": version.id }, head);
-
-  let body;
-  if (view.changes.has(version.id) && versionBase(chat, version)) {
-    body = changesView(chat, version);
-  } else if (newest) {
-    const entry = { chat, version, editor: null };
-    body = el("textarea", {
-      class: "wpw-editor",
-      value: version.text,
-      spellcheck: false,
-      onInput: () => fitEditor(body),
-      onBlur: () => saveEdit(entry),
-    });
-    entry.editor = body;
-    view.editors.push(entry);
-  } else {
-    body = el("div", { class: "wpw-text", text: version.text });
+  if (openVersionId(chat) !== version.id) {
+    return el("div", { class: "wpw-card", "data-id": version.id }, head);
   }
   return el(
     "div",
     { class: "wpw-card is-open", "data-id": version.id },
     head,
     ...metaParts(chat, version),
-    body,
+    cardText(chat, version, newest),
     el("div", { class: "wpw-actions is-block" }, sendButton(version))
   );
 }
 
-// The card of what is not a version yet: a write in progress, a question or a failure.
-const NEXT = "next";
-const LANE = 14;
-// The first lane's centre, from the left edge of the lanes.
-const GRAPH_EDGE = 8;
-// The column of fold controls, left of the lanes.
-const FOLD_COLUMN = 20;
-const CONVO_WIDTH = 780;
-const SVG_NS = "http://www.w3.org/2000/svg";
-
-function svgEl(tag, attrs = {}) {
-  const node = document.createElementNS(SVG_NS, tag);
-  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
-  return node;
+/** The prompt of an open card: its changes, a field to type in for the newest, or the text. */
+function cardText(chat, version, newest) {
+  if (view.changes.has(version.id) && versionBase(chat, version)) return changesView(chat, version);
+  if (!newest) return el("div", { class: "wpw-text", text: version.text });
+  const editor = el("textarea", {
+    class: "wpw-editor",
+    value: version.text,
+    spellcheck: false,
+    onInput: () => fitEditor(editor),
+    onBlur: () => saveEdit(entry),
+  });
+  const entry = { chat, version, editor };
+  view.editors.push(entry);
+  return editor;
 }
 
 function renderConvo(stick) {
   flushEdits();
   const chat = currentChat();
-  // Drawn again while you type in Recreate's field, the field keeps the caret.
-  const typing =
-    document.activeElement === view.recreateInput
-      ? [view.recreateInput.selectionStart, view.recreateInput.selectionEnd]
-      : null;
+  const caret = recreateCaret();
   view.recreateInput = null;
   view.editors = [];
   view.live = null;
@@ -3044,123 +1917,148 @@ function renderConvo(stick) {
     return;
   }
   refreshTargets();
+  const entries = historyEntries(chat);
+  const top = view.convo.scrollTop;
+  if (entries.length) showHistory(chat, entries);
+  else showEmptyHint();
+  for (const { editor } of view.editors) fitEditor(editor);
+  restoreRecreate(caret);
+  updateGraph();
+  view.convo.scrollTop = stick ? view.convo.scrollHeight : top;
+}
+
+/** Drawn again while you type in Recreate's field, the field keeps the caret. */
+function recreateCaret() {
+  const field = view.recreateInput;
+  return document.activeElement === field ? [field.selectionStart, field.selectionEnd] : null;
+}
+
+function restoreRecreate(caret) {
+  const field = view.recreateInput;
+  if (!field?.isConnected) return;
+  fitRecreate(field);
+  if (!caret) return;
+  field.focus({ preventScroll: true });
+  field.setSelectionRange(...caret);
+}
+
+function showHistory(chat, entries) {
+  const svg = svgEl("svg", { class: "wpw-graph", "aria-hidden": "true" });
+  const history = el(
+    "div",
+    { class: "wpw-history" },
+    svg,
+    ...entries.map((e) => e.toggle),
+    ...entries.map((e) => e.card)
+  );
+  view.graph = { chat, entries, history, svg };
+  view.convo.replaceChildren(history);
+  view.graphWatch.observe(history);
+}
+
+function showEmptyHint() {
+  view.convo.replaceChildren(
+    el("div", {
+      class: "wpw-hint",
+      text: "Describe the prompt you want. To change the prompt that is in the node, choose Edit current prompt below.",
+    })
+  );
+  alignComposer();
+}
+
+/**
+ * The cards from top to bottom, as {id, baseId, kind, card, toggle}: the
+ * versions no fold hides, then what is not a version yet.
+ */
+function historyEntries(chat) {
   const job = jobs.get(chat.id);
-  const failure = shownFailure(chat);
   const newest = chat.versions.at(-1);
-  // Folding never hides where you are working: the newest version, the one the next
-  // request edits, what a write, question or failure starts from, and their paths.
-  const keep = keptPaths(chat, [
-    newest?.id,
-    startValue(chat, draftOf(chat.id).base),
-    job?.baseId,
-    job?.replaceId,
-    chat.pending?.baseId,
-    chat.pending?.replaceId,
-    failure?.baseId,
-    failure?.replaceId,
-  ]);
-  // A Retry writes in the place of the version it writes over.
-  const inPlace = job?.replaceId ?? null;
-  const entries = visibleVersions(chat, keep).map((version) => ({
-    id: version.id,
-    baseId: version.baseId,
-    kind: version.id === inPlace ? NEXT : version.kind,
-    card:
-      version.id === inPlace
+  const keep = neverFolded(chat, job);
+  const entries = visibleVersions(chat, keep).map((version) => {
+    // A Retry writes in the place of the version it writes over.
+    const writing = version.id === job?.replaceId;
+    return {
+      id: version.id,
+      baseId: version.baseId,
+      kind: writing ? NEXT : version.kind,
+      card: writing
         ? liveCard(chat, job, `v${version.n}`)
         : versionCard(chat, version, version === newest, keep),
-    toggle: foldToggle(chat, version, keep),
-  }));
-  const coming = (baseId, card) => entries.push({ id: NEXT, baseId, kind: NEXT, card });
-  const next = `v${nextVersionNumber(chat)}`;
-  // What a failed Retry would have written over: its number, not a new one.
-  const failedOver = chat.versions.find((v) => v.id === failure?.replaceId);
-  if (job) {
-    if (!entries.some((entry) => entry.id === inPlace))
-      coming(job.baseId, liveCard(chat, job, next));
-  } else if (failure) {
-    coming(
-      failure.baseId,
-      el(
-        "div",
-        { class: "wpw-card is-open is-error" },
-        cardHead({
-          label: failedOver ? `v${failedOver.n}` : next,
-          ...(failedOver?.title ? { text: failedOver.title } : requestText(failure)),
-          status: el("span", {
-            class: "wpw-status",
-            text: failedOver && failure.message !== STOPPED ? "Retry failed" : failedText(failure),
-          }),
-          rewind: rewindButton(() => rewindFailure(chat), REWIND_TITLE, true),
-        }),
-        stepTurns(failure),
-        el("div", { class: "wpw-error-text", text: failure.message }),
-        el(
-          "div",
-          { class: "wpw-actions is-block" },
-          labelledButton(
-            "pi-refresh",
-            "Retry",
-            () => launch(chat, retrySpec(chat, failure), { retry: true }),
-            "wpw-btn wpw-primary"
-          )
-        )
-      )
-    );
-  } else if (chat.pending) {
-    coming(
-      chat.pending.baseId,
-      el(
-        "div",
-        { class: "wpw-card is-open is-question" },
-        cardHead({
-          label: next,
-          ...requestText(chat.pending),
-          status: el("span", { class: "wpw-status", text: "Waiting for your answer" }),
-          rewind: rewindButton(() => rewindQuestion(chat), REWIND_TITLE, true),
-        }),
-        stepTurns(chat.pending, chat.pending.question),
-        el("div", {
-          class: "wpw-hint-line",
-          text: "Answer in the input below, or take your request back with the undo arrow.",
-        })
-      )
-    );
-  }
+      toggle: foldToggle(chat, version, keep),
+    };
+  });
+  const coming = entries.some((entry) => entry.kind === NEXT) ? null : comingStep(chat, job);
+  if (coming) entries.push({ id: NEXT, kind: NEXT, ...coming });
+  return entries;
+}
 
-  const top = view.convo.scrollTop;
-  if (entries.length) {
-    const svg = svgEl("svg", { class: "wpw-graph", "aria-hidden": "true" });
-    const history = el(
+/**
+ * Folding never hides where you are working: the newest version, the one the next
+ * request edits, what a write, question or failure starts from, and their paths.
+ */
+function neverFolded(chat, job) {
+  const steps = [job, chat.pending, shownFailure(chat)];
+  return keptPaths(chat, [
+    chat.versions.at(-1)?.id,
+    chosenStart(chat),
+    ...steps.flatMap((step) => [step?.baseId, step?.replaceId]),
+  ]);
+}
+
+/** The write in progress, failure or question under the versions: where it starts and its card. */
+function comingStep(chat, job) {
+  const label = `v${nextVersionNumber(chat)}`;
+  if (job) return { baseId: job.baseId, card: liveCard(chat, job, label) };
+  const failure = shownFailure(chat);
+  if (failure) return { baseId: failure.baseId, card: failureCard(chat, failure, label) };
+  if (chat.pending) return { baseId: chat.pending.baseId, card: questionCard(chat, label) };
+  return null;
+}
+
+function failureCard(chat, failure, label) {
+  // What a failed Retry would have written over: its number, not a new one.
+  const over = versionOf(chat, failure.replaceId);
+  const status = over && failure.message !== STOPPED ? "Retry failed" : failedText(failure);
+  return el(
+    "div",
+    { class: "wpw-card is-open is-error" },
+    cardHead({
+      label: over ? `v${over.n}` : label,
+      ...(over?.title ? { text: over.title } : requestText(failure)),
+      status: el("span", { class: "wpw-status", text: status }),
+      rewind: rewindButton(() => rewindFailure(chat)),
+    }),
+    stepTurns(failure),
+    el("div", { class: "wpw-error-text", text: failure.message }),
+    el(
       "div",
-      { class: "wpw-history" },
-      svg,
-      ...entries.map((e) => e.toggle),
-      ...entries.map((e) => e.card)
-    );
-    view.graph = { chat, entries, history, svg };
-    view.convo.replaceChildren(history);
-    view.graphWatch.observe(history);
-  } else {
-    view.convo.replaceChildren(
-      el("div", {
-        class: "wpw-hint",
-        text: "Describe the prompt you want. To change the prompt that is in the node, choose Edit current prompt below.",
-      })
-    );
-    alignComposer();
-  }
-  for (const { editor } of view.editors) fitEditor(editor);
-  const field = view.recreateInput;
-  if (field?.isConnected) {
-    fitRecreate(field);
-    if (typing) {
-      field.focus({ preventScroll: true });
-      field.setSelectionRange(...typing);
-    }
-  }
-  drawGraph();
-  view.convo.scrollTop = stick ? view.convo.scrollHeight : top;
+      { class: "wpw-actions is-block" },
+      labelledButton(
+        "pi-refresh",
+        "Retry",
+        () => launch(chat, retrySpec(chat, failure), { retry: true }),
+        "wpw-btn wpw-primary"
+      )
+    )
+  );
+}
+
+function questionCard(chat, label) {
+  return el(
+    "div",
+    { class: "wpw-card is-open is-question" },
+    cardHead({
+      label,
+      ...requestText(chat.pending),
+      status: el("span", { class: "wpw-status", text: "Waiting for your answer" }),
+      rewind: rewindButton(() => rewindQuestion(chat)),
+    }),
+    stepTurns(chat.pending, chat.pending.question),
+    el("div", {
+      class: "wpw-hint-line",
+      text: "Answer in the input below, or take your request back with the undo arrow.",
+    })
+  );
 }
 
 let graphFrame = null;
@@ -3169,82 +2067,16 @@ let graphFrame = null;
 function scheduleGraph() {
   graphFrame ??= requestAnimationFrame(() => {
     graphFrame = null;
-    drawGraph();
+    updateGraph();
   });
 }
 
-/**
- * The graph beside the cards, measured from where their first lines are now:
- * a dot per version (filled: written, hollow: by hand, square: from the node),
- * a line to each version made from it, and the next request's version and its
- * path back to the start in the accent colour.
- */
-function drawGraph() {
+function updateGraph() {
   const graph = view?.graph;
   if (!graph?.history.isConnected) return;
-  const { chat, entries, history, svg } = graph;
-  const layout = historyLayout(entries);
-  // The fold controls get a column of their own, left of the lanes.
-  const folds = entries.some((e) => e.toggle) ? FOLD_COLUMN : 0;
-  const width = folds + GRAPH_EDGE * 2 + Math.max(0, layout.lanes - 1) * LANE;
-  history.style.paddingLeft = `${width + 6}px`;
-  history.style.maxWidth = `${CONVO_WIDTH + width + 6}px`;
-  const box = history.getBoundingClientRect();
-  // At the middle of a card's first line, which an open card's request may run past.
-  const ys = entries.map(({ card }) => {
-    const rect = (card.querySelector(".wpw-card-head") ?? card).getBoundingClientRect();
-    return rect.top - box.top + Math.min(rect.height / 2, HEAD_LINE / 2);
-  });
-  entries.forEach(({ toggle }, i) => {
-    if (toggle) toggle.style.top = `${ys[i] - 8}px`;
-  });
-  const x = (lane) => folds + GRAPH_EDGE + lane * LANE;
-  const chosen = startValue(chat, draftOf(chat.id).base);
-  const path = pathTo(chat, chosen);
-  svg.setAttribute("width", String(width));
-  svg.setAttribute("height", String(box.height));
-  const edges = [];
-  const dots = [];
-  layout.rows.forEach((row, i) => {
-    const kind = entries[i].kind;
-    const mark = kind === NEXT ? " is-next" : path.has(row.id) ? " is-path" : "";
-    const cx = x(row.lane);
-    const cy = ys[i];
-    if (row.parentRow != null) {
-      const x1 = x(layout.rows[row.parentRow].lane);
-      const y1 = ys[row.parentRow];
-      const d =
-        x1 === cx ? `M${x1} ${y1}V${cy}` : `M${x1} ${y1}Q${cx} ${y1} ${cx} ${y1 + LANE}V${cy}`;
-      edges.push(svgEl("path", { class: `wpw-edge${mark}`, d }));
-    }
-    const cls = `wpw-node${mark}${kind === KIND_HAND ? " is-hand" : ""}`;
-    const dot =
-      kind === KIND_NODE
-        ? svgEl("rect", { class: cls, x: cx - 4, y: cy - 4, width: 8, height: 8, rx: 1.5 })
-        : svgEl("circle", { class: cls, cx, cy, r: 4.5 });
-    const version = kind === NEXT ? null : chat.versions.find((v) => v.id === row.id);
-    if (!version) {
-      dots.push(dot);
-      return;
-    }
-    // A version's dot chooses it as the input of the next request; the chosen one has a ring.
-    const pick = svgEl("g", { class: `wpw-pick${row.id === chosen ? " is-chosen" : ""}` });
-    const tip = svgEl("title");
-    tip.textContent =
-      row.id === chosen
-        ? `v${version.n} is the input: your next request edits it`
-        : `Use v${version.n} as the input of your next request`;
-    pick.append(
-      tip,
-      svgEl("circle", { class: "wpw-ring", cx, cy, r: 8 }),
-      dot,
-      svgEl("circle", { class: "wpw-hit", cx, cy, r: 10 })
-    );
-    pick.addEventListener("click", () => continueFrom(chat, version));
-    dots.push(pick);
-  });
-  svg.replaceChildren(...edges, ...dots);
-  alignComposer(width + 6);
+  const { chat } = graph;
+  const gutter = drawGraph(graph, chosenStart(chat), (version) => continueFrom(chat, version));
+  alignComposer(gutter);
 }
 
 /**
@@ -3275,9 +2107,9 @@ function chip(className, children, onClear, clearTitle) {
 }
 
 /** The options are rebuilt only when they change, so a re-render cannot close an open list. */
-function renderStart(chat, draft) {
+function renderStart(chat) {
   // One version on offer: the chosen one. Another is chosen by its dot in the graph.
-  const options = startOptions(chat, targetNow()?.label, draft.base);
+  const options = startOptions(chat, targetNow()?.label, draftOf(chat.id).base);
   const key = options.map((option) => `${option.value}\t${option.label}`).join("\n");
   if (view.start.dataset.options !== key) {
     view.start.dataset.options = key;
@@ -3285,7 +2117,7 @@ function renderStart(chat, draft) {
       ...options.map((option) => el("option", { value: option.value, text: option.label }))
     );
   }
-  view.start.value = startValue(chat, draft.base);
+  view.start.value = chosenStart(chat);
   view.startIcon.className = `pi ${view.start.value === NEW_PROMPT ? "pi-sparkles" : "pi-pencil"}`;
   // The graph lights up the chosen version and its path.
   scheduleGraph();
@@ -3297,15 +2129,13 @@ function chooseStart() {
   const value = view.start.value;
   draftOf(chat.id).base = value;
   // A version picked from under a fold stays shown after the next pick too.
-  const folded =
-    chat.versions.some((v) => v.id === value) && !visibleVersions(chat).some((v) => v.id === value);
-  if (folded) {
+  if (versionOf(chat, value) && !visibleVersions(chat).some((v) => v.id === value)) {
     unfoldTo(chat, value);
     save();
   }
   // What folding keeps shown follows the choice.
   renderConvo(false);
-  renderStart(chat, draftOf(chat.id));
+  renderStart(chat);
 }
 
 function renderChips() {
@@ -3318,30 +2148,27 @@ function renderChips() {
   const draft = draftOf(chat.id);
   // An answer goes with the request's own images and starting point.
   const answering = !!chat.pending;
-  const images = answering
-    ? []
-    : draft.images.map((name) =>
-        chip(
-          "",
-          [el("img", { src: thumbUrl(name), alt: "", title: name })],
-          () => {
-            draft.images = draft.images.filter((other) => other !== name);
-            renderChips();
-          },
-          "Remove this image"
-        )
-      );
-  const uploading = draft.uploading > 0 ? [chip("", ["Uploading…"])] : [];
-  renderStart(chat, draft);
-  view.attached.replaceChildren(...images, ...uploading);
-  const answeringChip = chip("is-base", [icon("pi-question-circle"), "Answering the question"]);
-  const tools = [
-    !answering && view.attach,
-    answering ? answeringChip : view.startChip,
-    view.loraScope,
-  ];
-  view.toolsLeft.replaceChildren(...tools.filter(Boolean));
+  const images = answering ? [] : draft.images.map((name) => imageChip(draft, name));
+  if (draft.uploading > 0) images.push(chip("", ["Uploading…"]));
+  renderStart(chat);
+  view.attached.replaceChildren(...images);
+  const tools = answering
+    ? [chip("is-base", [icon("pi-question-circle"), "Answering the question"])]
+    : [view.attach, view.startChip];
+  view.toolsLeft.replaceChildren(...tools, view.loraScope);
   renderLoraScope();
+}
+
+function imageChip(draft, name) {
+  return chip(
+    "",
+    [el("img", { src: thumbUrl(name), alt: "", title: name })],
+    () => {
+      draft.images = draft.images.filter((other) => other !== name);
+      renderChips();
+    },
+    "Remove this image"
+  );
 }
 
 const LORA_SCOPE_TITLES = {
@@ -3352,11 +2179,10 @@ const LORA_SCOPE_TITLES = {
 
 function drawLoraScope(counts) {
   const shown = loraScopeCounts(counts);
-  const names = { off: "Off", list: "List", all: "All" };
   const scope = loraScope();
   for (const [key, control] of view.loraScopeButtons) {
     const count = key === "off" ? [] : [el("span", { class: "wpw-seg-count", text: shown[key] })];
-    control.replaceChildren(names[key], ...count);
+    control.replaceChildren(LORA_SCOPE_NAMES[key], ...count);
     control.title = LORA_SCOPE_TITLES[key];
     control.classList.toggle("is-on", key === scope);
   }
@@ -3464,7 +2290,7 @@ function flushEdits() {
 function current(chat, version) {
   let id = version.id;
   while (view?.successor.has(id)) id = view.successor.get(id);
-  return chat.versions.find((v) => v.id === id) ?? version;
+  return versionOf(chat, id) ?? version;
 }
 
 // Whether a mouse button or a finger is down, anywhere.
@@ -3486,6 +2312,11 @@ function renderAfterPress() {
 
 // --- What the controls do ------------------------------------------------------
 
+/** Nothing was written in this chat, asked or answered. */
+function isEmptyChat(chat) {
+  return !chat.versions.length && !chat.pending && !chat.failure && !jobs.has(chat.id);
+}
+
 /**
  * A chat that has written nothing and holds nothing typed is for the node the
  * Prompt Writer was opened from, as New chat would make it. One that has a
@@ -3493,16 +2324,10 @@ function renderAfterPress() {
  */
 function followOpenedNode(chat) {
   const draft = drafts.get(chat.id);
-  const untouched =
-    !chat.versions.length &&
-    !chat.pending &&
-    !chat.failure &&
-    !jobs.has(chat.id) &&
-    !chat.seedPrompt &&
-    !draft?.text?.trim() &&
-    !draft?.images?.length;
+  const holdsDraft = chat.seedPrompt || draft?.text?.trim() || draft?.images?.length;
+  if (!isEmptyChat(chat) || holdsDraft) return;
   const label = labelOfNode(view.promptNode);
-  if (!untouched || !label || chat.targetLabel === label) return;
+  if (!label || chat.targetLabel === label) return;
   chat.targetLabel = label;
   save();
 }
@@ -3515,7 +2340,7 @@ function selectChat(id) {
   view.open = null;
   view.recreating = null;
   closeInfo();
-  const chosen = store.chats.find((chat) => chat.id === id);
+  const chosen = currentChat();
   if (chosen) followOpenedNode(chosen);
   markSeen(id);
   takeEarlyText(id);
@@ -3523,10 +2348,7 @@ function selectChat(id) {
   growInput();
   renderTitle();
   renderRail();
-  renderConvo(true);
-  renderChips();
-  renderSend();
-  renderNote();
+  renderChat(true);
 }
 
 /**
@@ -3535,9 +2357,7 @@ function selectChat(id) {
  * written for that node.
  */
 function reusableChat(label) {
-  const empty = sortedChats(store).filter(
-    (chat) => !chat.versions.length && !chat.pending && !jobs.has(chat.id) && !chat.failure
-  );
+  const empty = sortedChats(store).filter(isEmptyChat);
   const untouched = (chat) => {
     const draft = drafts.get(chat.id);
     return !chat.seedPrompt && !draft?.text && !draft?.images.length && !draft?.uploading;
@@ -3567,14 +2387,8 @@ function removeChat(chat) {
   deleteChat(store, chat.id, Date.now());
   save();
   view.confirmDelete = null;
-  if (view.chatId !== chat.id) {
-    renderRail();
-    return;
-  }
-  view.editors = [];
-  const next = sortedChats(store)[0];
-  if (next) selectChat(next.id);
-  else newChat();
+  if (view.chatId === chat.id) openNextChat();
+  else renderRail();
 }
 
 /**
@@ -3618,16 +2432,12 @@ function removeVersion(chat, version) {
   renderChips();
 }
 
-function targetNow() {
-  return view.targets[targetIndex()] ?? null;
-}
-
 function useVersion(pressed) {
   flushEdits();
   const chat = currentChat();
   const version = chat ? current(chat, pressed) : pressed;
   const target = targetNow();
-  const widget = target?.node?.widgets?.find((w) => w.name === TEXT_WIDGET);
+  const widget = targetWidget(TEXT_WIDGET);
   if (!widget) {
     setNote(view.chatId, "That node has no text box to write into.", true);
     return;
@@ -3673,37 +2483,19 @@ function setVersionText(version, text) {
 function toggleSuggestion(chat, version, suggestion, { keepText = false } = {}) {
   flushEdits();
   refreshTargets();
-  const target = targetNow();
   const widgets = targetLoraWidgets();
   if (!widgets.length) {
     setNote(chat.id, "That node has no LoRA list to add to.", true);
     return;
   }
-  const { tag, strength, triggers } = suggestion;
-  const holder = widgets.find((w) => isLoraListed(w.value, tag));
-  if (holder) {
-    // Text this added goes away again; a line that was already there is only switched off.
-    const value = String(holder.value ?? "");
-    const next =
-      suggestion.addedHow === "appended" ? removeLoraTag(value, tag) : disableLoraTag(value, tag);
-    writeLoraList(target.node, holder, next);
-    delete suggestion.addedHow;
-  } else {
-    const off = widgets
-      .map((w) => ({ w, next: enableLoraTag(w.value, tag) }))
-      .find((item) => item.next !== null);
-    if (off) {
-      writeLoraList(target.node, off.w, off.next);
-      suggestion.addedHow = "enabled";
-    } else {
-      writeLoraList(target.node, widgets[0], appendLoraTag(widgets[0].value, tag, strength));
-      suggestion.addedHow = "appended";
-    }
-  }
+  const { node } = targetNow();
+  const holder = widgets.find((w) => isLoraListed(w.value, suggestion.tag));
+  if (holder) switchLoraOff(node, holder, suggestion);
+  else switchLoraOn(node, widgets, suggestion);
   if (!keepText) {
     // Into the hand edit typing made of this version, if it made one.
     const into = current(chat, version);
-    const text = (holder ? removeTriggerLine : addTriggerLine)(into.text, triggers);
+    const text = (holder ? removeTriggerLine : addTriggerLine)(into.text, suggestion.triggers);
     if (text !== into.text) setVersionText(into, text);
   }
   save();
@@ -3711,6 +2503,27 @@ function toggleSuggestion(chat, version, suggestion, { keepText = false } = {}) 
   checkpoint();
   renderConvo(false);
   renderChips();
+}
+
+/** Text this added goes away again; a line that was already there is only switched off. */
+function switchLoraOff(node, widget, suggestion) {
+  const takeOut = suggestion.addedHow === "appended" ? removeLoraTag : disableLoraTag;
+  writeLoraList(node, widget, takeOut(String(widget.value ?? ""), suggestion.tag));
+  delete suggestion.addedHow;
+}
+
+/** A line that is there but switched off is switched on, in whichever list; else a new line. */
+function switchLoraOn(node, widgets, suggestion) {
+  const { tag, strength } = suggestion;
+  for (const widget of widgets) {
+    const enabled = enableLoraTag(widget.value, tag);
+    if (enabled === null) continue;
+    writeLoraList(node, widget, enabled);
+    suggestion.addedHow = "enabled";
+    return;
+  }
+  writeLoraList(node, widgets[0], appendLoraTag(widgets[0].value, tag, strength));
+  suggestion.addedHow = "appended";
 }
 
 function beginRename() {
@@ -3747,295 +2560,42 @@ function beginRename() {
 
 function closePopover() {
   if (!view?.popover) return;
-  view.popover.anchor?.classList.remove("is-active");
+  view.popover.anchor.classList.remove("is-active");
   view.popover.root.remove();
   view.popover = null;
-  view.model = view.prompts = null;
 }
 
-function openPopover(anchor, root) {
+/** `key` says whose it is: the control that opened it may be drawn anew meanwhile. */
+function openPopover(key, anchor, root) {
   closePopover();
-  view.popover = { anchor, root };
+  view.popover = { key, anchor, root };
   view.modal.append(root);
 }
 
-let peekRun = 0;
-
-/** Show the selected system prompt, read-only, under its field in the settings. */
-async function showPeek(panel) {
-  panel.peek?.remove();
-  const name = view.prompts?.value ?? "";
-  const text = el("div", { class: "wpw-peek-text", text: "Loading…" });
-  panel.peek = text;
-  panel.promptRow.after(text);
-  const run = ++peekRun;
-  let out;
-  try {
-    out = await getJson(`/warp-studio/llm/system_prompt?name=${encodeURIComponent(name)}`);
-  } catch (error) {
-    out = { error: String(error?.message ?? error) };
-  }
-  if (run !== peekRun) return;
-  text.textContent = out?.error ?? out?.text ?? "";
+/** A press on the control of the open pop-over closes it. True when it did. */
+function closesPopover(key) {
+  if (view.popover?.key !== key) return false;
+  closePopover();
+  return true;
 }
 
-function togglePeek(panel) {
-  if (!panel.peek) {
-    showPeek(panel);
-    return;
-  }
-  panel.peek.remove();
-  panel.peek = null;
-}
-
-/** The model list opens under the model field: type to filter, Enter takes the first. */
-function toggleModels(panel) {
-  if (panel.models) {
-    panel.models.remove();
-    panel.models = null;
-    return;
-  }
-  const options = el("div", { class: "wpw-options" });
-  const current = String(getSetting(SETTING_MODEL, ""));
-  const matches = () => {
-    const terms = filter.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return lists.models.filter((model) => {
-      const hay = `${modelLabel(model)} ${model.id}`.toLowerCase();
-      return terms.every((term) => hay.includes(term));
-    });
-  };
-  const choose = (model) => {
-    setSetting(SETTING_MODEL, model.id);
-    toggleModels(panel);
-    renderModelButton();
-    view.model?.focus();
-  };
-  const draw = () => {
-    const rows = matches().map((model) =>
-      el(
-        "button",
-        {
-          type: "button",
-          class: `wpw-option${model.id === current ? " is-current" : ""}`,
-          title: model.id,
-          onClick: () => choose(model),
-        },
-        el("span", { class: "wpw-option-name", text: model.name || model.id }),
-        el("span", { class: "wpw-option-price", text: modelPrice(model) }),
-        model.vision && icon("pi-eye")
-      )
-    );
-    if (rows.length) options.replaceChildren(...rows);
-    else options.replaceChildren(el("div", { class: "wpw-none", text: "No model matches." }));
-  };
-  const filter = el("input", {
-    class: "wpw-field wpw-filter",
-    type: "search",
-    placeholder: `Filter ${lists.models.length} models`,
-    onInput: draw,
-    onKeydown: (event) => {
-      if (event.key !== "Enter") return;
-      const first = matches()[0];
-      if (first) choose(first);
-    },
-  });
-  panel.models = el("div", { class: "wpw-models" }, filter, options);
-  panel.modelRow.after(panel.models);
-  draw();
-  filter.focus();
-  options.querySelector(".is-current")?.scrollIntoView({ block: "center" });
-}
-
-async function refreshKeyState(state) {
-  const out = await getJson(
-    `/warp-studio/llm/key_status?base_url=${encodeURIComponent(baseUrl())}`
-  ).catch((error) => ({ error: String(error?.message ?? error) }));
-  if (out?.error) {
-    state.textContent = out.error;
-    state.className = "wpw-key-state";
-    return;
-  }
-  state.textContent = out.set ? "Key set" : "No key set";
-  state.title = out.set && out.source ? `From ${out.source}` : "";
-  state.className = `wpw-key-state${out.set ? " is-set" : ""}`;
-}
-
-/** One row of the settings: a name, and what sets it. */
-function settingRow(name, ...controls) {
-  return el(
-    "div",
-    { class: "wpw-set" },
-    el("span", { class: "wpw-set-name", text: name }),
-    el("div", { class: "wpw-set-control" }, ...controls)
-  );
-}
-
-/** Everything that is set once and then left alone: the model, the system prompt, the server. */
-function toggleGear() {
-  if (view.popover?.anchor === view.gear) {
+/** What a menu's item does: the menu closes, then its work. */
+function thenClose(work) {
+  return () => {
     closePopover();
-    return;
-  }
-  const panel = { models: null, peek: null };
-  const state = el("div", { class: "wpw-key-state" });
-  const model = el("button", {
-    type: "button",
-    class: "wpw-field wpw-combo",
-    onClick: () => toggleModels(panel),
-  });
-  const prompts = el("select", {
-    class: "wpw-field wpw-prompts",
-    onChange: () => {
-      setSetting(SETTING_SYSTEM_PROMPT, prompts.value);
-      if (panel.peek) showPeek(panel);
-    },
-  });
-  const eye = iconButton("pi-eye", () => togglePeek(panel), "wpw-icon", "Read this system prompt");
-  const url = el("input", {
-    class: "wpw-field",
-    type: "text",
-    spellcheck: false,
-    value: baseUrl(),
-    onChange: () => {
-      const value = url.value.trim() || DEFAULT_BASE_URL;
-      url.value = value;
-      setSetting(SETTING_BASE_URL, value);
-      // Another server's models, prices and vision marks do not apply here.
-      lists.models = [];
-      refreshKeyState(state);
-      loadLists(false);
-    },
-  });
-  const temperature = el("input", {
-    class: "wpw-field",
-    type: "number",
-    min: 0,
-    max: 2,
-    step: 0.05,
-    value: clampTemperature(getSetting(SETTING_TEMPERATURE, DEFAULT_TEMPERATURE)),
-    onChange: () => {
-      const value = clampTemperature(temperature.value);
-      temperature.value = value;
-      setSetting(SETTING_TEMPERATURE, value);
-    },
-  });
-  const thinking = el(
-    "select",
-    {
-      class: "wpw-field wpw-prompts",
-      title:
-        "How much the model may think before it writes. More costs more and takes longer; not every model offers every level.",
-      onChange: () => setSetting(SETTING_REASONING, thinking.value),
-    },
-    ...REASONING_LEVELS.map(([value, label]) => el("option", { value, text: label }))
-  );
-  thinking.value = reasoningLevel(getSetting(SETTING_REASONING, ""));
-  const titleModel = el("input", {
-    class: "wpw-field",
-    type: "text",
-    value: String(getSetting(SETTING_TITLE_MODEL, DEFAULT_TITLE_MODEL)),
-    title: "Model id that names new chats. Empty keeps the first words of your message.",
-    onChange: () => setSetting(SETTING_TITLE_MODEL, titleModel.value.trim()),
-  });
-  const key = el("input", {
-    class: "wpw-field",
-    type: "password",
-    autocomplete: "off",
-    placeholder: "Paste a key to save it",
-  });
-  const saveKey = async () => {
-    const typed = key.value;
-    key.value = "";
-    if (!typed.trim()) {
-      state.textContent = "Type the API key first";
-      state.className = "wpw-key-state";
-      return;
-    }
-    const out = await postJson("/warp-studio/llm/key", { base_url: baseUrl(), key: typed }).catch(
-      (error) => ({ error: String(error?.message ?? error) })
-    );
-    if (out?.error) {
-      state.textContent = out.error;
-      state.className = "wpw-key-state";
-      return;
-    }
-    refreshKeyState(state);
+    work();
   };
-  key.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") saveKey();
-  });
-  panel.modelRow = settingRow("Model", model);
-  panel.promptRow = settingRow("System prompt", prompts, eye);
-  const server = el(
-    "div",
-    { class: "wpw-set-group" },
-    settingRow("Server", url),
-    el("div", { style: "height: 10px" }),
-    settingRow("API key", key, button("Save", saveKey)),
-    el("div", { style: "height: 6px" }),
-    settingRow(
-      "",
-      state,
-      el("span", { class: "wpw-spacer" }),
-      button("Refresh lists", () => {
-        refreshKeyState(state);
-        loadLists(true);
-      })
-    )
-  );
-  const root = el(
-    "div",
-    { class: "wpw-pop wpw-settings" },
-    el("div", { class: "wpw-settings-title", text: "Settings" }),
-    panel.modelRow,
-    panel.promptRow,
-    settingRow("Temperature", temperature),
-    settingRow("Thinking", thinking),
-    settingRow("Title model", titleModel),
-    server
-  );
-  openPopover(view.gear, root);
-  view.model = model;
-  view.prompts = prompts;
-  renderModelButton();
-  renderPrompts();
-  refreshKeyState(state);
 }
 
-async function loadLists(refreshModels) {
-  const run = ++listsRun;
-  lists.loading = true;
-  lists.error = "";
-  if (view) renderModelButton();
-  const query = `base_url=${encodeURIComponent(baseUrl())}${refreshModels ? "&refresh=1" : ""}`;
-  let models;
-  let prompts;
-  try {
-    [models, prompts] = await Promise.all([
-      getJson(`/warp-studio/llm/models?${query}`),
-      getJson("/warp-studio/llm/system_prompts"),
-    ]);
-  } catch (error) {
-    models = { error: `Model list unreachable: ${error?.message ?? error}` };
-    prompts = { error: "" };
-  }
-  if (run !== listsRun) return;
+function toggleGear() {
+  if (closesPopover("gear")) return;
+  openPopover("gear", view.gear, settingsPanel(reloadLists));
+}
 
-  const errors = [];
-  if (models?.error) errors.push(models.error);
-  else lists.models = Array.isArray(models?.models) ? models.models : [];
-  if (prompts?.error) errors.push(prompts.error);
-  else if (Array.isArray(prompts?.names)) lists.prompts = prompts.names;
-  lists.loading = false;
-  lists.error = errors.join(" · ");
-
-  if (!getSetting(SETTING_SYSTEM_PROMPT, "") && lists.prompts.length) {
-    setSetting(SETTING_SYSTEM_PROMPT, lists.prompts[0]);
-  }
-  if (!view) return;
-  renderModelButton();
-  renderPrompts();
-  if (lists.error && view.chatId) setNote(view.chatId, lists.error, true);
+/** What went wrong with the lists is told in the note of the chat on screen. */
+async function reloadLists(refreshModels) {
+  const error = await loadLists(refreshModels);
+  if (error && view?.chatId) setNote(view.chatId, error, true);
 }
 
 // --- The pop-up ---------------------------------------------------------------
@@ -4044,9 +2604,7 @@ function closeView() {
   if (!view) return;
   flushEdits();
   view.renaming?.cancel();
-  window.removeEventListener("keydown", view.onWindowKey, true);
-  window.removeEventListener("keyup", view.onWindowKey, true);
-  window.removeEventListener("paste", view.onWindowPaste, true);
+  for (const [type, listener] of windowListeners) window.removeEventListener(type, listener, true);
   view.graphWatch.disconnect();
   view.backdrop.remove();
   view = null;
@@ -4062,114 +2620,10 @@ function dismiss() {
 }
 
 function buildView(promptNode) {
-  const stop = (event) => event.stopPropagation();
-  const title = button("New chat", beginRename, "wpw-title", "Click to rename");
-  const target = el("select", {
-    class: "wpw-target",
-    title: "The Prompt + LoRAs this chat writes for",
-    onChange: chooseTarget,
-  });
-  const gear = iconButton(
-    "pi-cog",
-    toggleGear,
-    "wpw-icon",
-    "Settings: model, system prompt, server"
-  );
-  const chatHead = el(
-    "div",
-    { class: "wpw-chat-head" },
-    title,
-    el("span", { class: "wpw-spacer" }),
-    el("label", { class: "wpw-for" }, "For", target),
-    iconButton("pi-times", closeView, "wpw-icon", "Close (Esc)")
-  );
-
-  const chats = el("div", { class: "wpw-chats" });
-  const rail = el(
-    "div",
-    { class: "wpw-rail" },
-    el(
-      "div",
-      { class: "wpw-rail-head" },
-      el("span", { class: "wpw-brand" }, icon("pi-sparkles"), "Prompt Writer"),
-      gear
-    ),
-    labelledButton("pi-plus", "New chat", () => newChat(), "wpw-btn wpw-new"),
-    chats
-  );
-
+  const rail = buildRail();
+  const head = buildHead();
   const convo = el("div", { class: "wpw-convo" });
-  const attached = el("div", { class: "wpw-attached" });
-  const toolsLeft = el("div", { class: "wpw-tools-left" });
-  const attach = iconButton("pi-image", pickImages, "wpw-tool", ATTACH_TITLE);
-  const start = el("select", {
-    class: "wpw-start",
-    title: "What the next Write does: edit a version or the current prompt, or write a new prompt",
-    onChange: () => chooseStart(),
-  });
-  const startIcon = icon("pi-pencil");
-  const startChip = el("label", { class: "wpw-chip is-base wpw-start-chip" }, startIcon, start);
-  const loraScopeButtons = new Map(
-    LORA_SCOPES.map((scope) => [scope, button("", () => chooseLoraScope(scope), "wpw-seg-btn")])
-  );
-  const loraScopeEl = el(
-    "span",
-    { class: "wpw-seg" },
-    el("span", { class: "wpw-seg-label", text: "LoRAs" }),
-    ...loraScopeButtons.values()
-  );
-  const note = el("div", { class: "wpw-note" });
-  const input = el("textarea", {
-    class: "wpw-input",
-    rows: INPUT_MIN_LINES,
-    placeholder: PLACEHOLDER_WRITE,
-    // Typed while the chats could not be read.
-    value: drafts.get(null)?.text ?? "",
-    onInput: () => {
-      draftOf(view.chatId).text = input.value;
-      growInput();
-    },
-    onKeydown: (event) => {
-      if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
-      event.preventDefault();
-      const chat = currentChat();
-      if (chat) startWrite(chat);
-    },
-  });
-  const sendIcon = icon("pi-arrow-up");
-  const send = el(
-    "button",
-    {
-      type: "button",
-      class: "wpw-btn wpw-primary wpw-send",
-      title: "Write (Ctrl+Enter)",
-      "aria-label": "Write (Ctrl+Enter)",
-      onClick: () => {
-        const chat = currentChat();
-        if (!chat) return;
-        const job = jobs.get(chat.id);
-        if (job) job.controller.abort();
-        else startWrite(chat);
-      },
-    },
-    sendIcon
-  );
-  // The settings of the next request on top, then its images and text, and send in the corner.
-  const composer = el(
-    "div",
-    { class: "wpw-composer" },
-    el(
-      "div",
-      { class: "wpw-box" },
-      el("div", { class: "wpw-tools" }, toolsLeft),
-      attached,
-      input,
-      send
-    ),
-    note
-  );
-  const main = el("div", { class: "wpw-main" }, chatHead, convo, composer);
-
+  const composer = buildComposer();
   const modal = el(
     "div",
     {
@@ -4179,14 +2633,13 @@ function buildView(promptNode) {
       "aria-label": "Prompt Writer",
       tabIndex: -1,
     },
-    rail,
-    main
+    rail.rail,
+    el("div", { class: "wpw-main" }, head.head, convo, composer.composer)
   );
   const backdrop = el("div", { class: "wpw-backdrop" }, modal);
-
   // Bubbling out of the pop-up would reach ComfyUI's hotkeys and the canvas.
   for (const type of ["keydown", "keyup", "wheel", "copy", "cut"]) {
-    backdrop.addEventListener(type, stop);
+    backdrop.addEventListener(type, (event) => event.stopPropagation());
   }
   modal.addEventListener("pointerdown", (event) => {
     const pop = view?.popover;
@@ -4194,90 +2647,17 @@ function buildView(promptNode) {
       closePopover();
     }
   });
-  // A click on the shade closes the pop-up. Only a press that starts and ends
-  // there counts: one that starts inside, selecting text say, may end out here.
-  let pressedShade = false;
-  backdrop.addEventListener("pointerdown", (event) => {
-    pressedShade = event.target === backdrop;
-  });
-  backdrop.addEventListener("pointerup", (event) => {
-    pressedShade &&= event.target === backdrop;
-  });
-  backdrop.addEventListener("click", (event) => {
-    if (pressedShade && event.target === backdrop) closeView();
-  });
-
-  // ComfyUI loads a dropped file as a workflow. Text dragged between fields is left alone.
-  const dragOver = (event) => {
-    event.stopPropagation();
-    if (!hasFiles(event)) return;
-    event.preventDefault();
-    composer.classList.add("is-drag");
-  };
-  backdrop.addEventListener("dragenter", dragOver);
-  backdrop.addEventListener("dragover", dragOver);
-  backdrop.addEventListener("dragleave", (event) => {
-    event.stopPropagation();
-    if (!backdrop.contains(event.relatedTarget)) composer.classList.remove("is-drag");
-  });
-  backdrop.addEventListener("drop", (event) => {
-    event.stopPropagation();
-    composer.classList.remove("is-drag");
-    if (!hasFiles(event)) return;
-    event.preventDefault();
-    if (view?.chatId) addImages(view.chatId, [...event.dataTransfer.files]);
-  });
-
-  // On the window, so these work with the focus anywhere: outside the pop-up
-  // nothing in it would see them, and ComfyUI would act on them instead.
-  const onWindowKey = (event) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.type === "keydown") dismiss();
-      return;
-    }
-    if (!backdrop.contains(event.target)) event.stopPropagation();
-  };
-  const onWindowPaste = (event) => {
-    // Stopped, not prevented: pasted text still lands in the focused field.
-    event.stopPropagation();
-    const files = [...(event.clipboardData?.files ?? [])].filter((file) =>
-      file.type.startsWith("image/")
-    );
-    if (!files.length || !view?.chatId) return;
-    event.preventDefault();
-    addImages(view.chatId, files);
-  };
-  window.addEventListener("keydown", onWindowKey, true);
-  window.addEventListener("keyup", onWindowKey, true);
-  window.addEventListener("paste", onWindowPaste, true);
+  closeOnShade(backdrop);
+  takeDrops(backdrop, composer.composer);
+  for (const [type, listener] of windowListeners) window.addEventListener(type, listener, true);
 
   view = {
     backdrop,
     modal,
-    title,
-    target,
-    model: null,
-    prompts: null,
-    gear,
-    chats,
     convo,
-    composer,
-    attached,
-    toolsLeft,
-    attach,
-    loraScope: loraScopeEl,
-    start,
-    startIcon,
-    startChip,
-    loraScopeButtons,
-    note,
-    input,
-    send,
-    sendIcon,
-    onWindowKey,
-    onWindowPaste,
+    ...rail,
+    ...head,
+    ...composer,
     promptNode,
     origin: originOf(promptNode),
     targetNode: promptNode,
@@ -4308,11 +2688,196 @@ function buildView(promptNode) {
   };
   document.body.appendChild(backdrop);
   drawLoraScope(undefined);
-  renderModelButton();
-  renderPrompts();
   growInput();
-  input.focus();
+  view.input.focus();
 }
+
+function buildRail() {
+  const chats = el("div", { class: "wpw-chats" });
+  const gear = iconButton(
+    "pi-cog",
+    toggleGear,
+    "wpw-icon",
+    "Settings: model, system prompt, server"
+  );
+  const rail = el(
+    "div",
+    { class: "wpw-rail" },
+    el(
+      "div",
+      { class: "wpw-rail-head" },
+      el("span", { class: "wpw-brand" }, icon("pi-sparkles"), "Prompt Writer"),
+      gear
+    ),
+    labelledButton("pi-plus", "New chat", newChat, "wpw-btn wpw-new"),
+    chats
+  );
+  return { rail, gear, chats };
+}
+
+function buildHead() {
+  const title = button("New chat", beginRename, "wpw-title", "Click to rename");
+  const target = el("select", {
+    class: "wpw-target",
+    title: "The Prompt + LoRAs this chat writes for",
+    onChange: chooseTarget,
+  });
+  const head = el(
+    "div",
+    { class: "wpw-chat-head" },
+    title,
+    el("span", { class: "wpw-spacer" }),
+    el("label", { class: "wpw-for" }, "For", target),
+    iconButton("pi-times", closeView, "wpw-icon", "Close (Esc)")
+  );
+  return { head, title, target };
+}
+
+/** The settings of the next request on top, then its images and text, and send in the corner. */
+function buildComposer() {
+  const attached = el("div", { class: "wpw-attached" });
+  const toolsLeft = el("div", { class: "wpw-tools-left" });
+  const note = el("div", { class: "wpw-note" });
+  const input = el("textarea", {
+    class: "wpw-input",
+    rows: INPUT_MIN_LINES,
+    placeholder: PLACEHOLDER_WRITE,
+    // Typed while the chats could not be read.
+    value: drafts.get(null)?.text ?? "",
+    onInput: () => {
+      draftOf(view.chatId).text = input.value;
+      growInput();
+    },
+    onKeydown: onCtrlEnter(() => {
+      const chat = currentChat();
+      if (chat) startWrite(chat);
+    }),
+  });
+  const sendIcon = icon("pi-arrow-up");
+  const send = el(
+    "button",
+    {
+      type: "button",
+      class: "wpw-btn wpw-primary wpw-send",
+      title: "Write (Ctrl+Enter)",
+      "aria-label": "Write (Ctrl+Enter)",
+      onClick: sendOrStop,
+    },
+    sendIcon
+  );
+  const composer = el(
+    "div",
+    { class: "wpw-composer" },
+    el(
+      "div",
+      { class: "wpw-box" },
+      el("div", { class: "wpw-tools" }, toolsLeft),
+      attached,
+      input,
+      send
+    ),
+    note
+  );
+  const tools = buildTools();
+  return { composer, attached, toolsLeft, note, input, send, sendIcon, ...tools };
+}
+
+/** What renderChips puts above the input. */
+function buildTools() {
+  const attach = iconButton("pi-image", pickImages, "wpw-tool", ATTACH_TITLE);
+  const start = el("select", {
+    class: "wpw-start",
+    title: "What the next Write does: edit a version or the current prompt, or write a new prompt",
+    onChange: chooseStart,
+  });
+  const startIcon = icon("pi-pencil");
+  const startChip = el("label", { class: "wpw-chip is-base wpw-start-chip" }, startIcon, start);
+  const loraScopeButtons = new Map(
+    LORA_SCOPES.map((scope) => [scope, button("", () => chooseLoraScope(scope), "wpw-seg-btn")])
+  );
+  const scopes = el(
+    "span",
+    { class: "wpw-seg" },
+    el("span", { class: "wpw-seg-label", text: "LoRAs" }),
+    ...loraScopeButtons.values()
+  );
+  return { attach, start, startIcon, startChip, loraScopeButtons, loraScope: scopes };
+}
+
+function sendOrStop() {
+  const chat = currentChat();
+  if (!chat) return;
+  const job = jobs.get(chat.id);
+  if (job) job.controller.abort();
+  else startWrite(chat);
+}
+
+/**
+ * A click on the shade closes the pop-up. Only a press that starts and ends
+ * there counts: one that starts inside, selecting text say, may end out here.
+ */
+function closeOnShade(backdrop) {
+  let pressedShade = false;
+  backdrop.addEventListener("pointerdown", (event) => {
+    pressedShade = event.target === backdrop;
+  });
+  backdrop.addEventListener("pointerup", (event) => {
+    pressedShade &&= event.target === backdrop;
+  });
+  backdrop.addEventListener("click", (event) => {
+    if (pressedShade && event.target === backdrop) closeView();
+  });
+}
+
+/** ComfyUI loads a dropped file as a workflow. Text dragged between fields is left alone. */
+function takeDrops(backdrop, composer) {
+  const dragOver = (event) => {
+    event.stopPropagation();
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    composer.classList.add("is-drag");
+  };
+  backdrop.addEventListener("dragenter", dragOver);
+  backdrop.addEventListener("dragover", dragOver);
+  backdrop.addEventListener("dragleave", (event) => {
+    event.stopPropagation();
+    if (!backdrop.contains(event.relatedTarget)) composer.classList.remove("is-drag");
+  });
+  backdrop.addEventListener("drop", (event) => {
+    event.stopPropagation();
+    composer.classList.remove("is-drag");
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    if (view?.chatId) addImages(view.chatId, event.dataTransfer.files);
+  });
+}
+
+function onWindowKey(event) {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.type === "keydown") dismiss();
+    return;
+  }
+  if (!view.backdrop.contains(event.target)) event.stopPropagation();
+}
+
+function onWindowPaste(event) {
+  // Stopped, not prevented: pasted text still lands in the focused field.
+  event.stopPropagation();
+  const files = imagesIn(event.clipboardData?.files);
+  if (!files.length || !view.chatId) return;
+  event.preventDefault();
+  addImages(view.chatId, files);
+}
+
+// While the pop-up is open. On the window, so these work with the focus anywhere: outside
+// the pop-up nothing in it would see them, and ComfyUI would act on them instead.
+const windowListeners = [
+  ["keydown", onWindowKey],
+  ["keyup", onWindowKey],
+  ["paste", onWindowPaste],
+];
 
 /** The chat to show: one this node is waiting on, else its most recent, else null for a new one. */
 function initialChat(promptNode) {
@@ -4366,7 +2931,7 @@ export async function openPromptWriter(promptNode) {
   showChatOf(view.promptNode);
   if (loaded) pullStore();
   growInput();
-  loadLists(false);
+  reloadLists(false);
   // The versions from before titles get theirs, once.
   nameUntitled();
 }
@@ -4392,42 +2957,6 @@ app.registerExtension({
         postJson("/warp-studio/llm/prompt_folder", { folder }).catch(() => {});
       },
     },
-    {
-      id: SETTING_BASE_URL,
-      name: "Prompt Writer base URL",
-      type: "hidden",
-      defaultValue: DEFAULT_BASE_URL,
-    },
-    { id: SETTING_MODEL, name: "Prompt Writer model", type: "hidden", defaultValue: "" },
-    {
-      id: SETTING_TITLE_MODEL,
-      name: "Prompt Writer title model",
-      type: "hidden",
-      defaultValue: DEFAULT_TITLE_MODEL,
-    },
-    {
-      id: SETTING_SYSTEM_PROMPT,
-      name: "Prompt Writer system prompt",
-      type: "hidden",
-      defaultValue: "",
-    },
-    {
-      id: SETTING_TEMPERATURE,
-      name: "Prompt Writer temperature",
-      type: "hidden",
-      defaultValue: DEFAULT_TEMPERATURE,
-    },
-    {
-      id: SETTING_REASONING,
-      name: "Prompt Writer thinking level",
-      type: "hidden",
-      defaultValue: "",
-    },
-    {
-      id: SETTING_LORA_SCOPE,
-      name: "Prompt Writer LoRA suggestions",
-      type: "hidden",
-      defaultValue: "all",
-    },
+    ...HIDDEN_SETTINGS,
   ],
 });

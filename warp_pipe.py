@@ -127,18 +127,6 @@ _register_res4lyf_scheduler_fallbacks()
 SAFE_SAMPLERS = list(getattr(comfy.samplers.KSampler, "SAMPLERS", []))
 SAFE_SCHEDULERS = list(getattr(comfy.samplers.KSampler, "SCHEDULERS", []))
 
-# Compatibility mappings for exotic schedulers
-SCHEDULER_ALIASES = {
-    "AYS SDXL": "karras",
-    "AYS SD1": "karras",
-    "AYS SVD": "karras",
-    "GITS[coeff=1.2]": "karras",
-    "LTXV[default]": "karras",
-    "OSS FLUX": "karras",
-    "OSS Wan": "karras",
-    "OSS Chroma": "karras",
-}
-
 # Impact Pack's additional schedulers
 IMPACT_PACK_SCHEDULERS = [
     "AYS SDXL",
@@ -150,6 +138,9 @@ IMPACT_PACK_SCHEDULERS = [
     "OSS Wan",
     "OSS Chroma",
 ]
+
+# What stands in for them where only ComfyUI's own schedulers are known
+SCHEDULER_ALIASES = dict.fromkeys(IMPACT_PACK_SCHEDULERS, "karras")
 
 # Dynamically build FD_SCHEDULERS to match FaceDetailer's expectation
 # It expects: list(comfy.samplers.SCHEDULER_HANDLERS) + ADDITIONAL_SCHEDULERS
@@ -621,58 +612,22 @@ class Unwarp:
         "height",
     )
 
-    def _return_empty_values(self) -> tuple:
-        """Return a tuple of None values for all expected outputs"""
-        return (None,) * len(self.RETURN_TYPES)
-
     def unwarp(self, warp: dict[str, Any] | None = None) -> tuple:
         data = warp_signal_values(warp, "Returning empty values.")
         if data is None:
-            return self._return_empty_values()
+            return (None,) * len(self.RETURN_TYPES)
 
-        latent_out = data.get("latent")
-        model_out = data.get("model_1")
-        clip_out = data.get("clip")
+        logger.debug("Unwarp Output - model_1 type: %s", type(data.get("model_1")))
+        logger.debug("Unwarp Output - clip type: %s", type(data.get("clip")))
+        if data.get("latent") is not None:
+            logger.debug("Unwarping latent type: %s", type(data["latent"]))
 
-        logger.debug("Unwarp Output - model_1 type: %s", type(model_out))
-        logger.debug("Unwarp Output - clip type: %s", type(clip_out))
-        if latent_out is not None:
-            logger.debug("Unwarping latent type: %s", type(latent_out))
-
-        ret = (
-            data.get("model_1"),
-            data.get("model_2"),
-            data.get("image"),
-            data.get("mask"),
-            data.get("clip"),
-            data.get("clip_vision"),
-            data.get("vae"),
-            data.get("conditioning_positive"),
-            data.get("conditioning_negative"),
-            latent_out,
-            data.get("prompt_positive"),
-            data.get("prompt_negative"),
-            data.get("batch_size"),
-            data.get("seed"),
-            data.get("steps_1"),
-            data.get("steps_2"),
-            data.get("steps_3"),
-            data.get("cfg"),
-            (
-                coerce_sampler(data["sampler_name"])
-                if data.get("sampler_name") is not None
-                else None
-            ),
-            (coerce_scheduler(data["scheduler"]) if data.get("scheduler") is not None else None),
-            data.get("width"),
-            data.get("height"),
-        )
-
-        logger.debug(
-            "Unwarp RETURN_TYPES len: %d, return tuple len: %d", len(self.RETURN_TYPES), len(ret)
-        )
-
-        return ret
+        values = dict(data)
+        for name, coerce in (("sampler_name", coerce_sampler), ("scheduler", coerce_scheduler)):
+            if values.get(name) is not None:
+                values[name] = coerce(values[name])
+        # Each output is named after the value it hands out.
+        return tuple(values.get(name) for name in self.RETURN_NAMES)
 
 
 class WarpProvider:
@@ -780,31 +735,23 @@ class WarpProvider:
         custom_width: int = 1024,
         custom_height: int = 1024,
     ) -> tuple:
-        # Determine actual dimensions from preset or custom values
         if size_preset == CUSTOM_SIZE:
             width, height = custom_width, custom_height
         else:
             width, height = _parse_size_preset(size_preset)
 
-        # Create empty latent image based on dimensions and batch size
-        latent = _create_empty_latent(width, height, batch_size)
-
-        # Use the provided seed directly (rgthree-comfy will handle seed control)
-        actual_seed = seed
-
-        # Return all outputs with coercion for compatibility
         return (
-            latent,  # LATENT
-            batch_size,  # INT
-            actual_seed,  # INT
-            steps_1,  # INT
-            steps_2,  # INT
-            steps_3,  # INT
-            cfg,  # FLOAT
-            coerce_sampler(sampler_name),  # SAMPLER
-            coerce_scheduler(scheduler),  # SCHEDULER
-            width,  # INT
-            height,  # INT
+            _create_empty_latent(width, height, batch_size),
+            batch_size,
+            seed,
+            steps_1,
+            steps_2,
+            steps_3,
+            cfg,
+            coerce_sampler(sampler_name),
+            coerce_scheduler(scheduler),
+            width,
+            height,
         )
 
 
@@ -921,6 +868,14 @@ class WarpSend:
         return (warp, index)
 
 
+def _picture(image):
+    """One image of a batch as a Pillow image."""
+    import numpy as np
+    from PIL import Image
+
+    return Image.fromarray(np.clip(255.0 * image.cpu().numpy(), 0, 255).astype(np.uint8))
+
+
 def save_temp_previews(images, prefix: str) -> list[dict[str, str]]:
     """Write a batch to ComfyUI's temp folder and return the refs it shows.
 
@@ -929,8 +884,6 @@ def save_temp_previews(images, prefix: str) -> list[dict[str, str]]:
     PreviewImage: temp files under a random suffix, type "temp".
     """
     import folder_paths
-    import numpy as np
-    from PIL import Image
 
     suffix = "_" + "".join(f"{b:02x}" for b in os.urandom(5))
     full_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
@@ -940,12 +893,10 @@ def save_temp_previews(images, prefix: str) -> list[dict[str, str]]:
         int(images[0].shape[0]),
     )
     results = []
-    for image in images:
-        array = np.clip(255.0 * image.cpu().numpy(), 0, 255).astype(np.uint8)
-        file_name = f"{filename}_{counter:05}_.png"
-        Image.fromarray(array).save(os.path.join(full_folder, file_name), compress_level=1)
+    for number, image in enumerate(images, counter):
+        file_name = f"{filename}_{number:05}_.png"
+        _picture(image).save(os.path.join(full_folder, file_name), compress_level=1)
         results.append({"filename": file_name, "subfolder": subfolder, "type": "temp"})
-        counter += 1
     return results
 
 
@@ -1226,15 +1177,6 @@ def extract_lora_tags(text: str | None) -> list[tuple[str, float]]:
     return [(m.group(1).strip(), _as_float(m.group(2))) for m in _LORA_TAG_RE.finditer(text)]
 
 
-# Model loaders are recognised by the input they carry rather than by class
-# name, so checkpoint, UNet/diffusion and GGUF loaders are all covered without
-# naming each pack. Each entry maps the input to the folder_paths keys to try.
-MODEL_INPUT_KEYS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("ckpt_name", ("checkpoints",)),
-    ("unet_name", ("diffusion_models", "unet")),
-    ("model_name", ("diffusion_models", "checkpoints")),
-)
-
 # Where a file has to live to be the model a picture is credited to. A LoRA, VAE
 # or CLIP resolves somewhere else, which is what tells them apart - the name of
 # the input it arrived in does not.
@@ -1251,38 +1193,54 @@ MODEL_SUFFIXES: tuple[str, ...] = (
 )
 
 
+def _names_a_file(value: Any) -> bool:
+    """Whether a loader's input holds a file name; an empty slot says "None"."""
+    return isinstance(value, str) and bool(value) and value.lower() != "none"
+
+
 def model_named_by(inputs: dict[str, Any]) -> str | None:
     """The model file a loader names, however that loader spells its input.
 
     ``ckpt_name`` and ``unet_name`` are tried first because they cost nothing:
     only model loaders use them. ``model_name`` is also how upscaler, detector
     and SAM loaders spell theirs, so it counts only when the file resolves in a
-    model folder. For anything else the question is settled the same way: a name
+    model folder: an upscaler's "4x-UltraSharp" lives in upscale_models. For
+    anything else the question is settled the same way: a name
     that resolves inside the checkpoint, diffusion-model or UNet folders is a
     model whatever its input is called, so a loader from a pack nobody has heard
     of still records what it loaded.
     """
-    for key, folders in MODEL_INPUT_KEYS:
-        value = inputs.get(key)
-        if not isinstance(value, str) or not value or value.lower() == "none":
-            continue
-        if key != "model_name":
-            return value
-        # An upscaler's "4x-UltraSharp" lives in upscale_models, not here.
-        if any(_resolve_model_path(folder, value) for folder in folders + MODEL_FOLDER_KEYS):
-            return value
+    for key in ("ckpt_name", "unet_name"):
+        if _names_a_file(inputs.get(key)):
+            return inputs[key]
+
+    model_name = inputs.get("model_name")
+    if _names_a_file(model_name) and resolve_model_file(model_name):
+        return model_name
 
     for value in inputs.values():
-        if not isinstance(value, str) or not value or value.lower() == "none":
-            continue
-        if not value.lower().endswith(MODEL_SUFFIXES):
-            continue
-        if any(_resolve_model_path(folder, value) for folder in MODEL_FOLDER_KEYS):
+        if (
+            _names_a_file(value)
+            and value.lower().endswith(MODEL_SUFFIXES)
+            and resolve_model_file(value)
+        ):
             return value
     return None
 
 
 _SWITCH_INPUT_RE = re.compile(r"input(\d+)$")
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _feeder(value: Any) -> str | None:
+    """The node an input is linked to, or None when the input is not a link."""
+    # A link is encoded as [source_node_id, output_index].
+    if isinstance(value, list) and value and isinstance(value[0], (str, int)):
+        return str(value[0])
+    return None
 
 
 def _literal_int(graph: dict[str, Any], value: Any) -> int | None:
@@ -1293,21 +1251,13 @@ def _literal_int(graph: dict[str, Any], value: Any) -> int | None:
     Only an unambiguous source counts - one number and no other - because
     guessing which of several is the selector would be worse than not knowing.
     """
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
+    if _is_number(value):
         return int(value)
-    if isinstance(value, list) and value and isinstance(value[0], (str, int)):
-        source = graph.get(str(value[0]))
-        if isinstance(source, dict):
-            numbers = [
-                v
-                for v in (source.get("inputs") or {}).values()
-                if isinstance(v, (int, float)) and not isinstance(v, bool)
-            ]
-            if len(numbers) == 1:
-                return int(numbers[0])
-    return None
+    source = graph.get(_feeder(value))
+    if not isinstance(source, dict):
+        return None
+    numbers = [v for v in (source.get("inputs") or {}).values() if _is_number(v)]
+    return int(numbers[0]) if len(numbers) == 1 else None
 
 
 def switch_choice(graph: dict[str, Any], node: dict[str, Any]) -> str | None:
@@ -1364,12 +1314,10 @@ def trace_upstream(graph: dict[str, Any], start_id: str | None) -> dict[str, int
             # The branches a switch did not take were never run.
             if taken and _SWITCH_INPUT_RE.fullmatch(key) and key != taken:
                 continue
-            # A link is encoded as [source_node_id, output_index].
-            if isinstance(value, list) and value and isinstance(value[0], (str, int)):
-                feeder = str(value[0])
-                if feeder not in depth:
-                    depth[feeder] = depth[node_id] + 1
-                    queue.append(feeder)
+            feeder = _feeder(value)
+            if feeder is not None and feeder not in depth:
+                depth[feeder] = depth[node_id] + 1
+                queue.append(feeder)
     return depth
 
 
@@ -1395,9 +1343,48 @@ def _lora_strength(inputs: dict[str, Any], suffix: str = "") -> float:
     """
     for key in LORA_STRENGTH_KEYS:
         value = inputs.get(key + suffix)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if _is_number(value):
             return float(value)
     return 1.0
+
+
+def _node_loras(inputs: dict[str, Any]) -> list[tuple[str, float]]:
+    """The LoRAs one node loads, in each of the ways a node can name them."""
+    loras: list[tuple[str, float]] = []
+
+    # One LoRA per loader, or several numbered ones per stacker: the
+    # Efficiency-style nodes name them lora_name_1, lora_name_2 and put the
+    # matching strength at model_str_1 and so on. Reading only the unnumbered
+    # spelling found nothing at all in those.
+    for key, name in inputs.items():
+        if (key == "lora_name" or key.startswith("lora_name_")) and _names_a_file(name):
+            loras.append((name, _lora_strength(inputs, key[len("lora_name") :])))
+
+    # Nodes that take LoRAs as <lora:name:weight> in their text - this pack's
+    # Prompt + LoRAs node, and power-prompt nodes from other packs - keep the
+    # tags in a plain string input, so the graph still records what was used.
+    #
+    # Comments go first, for the same reason they do everywhere else: a tag
+    # behind a // was switched off and never loaded, and crediting it in the
+    # metadata would describe an image that was not made.
+    #
+    # The Prompt + LoRAs node ignores its second list while that list is
+    # switched off, so its tags were never loaded either.
+    for key, value in inputs.items():
+        if key == "loras_2" and inputs.get("loras_2_on") is False:
+            continue
+        if isinstance(value, str) and "<lora:" in value.lower():
+            loras.extend(extract_lora_tags(strip_comments(value)))
+
+    # Stacked loaders keep one dict per slot, e.g. {"lora": ..., "on": ...}.
+    for slot in inputs.values():
+        if (
+            isinstance(slot, dict)
+            and slot.get("on") is not False
+            and _names_a_file(slot.get("lora"))
+        ):
+            loras.append((slot["lora"], _as_float(slot.get("strength"))))
+    return loras
 
 
 def collect_graph_resources(
@@ -1411,97 +1398,52 @@ def collect_graph_resources(
     Power Lora Loader. When start_id is given, only nodes upstream of it are
     considered, so unrelated branches of a large workflow do not contribute.
     """
-    loras: list[tuple[str, float]] = []
+    if not isinstance(prompt_graph, dict):
+        return None, []
+
+    # Each LoRA once, at the weight it is first named with.
+    loras: dict[str, float] = {}
     # (distance from the saved image, name) - the nearest loader wins, so a
     # refiner sitting in front of a base is the one recorded.
     found_models: list[tuple[int, str]] = []
 
-    if not isinstance(prompt_graph, dict):
-        return None, loras
-
-    upstream = trace_upstream(prompt_graph, start_id)
-    distance = upstream or {}
+    distance = trace_upstream(prompt_graph, start_id)
     for node_id, node in prompt_graph.items():
-        if upstream is not None and str(node_id) not in upstream:
+        if distance is not None and str(node_id) not in distance:
             continue
-        if not isinstance(node, dict):
-            continue
-        inputs = node.get("inputs")
+        inputs = node.get("inputs") if isinstance(node, dict) else None
         if not isinstance(inputs, dict):
             continue
-
         named = model_named_by(inputs)
         if named is not None:
-            found_models.append((distance.get(str(node_id), 0), named))
-
-        # One LoRA per loader, or several numbered ones per stacker: the
-        # Efficiency-style nodes name them lora_name_1, lora_name_2 and put the
-        # matching strength at model_str_1 and so on. Reading only the unnumbered
-        # spelling found nothing at all in those.
-        for key, name in inputs.items():
-            if key != "lora_name" and not key.startswith("lora_name_"):
-                continue
-            if not isinstance(name, str) or not name or name.lower() == "none":
-                continue
-            suffix = key[len("lora_name") :]
-            loras.append((name, _lora_strength(inputs, suffix)))
-
-        # Nodes that take LoRAs as <lora:name:weight> in their text - this pack's
-        # Prompt + LoRAs node, and power-prompt nodes from other packs - keep the
-        # tags in a plain string input, so the graph still records what was used.
-        #
-        # Comments go first, for the same reason they do everywhere else: a tag
-        # behind a // was switched off and never loaded, and crediting it in the
-        # metadata would describe an image that was not made.
-        #
-        # The Prompt + LoRAs node ignores its second list while that list is
-        # switched off, so its tags were never loaded either.
-        for key, value in inputs.items():
-            if key == "loras_2" and inputs.get("loras_2_on") is False:
-                continue
-            if isinstance(value, str) and "<lora:" in value.lower():
-                loras.extend(extract_lora_tags(strip_comments(value)))
-
-        # Stacked loaders keep one dict per slot, e.g. {"lora": ..., "on": ...}.
-        for value in inputs.values():
-            if not isinstance(value, dict):
-                continue
-            slot = value.get("lora")
-            if not isinstance(slot, str) or not slot or slot.lower() == "none":
-                continue
-            if value.get("on") is False:
-                continue
-            loras.append((slot, _as_float(value.get("strength"))))
-
-    deduped: list[tuple[str, float]] = []
-    seen: set[str] = set()
-    for name, weight in loras:
-        if name not in seen:
-            seen.add(name)
-            deduped.append((name, weight))
+            found_models.append((distance[str(node_id)] if distance else 0, named))
+        for name, weight in _node_loras(inputs):
+            loras.setdefault(name, weight)
 
     # Nearest first; ties fall to whichever the graph listed first. Keying on
     # the distance alone is what makes that true - min() is stable, whereas
     # comparing whole tuples would break ties on the filename and credit
     # whichever model happens to sort first.
     model_name = min(found_models, key=lambda found: found[0])[1] if found_models else None
-    return model_name, deduped
+    return model_name, list(loras.items())
+
+
+def _model_path_in(folders: tuple[str, ...], name: str | None) -> str | None:
+    """The file ``name`` names in the first of ``folders`` that has it."""
+    for folder in folders:
+        path = _resolve_model_path(folder, name)
+        if path:
+            return path
+    return None
 
 
 def resolve_model_file(name: str | None) -> str | None:
     """Locate a model file across the folder types different loaders use."""
-    if not name:
-        return None
-    for _key, folders in MODEL_INPUT_KEYS:
-        for folder in folders:
-            path = _resolve_model_path(folder, name)
-            if path:
-                return path
-    return None
+    return _model_path_in(MODEL_FOLDER_KEYS, name)
 
 
-def _lora_display_name(name: str) -> str:
-    """Civitai shows the bare filename, without folders or extension."""
+def _bare_name(name: str) -> str:
+    """The filename without folders or extension, as Civitai shows it."""
     return os.path.splitext(os.path.basename(name))[0]
 
 
@@ -1542,7 +1484,7 @@ def build_civitai_parameters(
         ("Seed", seed),
         ("Size", f"{width}x{height}" if width and height else None),
         ("Model hash", model_hash),
-        ("Model", os.path.splitext(os.path.basename(model_name))[0] if model_name else None),
+        ("Model", _bare_name(model_name) if model_name else None),
     ]
 
     hashed = [(display, sha) for display, _, sha in loras if sha]
@@ -1611,6 +1553,68 @@ def _normalise(value: str) -> str:
     return value.replace("\\", "/").strip().lower()
 
 
+def _match_lora(query: str, names: list[str]) -> tuple[str | None, list[str]]:
+    """(the file a tag names, the files it may mean when that is not one)."""
+    wanted = _normalise(query)
+    for name in names:
+        if _normalise(name) == wanted:
+            return name, []
+    for name in names:
+        if _normalise(_bare_name(name)) == wanted:
+            return name, []
+
+    fits = [
+        # A folder-qualified fragment, e.g. "sdxl/secret sauce".
+        lambda path: path.startswith(wanted),
+        lambda path: wanted in path,
+    ]
+    # Fall back to matching every word separately, so a folder and a fragment
+    # can be combined even though the creator's name sits between them:
+    # "anima/grabbing breasts" finds "anima/bolero537 - grabbing breasts (anima)".
+    terms = wanted.replace("/", " ").split()
+    if len(terms) > 1:
+        fits.append(lambda path: all(term in path for term in terms))
+
+    possible: list[str] = []
+    for fit in fits:
+        found = [name for name in names if fit(_normalise(name))]
+        if len(found) == 1:
+            return found[0], []
+        possible = found or possible
+    return None, possible
+
+
+def _close_names(query: str, names: list[str]) -> list[str]:
+    """Up to three files a mistyped tag may have meant, nearest first.
+
+    Compared against whole names and their dash-separated parts, so a typo in a
+    short fragment ("fake breast slidr") still finds its file.
+    """
+    keys: dict[str, str] = {}
+    for name in names:
+        stem = _bare_name(name)
+        keys.setdefault(stem, stem)
+        for part in stem.split(" - "):
+            keys.setdefault(part.strip(), stem)
+    close = difflib.get_close_matches(query.strip(), keys, n=5, cutoff=0.7)
+    return list(dict.fromkeys(keys[key] for key in close))[:3]
+
+
+def _unresolved_message(query: str, possible: list[str], names: list[str]) -> str:
+    if possible:
+        shown = ", ".join(os.path.basename(name) for name in possible[:4])
+        more = f" and {len(possible) - 4} more" if len(possible) > 4 else ""
+        return (
+            f"LoRA tag '{query}' matches {len(possible)} files ({shown}{more}). "
+            "Add the folder or more of the name to pick one."
+        )
+    message = f"LoRA tag '{query}' matches no file in the loras folder."
+    # With hundreds of LoRAs installed a typo is the likeliest cause, so
+    # point at the nearest names rather than leaving a dead end.
+    close = _close_names(query, names)
+    return f"{message} Did you mean: {'; '.join(close)}?" if close else message
+
+
 def resolve_lora_name(
     query: str,
     candidates: list[str] | None = None,
@@ -1634,65 +1638,10 @@ def resolve_lora_name(
     if not names:
         return None
 
-    wanted = _normalise(query)
-
-    for name in names:
-        if _normalise(name) == wanted:
-            return name
-
-    for name in names:
-        stem = _normalise(os.path.splitext(os.path.basename(name))[0])
-        if stem == wanted:
-            return name
-
-    # A folder-qualified fragment, e.g. "sdxl/secret sauce".
-    suffix = [name for name in names if _normalise(name).startswith(wanted)]
-    if len(suffix) == 1:
-        return suffix[0]
-
-    partial = [name for name in names if wanted in _normalise(name)]
-    if len(partial) == 1:
-        return partial[0]
-
-    # Fall back to matching every word separately, so a folder and a fragment
-    # can be combined even though the creator's name sits between them:
-    # "anima/grabbing breasts" finds "anima/bolero537 - grabbing breasts (anima)".
-    terms = wanted.replace("/", " ").split()
-    if len(terms) > 1:
-        every = [name for name in names if all(term in _normalise(name) for term in terms)]
-        if len(every) == 1:
-            return every[0]
-        if every:
-            partial = every
-
-    if partial:
-        shown = ", ".join(os.path.basename(name) for name in partial[:4])
-        more = f" and {len(partial) - 4} more" if len(partial) > 4 else ""
-        message = (
-            f"LoRA tag '{query}' matches {len(partial)} files ({shown}{more}). "
-            "Add the folder or more of the name to pick one."
-        )
-    else:
-        message = f"LoRA tag '{query}' matches no file in the loras folder."
-        # With hundreds of LoRAs installed a typo is the likeliest cause, so
-        # point at the nearest names rather than leaving a dead end.
-        # Compare against whole names and their dash-separated parts, so a typo
-        # in a short fragment ("fake breast slidr") still finds its file.
-        keys: dict[str, str] = {}
-        for name in names:
-            stem = os.path.splitext(os.path.basename(name))[0]
-            keys.setdefault(stem, stem)
-            for part in stem.split(" - "):
-                keys.setdefault(part.strip(), stem)
-        close = difflib.get_close_matches(query.strip(), list(keys), n=5, cutoff=0.7)
-        suggestions: list[str] = []
-        for key in close:
-            full = keys[key]
-            if full not in suggestions:
-                suggestions.append(full)
-        if suggestions:
-            message += " Did you mean: " + "; ".join(suggestions[:3]) + "?"
-
+    found, possible = _match_lora(query, names)
+    if found is not None:
+        return found
+    message = _unresolved_message(query, possible, names)
     if strict:
         raise LoraTagError(message)
     logger.warning("%s", message)
@@ -1923,7 +1872,7 @@ class WarpLoraPrompt:
                 lora, metadata = comfy.utils.load_torch_file(
                     entry["path"], safe_load=True, return_metadata=True
                 )
-                patched_model, patched_clip = comfy.sd.load_lora_for_models(
+                model, patched_clip = comfy.sd.load_lora_for_models(
                     model,
                     clip,
                     lora,
@@ -1931,7 +1880,6 @@ class WarpLoraPrompt:
                     entry["weight"] if clip is not None else 0.0,
                     lora_metadata=metadata,
                 )
-                model = patched_model
                 if patched_clip is not None:
                     clip = patched_clip
                 applied.append(f"{_cache_key(entry['path'])}|{entry['weight']!r}")
@@ -2060,12 +2008,9 @@ _VERSION_RE = re.compile(r"^(v[\d.]+\S*|beta|alpha|final|nano|slim|low|high|full
 
 def parse_lora_filename(name: str) -> dict[str, str | None]:
     """Split a LoRA filename into the parts worth showing separately."""
-    folder = ""
     normalised = name.replace("\\", "/")
-    if "/" in normalised:
-        folder = normalised.rsplit("/", 1)[0].split("/")[0]
-
-    stem = os.path.splitext(os.path.basename(normalised))[0]
+    folder = normalised.split("/")[0] if "/" in normalised else ""
+    stem = _bare_name(normalised)
 
     tail = None
     match = _BASE_TAIL_RE.search(stem)
@@ -2089,18 +2034,6 @@ def parse_lora_filename(name: str) -> dict[str, str | None]:
         "version": version,
         "tagged_base": tail,
     }
-
-
-def _collapse_base_model(value: str | None) -> str | None:
-    """Civitai's base-model spelling with its whitespace tidied, and nothing else.
-
-    Grouping and matching go by base type (comfy_updater.base_types), which
-    knows which spellings are one model; the name itself is left as Civitai
-    wrote it.
-    """
-    if not isinstance(value, str) or not value.strip():
-        return None
-    return re.sub(r"\s+", " ", value.strip())
 
 
 def _base_type_of(base_model: str | None, name: str):
@@ -2129,7 +2062,7 @@ def model_base_info(name: str) -> dict[str, Any]:
     """What /warp-studio/model/base answers: a model file's base and base type."""
     path = find_model_path(name)
     payload = read_civitai_sidecar(path) if path else None
-    base_model = _collapse_base_model(_sidecar_base_model(payload))
+    base_model = _sidecar_base_model(payload)
     found, from_folder = _base_type_of(base_model, name) if path else (None, False)
     return {
         "name": name,
@@ -2142,11 +2075,7 @@ def model_base_info(name: str) -> dict[str, Any]:
 
 def find_model_path(name: str) -> str | None:
     """Locate a model by name across the folders different loaders use."""
-    for folder in ("loras", "checkpoints", "diffusion_models", "unet", "embeddings"):
-        path = _resolve_model_path(folder, name)
-        if path:
-            return path
-    return None
+    return _model_path_in(("loras", "checkpoints", "diffusion_models", "unet", "embeddings"), name)
 
 
 def lora_preview_path(model_path: str | None) -> str | None:
@@ -2187,10 +2116,14 @@ def _civitai_url(payload: dict[str, Any] | None) -> str | None:
 
 
 def _sidecar_base_model(payload: dict[str, Any] | None) -> str | None:
-    if not payload:
-        return None
-    value = payload.get("baseModel")
-    return value if isinstance(value, str) and value else None
+    """Civitai's base-model spelling with its whitespace tidied, and nothing else.
+
+    Grouping and matching go by base type (comfy_updater.base_types), which
+    knows which spellings are one model; the name itself is left as Civitai
+    wrote it.
+    """
+    value = (payload or {}).get("baseModel")
+    return re.sub(r"\s+", " ", value.strip()) or None if isinstance(value, str) else None
 
 
 def _thumbnail_dir() -> str | None:
@@ -2309,7 +2242,7 @@ def _index_entry(
     parsed = parse_lora_filename(name)
     has_preview = lora_preview_path(path) is not None
     payload = payload or {}
-    base_model = _collapse_base_model(_sidecar_base_model(payload))
+    base_model = _sidecar_base_model(payload)
     base_type, _ = _base_type_of(base_model, name)
     return {
         # The exact string a tag must contain.
@@ -2399,7 +2332,7 @@ def thumbnail_source(name: str, kind: str) -> str | None:
     """
     if not isinstance(name, str) or not name.lower().endswith(SUPPORTED_MODEL_EXTENSIONS):
         return None
-    if kind in {"loras", "embeddings", "checkpoints", "diffusion_models"}:
+    if kind in model_files.MODEL_FOLDER_KEYS:
         return lora_preview_path(_resolve_model_path(kind, name))
     if kind == "missing":
         found = model_files.missing_info(model_files.lora_roots(), name)
@@ -2408,6 +2341,44 @@ def thumbnail_source(name: str, kind: str) -> str | None:
         base = str(found[0])[: -len(CIVITAI_INFO_SUFFIX)]
         return lora_preview_path(base + ".safetensors")
     return None
+
+
+def _index_route(web, key: str, index):
+    """A route that answers with one library index under ``key``."""
+
+    @guarded
+    async def handler(request):
+        return web.json_response({key: await asyncio.to_thread(index)})
+
+    return handler
+
+
+async def _answer_thumbnail(request, web):
+    # An <img> sends no guard header, so picture_rejection checks the Host (DNS
+    # rebinding) and where the browser says it was asked from instead.
+    reason = picture_rejection(request.headers, request.host)
+    if reason:
+        return web.Response(status=403, text=reason)
+    kind = request.query.get("kind", "loras")
+    if kind != "missing" and kind not in model_files.MODEL_FOLDER_KEYS:
+        return web.Response(status=400, text="unknown kind")
+    # Resolving through folder_paths (or the configured loras roots) is what
+    # keeps this to model folders; an arbitrary path can never be requested.
+    preview = thumbnail_source(request.query.get("name", ""), kind)
+    if not preview:
+        return web.Response(status=404, text="no preview")
+
+    # The thumbnail is capped at 320px, which is a card. Looking properly at
+    # a preview wants the file itself, so one is served on request - still
+    # only ever a preview beside a configured model.
+    if request.query.get("full") == "1":
+        picture = preview
+    else:
+        # Decoding and re-encoding a preview is too slow for the event loop.
+        picture = await asyncio.to_thread(thumbnail_for, preview)
+        if not picture:
+            return web.Response(status=404, text="no thumbnail")
+    return web.FileResponse(picture, headers={"Cache-Control": "max-age=86400"})
 
 
 def _register_routes() -> None:
@@ -2425,25 +2396,13 @@ def _register_routes() -> None:
 
     # Every JSON route needs the panel's header (see request_guard). The
     # thumbnail route cannot ask for it, since an <img> sends none; it has its own check.
-    @routes.get("/warp-studio/loras")
-    @guarded
-    async def _loras(request):
-        return web.json_response({"loras": await asyncio.to_thread(lora_index)})
-
-    @routes.get("/warp-studio/models")
-    @guarded
-    async def _models(request):
-        return web.json_response({"models": await asyncio.to_thread(models_index)})
-
-    @routes.get("/warp-studio/loras/missing")
-    @guarded
-    async def _missing_loras(request):
-        return web.json_response({"loras": await asyncio.to_thread(missing_lora_index)})
-
-    @routes.get("/warp-studio/embeddings")
-    @guarded
-    async def _embeddings(request):
-        return web.json_response({"embeddings": await asyncio.to_thread(embedding_index)})
+    for path, key, index in (
+        ("/warp-studio/loras", "loras", lora_index),
+        ("/warp-studio/models", "models", models_index),
+        ("/warp-studio/loras/missing", "loras", missing_lora_index),
+        ("/warp-studio/embeddings", "embeddings", embedding_index),
+    ):
+        routes.get(path)(_index_route(web, key, index))
 
     @routes.get("/warp-studio/model/base")
     @guarded
@@ -2454,32 +2413,7 @@ def _register_routes() -> None:
 
     @routes.get("/warp-studio/lora/thumbnail")
     async def _thumbnail(request):
-        # An <img> sends no guard header, so picture_rejection checks the Host (DNS
-        # rebinding) and where the browser says it was asked from instead.
-        reason = picture_rejection(request.headers, request.host)
-        if reason:
-            return web.Response(status=403, text=reason)
-        name = request.query.get("name", "")
-        kind = request.query.get("kind", "loras")
-        if kind not in {"loras", "embeddings", "checkpoints", "diffusion_models", "missing"}:
-            return web.Response(status=400, text="unknown kind")
-        # Resolving through folder_paths (or the configured loras roots) is what
-        # keeps this to model folders; an arbitrary path can never be requested.
-        preview = thumbnail_source(name, kind)
-        if not preview:
-            return web.Response(status=404, text="no preview")
-
-        # The thumbnail is capped at 320px, which is a card. Looking properly at
-        # a preview wants the file itself, so one is served on request - still
-        # only ever a preview beside a configured model.
-        if request.query.get("full") == "1":
-            return web.FileResponse(preview, headers={"Cache-Control": "max-age=86400"})
-
-        # Decoding and re-encoding a preview is too slow for the event loop.
-        cached = await asyncio.to_thread(thumbnail_for, preview)
-        if not cached:
-            return web.Response(status=404, text="no thumbnail")
-        return web.FileResponse(cached, headers={"Cache-Control": "max-age=86400"})
+        return await _answer_thumbnail(request, web)
 
     logger.info("WarpPipe LoRA library routes registered")
 
@@ -2515,12 +2449,12 @@ def _register_prompt_writer_routes(routes, web, instance) -> None:
                 folder_paths.get_output_directory(),
                 folder_paths.get_temp_directory(),
             )
-            for root in roots:
-                root = os.path.realpath(root)
-                # _within, because commonpath raises across drives on Windows,
-                # and one root elsewhere must not hide the files in the others.
-                if _within(root, path) and os.path.isfile(path):
-                    return path
+            # _within, because commonpath raises across drives on Windows,
+            # and one root elsewhere must not hide the files in the others.
+            if os.path.isfile(path) and any(
+                _within(os.path.realpath(root), path) for root in roots
+            ):
+                return path
         except Exception:
             pass
         return None
@@ -2709,7 +2643,7 @@ class SaveImageCivitai:
                     name,
                 )
                 continue
-            loras.append((_lora_display_name(resolved), weight, model_autov2(path)))
+            loras.append((_bare_name(resolved), weight, model_autov2(path)))
 
         checkpoint_hash = model_autov2(resolve_model_file(graph_model))
 
@@ -2759,8 +2693,7 @@ class SaveImageCivitai:
             }
 
         import folder_paths
-        import numpy as np
-        from PIL import Image, PngImagePlugin
+        from PIL import PngImagePlugin
 
         height = int(images[0].shape[0])
         width = int(images[0].shape[1])
@@ -2793,33 +2726,29 @@ class SaveImageCivitai:
             )
             logger.info("Save Image (Civitai): %s", notes[-1])
 
+        if fmt["pillow"] == "PNG":
+            info = PngImagePlugin.PngInfo()
+            if embed_metadata:
+                info.add_text("parameters", parameters)
+            if embed_workflow:
+                if prompt is not None:
+                    info.add_text("prompt", json.dumps(prompt))
+                for key, value in (extra_pnginfo or {}).items():
+                    info.add_text(key, json.dumps(value))
+            options = {"pnginfo": info, "compress_level": 4}
+        else:
+            # No text chunks here, so the generation info goes in EXIF - the
+            # same place A1111 puts it for JPEG, and where Civitai looks.
+            options = {"quality": JPEG_QUALITY}
+            if embed_metadata:
+                options["exif"] = exif_with_parameters(parameters)
+
         results = []
-        for image in images:
-            array = np.clip(255.0 * image.cpu().numpy(), 0, 255).astype(np.uint8)
-            file_name = f"{filename}_{counter:05}_.{fmt['suffix']}"
+        for number, image in enumerate(images, counter):
+            file_name = f"{filename}_{number:05}_.{fmt['suffix']}"
             path = os.path.join(full_output_folder, file_name)
-            picture = Image.fromarray(array)
-
-            if fmt["pillow"] == "PNG":
-                png_info = PngImagePlugin.PngInfo()
-                if embed_metadata:
-                    png_info.add_text("parameters", parameters)
-                if embed_workflow:
-                    if prompt is not None:
-                        png_info.add_text("prompt", json.dumps(prompt))
-                    for key, value in (extra_pnginfo or {}).items():
-                        png_info.add_text(key, json.dumps(value))
-                picture.save(path, pnginfo=png_info, compress_level=4)
-            else:
-                # No text chunks here, so the generation info goes in EXIF - the
-                # same place A1111 puts it for JPEG, and where Civitai looks.
-                extra = {}
-                if embed_metadata:
-                    extra["exif"] = exif_with_parameters(parameters)
-                picture.save(path, fmt["pillow"], quality=JPEG_QUALITY, **extra)
-
+            _picture(image).save(path, fmt["pillow"], **options)
             results.append({"filename": file_name, "subfolder": subfolder, "type": "output"})
-            counter += 1
 
         # An image the node does not show is still saved; the list is only what
         # the node puts on screen.

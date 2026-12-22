@@ -2373,14 +2373,27 @@ standdown/            the notice shown when an old package is still active
 __init__.py           starts both halves, or stands down for an old package
 web/
   civitai_updater.js  the Warp Studio sidebar panel
-  rename_view.js      its Rename view
+  panel_*.js          its stylesheet, its settings and its toolbar
+  updates_card.js     the card of Updates and Issues
+  card_picture.js     that card's pictures; lightbox.js shows them at full size
+  file_menu.js        Download's list of a release's files
+  new_model.js        the box that downloads a new model from its link
+  rename_view.js      its Rename view, and rename_core.js the logic of it, without markup
   settings_fields.js  the path and list boxes in ComfyUI's settings
   gallery_view.js     its Gallery view: the cards, the Add buttons, the node picker, the bands
   gallery_core.js     the Gallery's search, filters, bands and card data, without markup
   prompt_target.js    which Prompt + LoRAs node a Gallery Add button adds to
   scroll_memory.js    each panel view's own scroll offset
   storage_migration.js  carries the Rename view's saved choices over
-  prompt_ui.js        the coloured prompt box, the strip, inline completion
+  prompt_ui.js        the prompt boxes of Prompt + LoRAs: wires the modules below to a node
+  prompt_editor.js    a box as a code editor; prompt_layer.js colours ComfyUI's own textarea
+  prompt_colours.js   what both of them colour
+  prompt_completion.js  the suggestions after a "/"
+  prompt_edit.js      the keys that change a tag or a line
+  prompt_strip.js     the line under the prompt, and a LoRA's details
+  prompt_box_size.js  how tall the boxes are
+  prompt_writer.js    the Prompt Writer; prompt_writer_*.js are its parts, one per area
+  prompt_chats.js     its chats and versions, as plain data
   lora_browser.js     the Browse LoRAs button, which opens the panel's Gallery
   model_base.js       which base model a node is wired to
   library.js          one fetch of the index, shared by both views
@@ -2575,7 +2588,11 @@ The panel has two layers: a backend service (`comfy_updater/`) and a frontend si
 #### Backend modules
 
 - `plugin.py`: bootstraps the config store, archive store, job manager, and route registration
-- `routes.py`: HTTP endpoints under `/warp-studio/updater/*`, the check-result cache, and merging of partial checks
+- `routes.py`: puts together the HTTP endpoints under `/warp-studio/updater/*`. Each group has its file: `routes_check.py` (the check, its result cache and the merging of partial checks), `routes_config.py`, `routes_files.py`, `routes_jobs.py`, `routes_models.py`, `routes_rename.py` and `routes_sources.py`; `routes_shared.py` holds what they share
+- `download_requests.py`: what may be downloaded, moved or deleted now, or why not
+- `rename_run.py`, `rename_edits.py` and `rename_status.py`: a finished dry run (saved, restored, applied), the edits of its rows, and whether the renamer can run
+- `naming_model_download.py`: downloads the naming model into ComfyUI's text encoder folders
+- `show_in_folder.py`: shows a file in the file manager
 - `jobs.py`: thread-based background job manager, result grouping, sorting, and the group outline
 - `updater_service.py`: scan/check pipeline for one model file at a time
 - `path_resolver.py`: resolve Comfy roots + `extra_model_paths.yaml` + custom roots, discover model files and orphan sidecars
@@ -2602,8 +2619,7 @@ The panel has two layers: a backend service (`comfy_updater/`) and a frontend si
 `web/civitai_updater.js`:
 
 - registers sidebar tab with `registerSidebarTab`
-- registers native Comfy settings via `app.registerExtension({ settings: [...] })`
-- syncs settings to backend config route
+- registers native Comfy settings via `app.registerExtension({ settings: [...] })`; `web/panel_settings.js` holds them and syncs them to the backend's config route
 - starts/polls jobs and renders result cards with thumbnails
 - reconnects to a running job after a page reload, and falls back to the
   on-disk cache when the server forgets a job (for example after a restart)
@@ -2940,7 +2956,7 @@ usually originate from other custom nodes using old APIs. They are not automatic
 #### The panel finds no models
 
 1. Verify selected model types.
-2. Verify the effective root counts under `Resolved Roots` in the panel's settings and click `Show`.
+2. Verify the effective root counts under `Model folders` in the panel's settings and click `Show`.
 3. Check the path source toggles under **Civitai Path Sources**.
 4. Add custom paths under **Civitai Custom Paths**.
 5. Re-run scan/check.

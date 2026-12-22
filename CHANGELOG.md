@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-A full review of the code: many fixes, and less waiting in the places that waited for nothing.
+A full review of the code: many fixes, less waiting in the places that waited for nothing, and a panel that can be read at the sidebar's default width.
 
 ### Security
 
@@ -23,6 +23,12 @@ A full review of the code: many fixes, and less waiting in the places that waite
 - **An interrupted download goes on where it stopped.** A dropped connection or a busy Civitai (HTTP 429) used to end the download and delete what was there. Now it waits and goes on by itself, up to five tries in a row. If that fails, or ComfyUI is closed, the partial file stays and the next Download of that file goes on from it. Stop still deletes it
 - **The Mature content setting applies to the Gallery too.** Blur blurs the pictures of mature models there, Hide leaves the models out and says how many. A model counts as mature when its `.civitai.info` says so
 - **The new-model box says when you still have other versions of the model.** A download from a link never replaces anything, but the box did not mention the old version. Now it names it, and **Show in Updates** goes to the model's card, where you can delete or archive it
+- **The panel fits the sidebar's default width.** The Gallery shows two cards side by side there instead of one, Updates has room for the version names, and Rename keeps its small pictures and puts the names under their label. Wider, it looks as before
+- **The panel is easier to read**: no text is smaller than 10 px, and the grey text is lighter
+- **Rename shows only the part of a folder that changes** (`flux-1 → flux.1`), with both paths in the tooltip. After Apply it says only what happened, without the zeros
+- **One spelling of the model types everywhere**: LoRA, UNet and VAE in the filters and settings too. "Resolved Roots" in the panel's settings is now "Model folders"
+- **A search after a `/` says when nothing matches** instead of staying silent
+- **Without a system prompt folder, the Prompt Writer names the place to choose one** (Settings → Warp Studio → Prompt Writer), not the setting's internal name
 - **The panel's fonts come with Warp Studio.** They were loaded from Google each time ComfyUI's page opened, which the README's list of contacted hosts did not mention
 - **The naming model is no longer taught base codes** (`krea2`, `zit`): tags come from the table and its rule alone. The next dry run asks it about every model once more, because its instructions changed, and a few names may come out different
 
@@ -42,6 +48,7 @@ A full review of the code: many fixes, and less waiting in the places that waite
   - Unticking a file no longer unticks its copies in other folders
   - A version called "FLUX v1.0" was tagged as Flux.2 Klein 9B Base in a library that has a file with the base `FLUX_2_KLEIN_9B_BASE`, and LTX-2 as LTX-2.3. A family's name alone no longer points to another base of it. The next dry run offers the right tag for files named that way
   - The warning about two models with the same name lists only models that really clash
+  - A copy of a file that swaps names with another one is removed in the same Apply. It used to stay
 - **Names for new releases, downloads and Rename**
   - A version whose name says its base gets that base's tag and folder, also when no file of that base is in the library yet: "v1.0 Ideogram4.6", listed on Civitai as Other, was filed under `other` or as Ideogram 4.0. The box for a pasted link shows that tag from the start
   - Words that tell a version apart no longer vanish unnoticed: "H3 Face Motion v1.0" became "v1". The naming model is asked about them once more
@@ -57,6 +64,9 @@ A full review of the code: many fixes, and less waiting in the places that waite
   - Starting a check keeps the base filters you had ticked
   - A double-click on a row's Delete no longer confirms the question it just asked
   - Esc in the search closes the field and keeps its text. Before, the text was gone while the list stayed filtered by it
+  - "Check again?" opens in the middle of the page, not in its top left corner
+  - The first number on a card is no longer cut off (18k downloads showed as 1)
+  - A check that ended because ComfyUI was restarted no longer says "Scan complete"
   - Checkpoints and diffusion models carry their own label in the Gallery instead of `LoRA`, and two files of the same name in both folders each get a card
   - Open in Explorer, the settings and Choose source no longer hold up ComfyUI while a sleeping drive answers
 - **Choose source** takes a link without `https://`, finds Hugging Face files with spaces or special characters in their names, stops reading the file when you close the box, and links a file even when its old preview is in use
@@ -72,6 +82,7 @@ A full review of the code: many fixes, and less waiting in the places that waite
   - Stop pressed right after sending really keeps the request from going out
   - A key file that can't be read is no longer overwritten by the next key you save, and one saved by an editor with a byte order mark is read
   - A model server on your own PC is reached directly also when Windows has a proxy set. The same goes for naming, which asks ComfyUI's own queue
+- **A pasted copy of the active Warp Send no longer takes over** from the original
 - **Warp Send, Warp Compare and Save Image (Civitai)** keep what they showed after an undo or a switch of tabs, activating a Send is one step of undo, and with more than 32 runs queued the first ones keep their before image
 
 ## [1.3.1] - 2026-12-20

@@ -26,7 +26,7 @@ export function useApi(api) {
 
 /** A request to one of the pack's routes, with the base path in front.
  *
- * `path` is the route as written in routes.py ("/warp-studio/..."). Without
+ * `path` is the route as the backend registers it ("/warp-studio/..."). Without
  * ComfyUI's api (node) it is a plain fetch of the same path.
  */
 export async function fetchRoute(path, init) {

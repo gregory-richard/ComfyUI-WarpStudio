@@ -1,5 +1,5 @@
 import { app } from "../../scripts/app.js";
-import { keepWidgetValuesByName, setWidgetValues } from "./widget_values.js";
+import { keepWidgetValuesByName, labelWidgets, setWidgetValues } from "./widget_values.js";
 
 // The Save Image (Civitai) node, named in the words a person would use.
 
@@ -38,9 +38,7 @@ app.registerExtension({
   async nodeCreated(node) {
     if (node.comfyClass !== NODE_ID) return;
 
-    for (const widget of node.widgets || []) {
-      if (FRIENDLY_LABELS[widget.name]) widget.label = FRIENDLY_LABELS[widget.name];
-    }
+    labelWidgets(node, FRIENDLY_LABELS);
     keepWidgetValuesByName(node, migrateSingleToggle);
 
     // A run that saved nothing used to look exactly like one that saved: the

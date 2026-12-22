@@ -6,6 +6,7 @@ import {
   collectSends,
   remember,
   resultKey,
+  settleActive,
   SHARED_WORKFLOW,
   sortedNames,
   validateRoute,
@@ -204,4 +205,30 @@ test("remember: writing a key again makes it the newest", () => {
       ["c", 4],
     ]
   );
+});
+
+const activeNames = (sends) => sends.filter((s) => s.active).map((s) => s.name);
+
+test("a pasted copy of the active Send leaves the original active", () => {
+  const original = send("Krea 2", 7, { active: true });
+  // A copy that sorts first is not the active one because of it.
+  const copy = send("Krea 2 copy", 2, { active: true });
+  const sends = infos(copy, original);
+  settleActive(sends, new Set([copy]));
+  assert.deepEqual(activeNames(sends), ["Krea 2"]);
+  assert.equal(copy.properties.active, false);
+  assert.equal(original.properties.active, true);
+});
+
+test("a copy whose original is gone is the active Send", () => {
+  const copy = send("Krea 2", 7, { active: true });
+  const sends = infos(send("SDXL", 1), copy);
+  settleActive(sends, new Set([copy]));
+  assert.deepEqual(activeNames(sends), ["Krea 2"]);
+});
+
+test("of several active Sends the first by index stays", () => {
+  const sends = infos(send("B", 5, { active: true }), send("A", 3, { active: true }), send("C", 1));
+  settleActive(sends);
+  assert.deepEqual(activeNames(sends), ["A"]);
 });

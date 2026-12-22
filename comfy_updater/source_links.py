@@ -343,7 +343,7 @@ def hf_matches(http, sha: str, repos: list[str]) -> list[dict]:
 
 
 def linked_record(info: dict | None) -> dict:
-    """The info file's ``extensions.linked`` (the source the user chose), or {}."""
+    """The info file's ``extensions.linked``: the source the user chose for this file, or {}."""
     extensions = info.get("extensions") if isinstance(info, dict) else None
     record = extensions.get("linked") if isinstance(extensions, dict) else None
     return record if isinstance(record, dict) else {}

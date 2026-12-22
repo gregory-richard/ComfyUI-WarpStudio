@@ -13,7 +13,7 @@ from pathlib import Path
 import queue
 import re
 import threading
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Callable, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple, Union
 
 from .base_types import base_written_in, tag_for_label
 from .civitai_client import CivitaiRequestError
@@ -177,15 +177,11 @@ def collect_entries(roots: Dict[str, List[Path]]) -> List[Entry]:
             if identity is None:
                 continue
             model_id, version_id = identity
-        if metadata_only:
-            stem = path.name[: -len(INFO_SIDECAR_SUFFIX)]
-        else:
-            stem = path.name[: -len(path.suffix)] if path.suffix else path.name
         entries.append(
             Entry(
                 path=path,
                 folder=path.parent,
-                stem=stem,
+                stem=path.name[: -len(INFO_SIDECAR_SUFFIX)] if metadata_only else path.stem,
                 model_type=item["modelType"],
                 metadata_only=metadata_only,
                 info=info,
@@ -372,8 +368,7 @@ def _split_duplicates(placed: List[Placed], model: Optional[dict] = None) -> Tup
             continue
         # How the copies are known to be one file; "none" (neither a live file nor a
         # stored hash) is a guess the panel does not mark for removal.
-        same_file_by = file_id.split(":", 1)[0] if file_id else "none"
-        same_file_by = "hash" if same_file_by == "sha" else same_file_by
+        same_file_by = {"file": "file", "sha": "hash"}.get(file_id.partition(":")[0], "none")
         version = _find_version(model, members[0].entry.version_id) or {}
         names = {id(item): _live_names(model, version, item) for item in members}
         with_weights = [item for item in members if item.entry.has_weights]
@@ -725,39 +720,37 @@ def _invented_message(word: str) -> str:
     return f'"{word}" is not in the model title, version names or file names.'
 
 
+# What to change about a flagged part, by the flag's kind. {part} is what the flag names: a word of the
+# answer, or one of the name's parts, whose text is {value}. {name} is the whole name.
+_FLAG_MESSAGES = {
+    "base-word": '"{part}" is a base model name; leave it out of the title and version.',
+    "version-format": 'write "{short_number}", not "{part}".',
+    "type-word": 'leave "{part}" out of the title and version.',
+    "base-number": '"{part}" is the base model\'s number, not a version; leave it out.',
+    "creator-in-title": '"{part}" is the creator\'s name; leave it out of the title.',
+    "noise-word": 'write "{noise}", not "{part}".',
+    "empty": "The {part} is empty.",
+    "forbidden": 'The {part} "{value}" has a character Windows does not allow in file names.',
+    "separator": 'The {part} "{value}" contains " - ".',
+    "non-ascii": "Use only plain letters a-z, digits, spaces, dots and hyphens; no emojis or other letters.",
+    "reserved": '"{name}" is a name Windows reserves.',
+    "trailing": '"{name}" ends with a dot or a space.',
+}
+
+
 def _flag_message(code: str, parts: NameParts) -> str:
-    kind, _, part = code.partition(":")
-    if kind == "base-word":
-        return f'"{part}" is a base model name; leave it out of the title and version.'
-    if kind == "version-format":
-        return f'write "{strip_zeros(part)}", not "{part}".'
-    if kind == "type-word":
-        return f'leave "{part}" out of the title and version.'
-    if kind == "base-number":
-        return f'"{part}" is the base model\'s number, not a version; leave it out.'
-    if kind == "creator-in-title":
-        return f'"{part}" is the creator\'s name; leave it out of the title.'
-    if kind == "title-in-version":
-        return f'the title and the version both say "{part}"; keep it in only one of them.'
-    if kind == "noise-word":
-        short = "high" if part.startswith("h") else "low"
-        return f'write "{short}", not "{part}".'
-    value = getattr(parts, part, "") if part else ""
-    if kind == "empty":
-        return f"The {part} is empty."
-    if kind == "forbidden":
-        return f'The {part} "{value}" has a character Windows does not allow in file names.'
-    if kind == "separator":
-        if part:
-            return f'The {part} "{value}" contains " - ".'
+    if code == "separator":
         return 'A part starts or ends with "-", which makes a new " - " in the file name.'
-    if kind == "non-ascii":
-        return "Use only plain letters a-z, digits, spaces, dots and hyphens; no emojis or other letters."
-    if kind == "reserved":
-        return f'"{assemble(parts)}" is a name Windows reserves.'
-    if kind == "trailing":
-        return f'"{assemble(parts)}" ends with a dot or a space.'
-    return code
+    kind, _, part = code.partition(":")
+    if kind not in _FLAG_MESSAGES:
+        return code
+    return _FLAG_MESSAGES[kind].format(
+        part=part,
+        value=getattr(parts, part, ""),
+        name=assemble(parts),
+        short_number=strip_zeros(part),
+        noise="high" if part.startswith("h") else "low",
+    )
 
 
 def _creator_from_answer(pending: _Pending, answer: ModelAnswer) -> str:
@@ -766,6 +759,14 @@ def _creator_from_answer(pending: _Pending, answer: ModelAnswer) -> str:
     if original and original != format_part(pending.model_input.creator):
         return original
     return ""
+
+
+def _answered_version(slot: Slot, answer: ModelAnswer, vocabulary: FrozenSet[str]) -> str:
+    """The version the AI gave a slot, with the fixes that need no asking (``tidy_version``)."""
+    return tidy_version(
+        format_part(answer.versions.get(slot.key, "")), vocabulary,
+        base_model=slot.base_model, xl_base=xl_is_base(slot.base_model),
+    )
 
 
 def _answer_problems(pending: _Pending, answer: ModelAnswer) -> List[str]:
@@ -785,10 +786,7 @@ def _answer_problems(pending: _Pending, answer: ModelAnswer) -> List[str]:
         probe = NameParts(
             creator=original or "creator",
             title=format_part(answer.title),
-            version=tidy_version(
-                format_part(answer.versions.get(slot.key, "")), vocabulary,
-                base_model=slot.base_model, xl_base=xl_is_base(slot.base_model),
-            ),
+            version=_answered_version(slot, answer, vocabulary),
             precision="",
             base="base",
         )
@@ -1045,162 +1043,207 @@ def _file_name_creator(stem: str) -> str:
 def _group_rows(
     pending: _Pending, answer: ModelAnswer, decisions: DecisionStore, base_codes: BaseCodeStore
 ) -> List[dict]:
-    group = pending.group
-    model_decision = decisions.model(group.model_id)
-    group_flags: List[str] = []
-    maker_found = "creator" in model_decision
-    if "creator" in model_decision:
-        creator = model_decision["creator"]
-    else:
-        creator = _creator_from_answer(pending, answer)
-        if creator:
-            maker_found = True
-            group_flags.append("maker-from-description")
-            if not maker_in_description(creator, pending.credit_text):
-                group_flags.append("maker-not-in-description")
-        else:
-            creator = pending.model_input.creator
-    # Civitai has no creator (a deleted account): the entry's own file name may still have one.
-    creator_fallback = "creator" not in model_decision and not format_part(creator)
-    title_from_answer = "title" not in model_decision
-    title = answer.title if title_from_answer else model_decision["title"]
-    title_invented = invented_words(pending.source, [answer.title]) if title_from_answer and not answer.unparsed else []
-    title_glued = (
-        glued_names(pending.model_input.title, answer.title, base_vocabulary(pending.base_names))
-        if title_from_answer and not answer.unparsed else []
-    )
-
+    decision = decisions.model(pending.group.model_id)
+    model = _answered_model(pending, answer, decision, base_codes)
     decided_keys: Set[str] = set()  # rows whose version the user decided
-    model_bases = list(dict.fromkeys(slot.base_model for slot, _members in pending.slot_members if slot.base_model))
-    vocabulary = base_vocabulary(pending.base_names)
-    # The bases this library has met, with the codes they had before the table ("zit"), which
-    # version names still use. From the whole table only a base written out with its number.
-    known_bases = base_codes.met()
-    old_codes = base_codes.raw_codes()
-    # For a file whose info names no base: the tags it may be filed under.
-    current_tags, old_tags = base_codes.current_tags(), base_codes.old_codes()
     rows: List[dict] = []
     for slot, members in pending.slot_members:
-        version_live = _find_version(group.model, slot.version_id) or {}
         for placed in members:
-            entry = placed.entry
-            flags = list(group_flags)
-            row_creator = creator
-            if creator_fallback:
-                row_creator = _file_name_creator(entry.stem)
-                if row_creator:
-                    flags.append("creator-from-file-name")
-            version = decisions.file(placed.file_key).get("version")
-            if version is None:
-                version = decisions.version(entry.version_id)
-            version_from_answer = version is None
-            if version_from_answer:
-                version = answer.versions.get(slot.key, "")
-                version = tidy_version(
-                    format_part(version), vocabulary, base_model=slot.base_model, xl_base=xl_is_base(slot.base_model)
-                )
-            else:
-                decided_keys.add(_entry_key(entry))
-            if answer.unparsed and (title_from_answer or version_from_answer):
-                flags.append("unparsed")
-            if version_from_answer and not answer.unparsed:
-                flags.extend(f"other-version:{word}" for word, _slot in _words_of_others(pending, slot, members, version))
-            invented = list(title_invented)
-            if version_from_answer and not answer.unparsed:
-                invented.extend(invented_words(pending.source, [version]))
-            flags.extend(f"invented:{word}" for word in invented)
-            flags.extend(f"glued-name:{word}" for word in title_glued)
-            # Civitai's base field is set by hand: a version whose own name names another base
-            # ("krea2 v1.0" listed as Flux.1 D) takes the base its name gives. Info found elsewhere
-            # has no such field: its version name is a file's name ("flux-2-klein-9b-fp8").
-            named_base, conflict = (
-                ("", "")
-                if group.found
-                else version_base(_text(version_live.get("name")), slot.base_model, known_bases, aliases=old_codes)
-            )
-            row_base = named_base or slot.base_model
-            code = base_codes.code(row_base) if row_base else None
-            if not row_base:
-                # No base in its info (found elsewhere, say): the tag it is filed under, when that is certain.
-                code, hint = _tag_of_file(entry.folder.name, entry.stem, current_tags, old_tags)
-                flags.extend([hint] if hint else [])
-            elif code is None:
-                code = _base_code(base_codes, row_base) or ""
-                flags.append("new-base-code")
-            parts = NameParts(
-                creator=format_part(row_creator),
-                title=format_part(title),
-                version=format_part(version),
-                precision=format_part(
-                    pending.precisions[id(placed)] if id(placed) in pending.precisions
-                    else _precision(placed, version_live)
-                ),
-                base=format_part(code),
-            )
-            flags.extend(_parts_flags(parts))
-            typed = {name for name, mine in (("title", not title_from_answer), ("version", not version_from_answer)) if mine}
-            flags.extend(users_own_words(name_check_flags(
-                parts.title, parts.version, vocabulary, xl_base=xl_is_base(row_base), base_model=row_base,
-                creator=parts.creator,
-            ), typed, parts.title, parts.version))
-            if conflict:
-                # It names another base, but not one the table knows: the user decides.
-                flags.append(f"base-conflict:{conflict}")
-            if _is_official_file(placed) and not maker_found:
-                # An official model re-uploaded: the uploader is rarely its maker.
-                flags.append("maker-unknown")
-            if group.found:
-                # Not Civitai's data: the user judges it, so the file starts unticked.
-                flags.append(f"{FOUND_FLAG}{entry.found.get('source') or 'elsewhere'}")
-            elif placed.file is None and entry.sha256:
-                flags.append("file-not-in-release")
-            new_stem = assemble(parts)
-            status = "unchanged" if new_stem == entry.stem else "change"
-            flags = list(dict.fromkeys(flags))
-            rows.append(
-                {
-                    "key": _entry_key(entry),
-                    "modelId": entry.model_id,
-                    "versionId": entry.version_id,
-                    "fileKey": placed.file_key,
-                    "modelPath": str(entry.path),
-                    "folder": str(entry.folder),
-                    "oldStem": entry.stem,
-                    "newStem": new_stem,
-                    "parts": asdict(parts),
-                    "changed": _changed(entry.stem, parts),
-                    "flags": flags,
-                    "status": status,
-                    "reason": "",
-                    "selected": False,
-                    # For re-assembling after an edit and for the sidecar title after apply.
-                    "baseModel": row_base,
-                    **({"civitaiBaseModel": slot.base_model, "baseFrom": "version-name"} if named_base else {}),
-                    # The model's other bases, for the base-word check after an edit.
-                    "modelBaseModels": model_bases,
-                    "liveTitle": pending.model_input.title,
-                    # The live Civitai uploader, whoever the name credits.
-                    "uploader": pending.model_input.creator,
-                    "metadataOnly": entry.metadata_only,
-                    **({"foundUrl": entry.found.get("url", "")} if group.found else {}),
-                    **_preview_fields(entry, group.model),
-                    **entry.identity,
-                }
-            )
+            saved_version = _saved_version(placed, decisions)
+            if saved_version is not None:
+                decided_keys.add(_entry_key(placed.entry))
+            rows.append(_named_row(model, slot, members, placed, saved_version))
     _mark_version_clashes(rows)
-    _names_from_files(rows, lambda row: bool(set(model_decision) & {"title", "creator"}) or row["key"] in decided_keys)
+    model_decided = "title" in decision or "creator" in decision
+    _names_from_files(rows, lambda row: model_decided or row["key"] in decided_keys)
     keep_own_names(rows, lambda row: decisions.file(str(row.get("fileKey") or "")).get("ownName") is True)
-    applied = model_decision.get("locked") is True
     for row in rows:
         if row["status"] == "unchanged":
-            # Where a tag came from says nothing about a name that stays.
-            row["flags"] = [flag for flag in row["flags"] if flag not in _TAG_HINTS]
-            if applied or row["key"] in decided_keys or row.get("nameSource") == "file":
-                # Found elsewhere, but its name was applied (or is the version you typed, or the file's
-                # own) and stays: nothing left to judge.
-                row["flags"] = [flag for flag in row["flags"] if not flag.startswith(FOUND_FLAG)]
+            # Where a tag came from says nothing about a name that stays. Found elsewhere, but its name was
+            # applied (or is the version you typed, or the file's own) and stays: nothing left to judge.
+            judged = (
+                decision.get("locked") is True or row["key"] in decided_keys or row.get("nameSource") == "file"
+            )
+            row["flags"] = [
+                flag for flag in row["flags"]
+                if flag not in _TAG_HINTS and not (judged and flag.startswith(FOUND_FLAG))
+            ]
         row["selected"] = row["status"] == "change" and not needs_review(row["flags"])
     return rows
+
+
+@dataclass
+class _AnsweredModel:
+    """What the rows of one model share: its answer, the parts its files have in common, and the base codes."""
+
+    pending: _Pending
+    answer: ModelAnswer
+    creator: str
+    maker_known: bool  # the user's creator, or one the description names
+    creator_flags: List[str]
+    title: str
+    title_decided: bool  # the user's title, not the answer's
+    title_invented: List[str]
+    title_glued: List[str]
+    vocabulary: FrozenSet[str]
+    base_models: List[str]
+    base_codes: BaseCodeStore
+    # The bases this library has met, with the codes they had before the table ("zit"), which
+    # version names still use. From the whole table only a base written out with its number.
+    known_bases: Dict[str, str]
+    learned_codes: Dict[str, str]
+    # For a file whose info names no base: the tags it may be filed under.
+    current_tags: Dict[str, str]
+    old_tags: Dict[str, Set[str]]
+
+
+def _answered_model(
+    pending: _Pending, answer: ModelAnswer, decision: dict, base_codes: BaseCodeStore
+) -> _AnsweredModel:
+    creator, maker_known, creator_flags = _model_creator(pending, answer, decision)
+    vocabulary = base_vocabulary(pending.base_names)
+    title_decided = "title" in decision
+    check_title = not title_decided and not answer.unparsed
+    return _AnsweredModel(
+        pending=pending,
+        answer=answer,
+        creator=creator,
+        maker_known=maker_known,
+        creator_flags=creator_flags,
+        title=decision["title"] if title_decided else answer.title,
+        title_decided=title_decided,
+        title_invented=invented_words(pending.source, [answer.title]) if check_title else [],
+        title_glued=glued_names(pending.model_input.title, answer.title, vocabulary) if check_title else [],
+        vocabulary=vocabulary,
+        base_models=list(dict.fromkeys(slot.base_model for slot, _members in pending.slot_members if slot.base_model)),
+        base_codes=base_codes,
+        known_bases=base_codes.met(),
+        learned_codes=base_codes.raw_codes(),
+        current_tags=base_codes.current_tags(),
+        old_tags=base_codes.old_codes(),
+    )
+
+
+def _model_creator(pending: _Pending, answer: ModelAnswer, decision: dict) -> Tuple[str, bool, List[str]]:
+    """(creator, whether that is known to be the maker, flags): the user's, else the maker the description
+    names, else the uploader."""
+    if "creator" in decision:
+        return decision["creator"], True, []
+    creator = _creator_from_answer(pending, answer)
+    if not creator:
+        return pending.model_input.creator, False, []
+    flags = ["maker-from-description"]
+    if not maker_in_description(creator, pending.credit_text):
+        flags.append("maker-not-in-description")
+    return creator, True, flags
+
+
+def _answer_flags(
+    model: _AnsweredModel, slot: Slot, members: List[Placed], version: str, version_decided: bool
+) -> List[str]:
+    """What is off about the AI's own title and version; nothing about the parts the user decided."""
+    if model.answer.unparsed:
+        return [] if model.title_decided and version_decided else ["unparsed"]
+    flags: List[str] = []
+    invented = list(model.title_invented)
+    if not version_decided:
+        flags.extend(f"other-version:{word}" for word, _slot in _words_of_others(model.pending, slot, members, version))
+        invented.extend(invented_words(model.pending.source, [version]))
+    flags.extend(f"invented:{word}" for word in invented)
+    flags.extend(f"glued-name:{word}" for word in model.title_glued)
+    return flags
+
+
+def _base_part(model: _AnsweredModel, base_model: str, entry: Entry) -> Tuple[str, List[str]]:
+    """The tag a file's name carries for its base, and the flags on where it came from."""
+    if not base_model:
+        # No base in its info (found elsewhere, say): the tag it is filed under, when that is certain.
+        tag, hint = _tag_of_file(entry.folder.name, entry.stem, model.current_tags, model.old_tags)
+        return tag, [hint] if hint else []
+    code = model.base_codes.code(base_model)
+    return (code, []) if code is not None else (tag_for_label(base_model), ["new-base-code"])
+
+
+def _named_row(
+    model: _AnsweredModel, slot: Slot, members: List[Placed], placed: Placed, saved_version: Optional[str]
+) -> dict:
+    """The row of one file. ``saved_version``: the version the user decided, None for the AI's."""
+    pending, entry = model.pending, placed.entry
+    found = pending.group.found
+    flags = list(model.creator_flags)
+    creator = model.creator
+    if not model.maker_known and not format_part(creator):
+        # Civitai has no creator (a deleted account): the entry's own file name may still have one.
+        creator = _file_name_creator(entry.stem)
+        if creator:
+            flags.append("creator-from-file-name")
+    version_decided = saved_version is not None
+    version = saved_version if version_decided else _answered_version(slot, model.answer, model.vocabulary)
+    flags.extend(_answer_flags(model, slot, members, version, version_decided))
+    named_base = conflict = ""
+    if not found:
+        # Civitai's base field is set by hand: a version whose own name names another base
+        # ("krea2 v1.0" listed as Flux.1 D) takes the base its name gives. Info found elsewhere
+        # has no such field: its version name is a file's name ("flux-2-klein-9b-fp8").
+        named_base, conflict = version_base(
+            slot.version_name, slot.base_model, model.known_bases, aliases=model.learned_codes
+        )
+    base_model = named_base or slot.base_model
+    tag, tag_flags = _base_part(model, base_model, entry)
+    flags.extend(tag_flags)
+    parts = NameParts(
+        creator=format_part(creator),
+        title=format_part(model.title),
+        version=format_part(version),
+        precision=format_part(pending.precisions[id(placed)]),
+        base=format_part(tag),
+    )
+    flags.extend(_parts_flags(parts))
+    decided = {name for name, mine in (("title", model.title_decided), ("version", version_decided)) if mine}
+    flags.extend(users_own_words(name_check_flags(
+        parts.title, parts.version, model.vocabulary, xl_base=xl_is_base(base_model), base_model=base_model,
+        creator=parts.creator,
+    ), decided, parts.title, parts.version))
+    if conflict:
+        # It names another base, but not one the table knows: the user decides.
+        flags.append(f"base-conflict:{conflict}")
+    if _is_official_file(placed) and not model.maker_known:
+        # An official model re-uploaded: the uploader is rarely its maker.
+        flags.append("maker-unknown")
+    if found:
+        # Not Civitai's data: the user judges it, so the file starts unticked.
+        flags.append(f"{FOUND_FLAG}{entry.found.get('source') or 'elsewhere'}")
+    elif placed.file is None and entry.sha256:
+        flags.append("file-not-in-release")
+    new_stem = assemble(parts)
+    return {
+        "key": _entry_key(entry),
+        "modelId": entry.model_id,
+        "versionId": entry.version_id,
+        "fileKey": placed.file_key,
+        "modelPath": str(entry.path),
+        "folder": str(entry.folder),
+        "oldStem": entry.stem,
+        "newStem": new_stem,
+        "parts": asdict(parts),
+        "changed": _changed(entry.stem, parts),
+        "flags": list(dict.fromkeys(flags)),
+        "status": "unchanged" if new_stem == entry.stem else "change",
+        "reason": "",
+        "selected": False,
+        # For re-assembling after an edit and for the sidecar title after apply.
+        "baseModel": base_model,
+        **({"civitaiBaseModel": slot.base_model, "baseFrom": "version-name"} if named_base else {}),
+        # The model's other bases, for the base-word check after an edit.
+        "modelBaseModels": model.base_models,
+        "liveTitle": pending.model_input.title,
+        # The live Civitai uploader, whoever the name credits.
+        "uploader": pending.model_input.creator,
+        "metadataOnly": entry.metadata_only,
+        **({"foundUrl": entry.found.get("url", "")} if found else {}),
+        **_preview_fields(entry, pending.group.model),
+        **entry.identity,
+    }
 
 
 # Hints on a row whose info names no base, saying where its tag came from (``_tag_of_file``).
@@ -1353,7 +1396,7 @@ class _FolderCheck:
         self._by_new: Dict[Tuple[str, str], List[dict]] = {}
 
     @classmethod
-    def for_groups(cls, groups: List[ModelGroup]) -> "_FolderCheck":
+    def for_groups(cls, groups: List[ModelGroup]) -> _FolderCheck:
         return cls(placed.entry for group in groups for placed in group.placed)
 
     def stays(self, entry: Entry) -> None:
@@ -1441,6 +1484,7 @@ def _title_key(row: dict) -> Optional[Tuple[str, str, str, str, str]]:
     return (str(parts.get("creator") or ""), title, version, str(parts.get("base") or ""), kind) if title else None
 
 
+@dataclass
 class _Namer:
     """Asks the AI for the groups given to ``add``, a batch of calls at a time.
 
@@ -1456,36 +1500,22 @@ class _Namer:
     is cached only while it clashes with no other model.
     """
 
-    def __init__(
-        self,
-        generator,
-        *,
-        decisions: DecisionStore,
-        base_codes: BaseCodeStore,
-        cache: AnswerCache,
-        clip_name: str,
-        folders: "_FolderCheck",
-        emit: Callable[[dict], None],
-        batch_size: int,
-        group_size: int,
-        lock=None,
-    ) -> None:
-        self.generator = generator
-        self.decisions = decisions
-        self.base_codes = base_codes
-        self.cache = cache
-        self.clip_name = clip_name
-        self.folders = folders
-        self.emit = emit
-        self.batch_size = max(1, int(batch_size))
-        self.group_size = max(1, int(group_size))
-        # Held while rows are placed and emitted: the fetch side emits rows too.
-        self.lock = lock if lock is not None else threading.RLock()
-        self.done = 0  # groups whose rows are emitted
-        self._new: List[_Pending] = []
-        self._retries: List[Tuple[_Pending, str]] = []
-        self._named: Dict[str, _Named] = {}
-        self._by_title: Dict[Tuple[str, str, str], List[str]] = {}
+    generator: object
+    decisions: DecisionStore
+    base_codes: BaseCodeStore
+    cache: AnswerCache
+    clip_name: str
+    folders: _FolderCheck
+    emit: Callable[[dict], None]
+    batch_size: int
+    group_size: int
+    # Held while rows are placed and emitted: the fetch side emits rows too.
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    done: int = 0  # groups whose rows are emitted
+    _new: List[_Pending] = field(default_factory=list)
+    _retries: List[Tuple[_Pending, str]] = field(default_factory=list)
+    _named: Dict[str, _Named] = field(default_factory=dict)
+    _by_title: Dict[Tuple[str, str, str, str, str], List[str]] = field(default_factory=dict)
 
     def _emit_rows(self, rows: List[dict]) -> None:
         with self.lock:
@@ -1774,11 +1804,24 @@ def name_groups(
         namer.flag_title_clashes()
 
 
+def _known_paths(rows: List[dict], listed: Iterable[Path]) -> Set[str]:
+    """The files the dry run has: those it covers (``listed``) and those of its rows."""
+    return {path_key(str(path)) for path in listed} | {path_key(str(row.get("modelPath") or "")) for row in rows}
+
+
+def _untracked_row(path: Path, model_type: str) -> dict:
+    """A kept row for a model file without Civitai info."""
+    entry = Entry(
+        path=path, folder=path.parent, stem=path.stem, model_type=model_type, metadata_only=False, info={},
+        model_id="", version_id="", sha256="", has_weights=True, identity=_identity(path),
+    )
+    return _finished_row(entry, path_file_key(path), "kept", UNTRACKED)
+
+
 def _untracked_rows(rows: List[dict], moves: Dict[str, str], listed: Iterable[Path]) -> List[dict]:
     """A kept row for each model file in a folder that moves which the dry run does not cover
     (``listed`` are the files it does): a file without Civitai info, such as one's own training."""
-    known = {path_key(str(path)) for path in listed}
-    known.update(path_key(str(row.get("modelPath") or "")) for row in rows)
+    known = _known_paths(rows, listed)
     types: Dict[str, str] = {}
     for row in rows:
         types.setdefault(path_key(str(row.get("folder") or "")), str(row.get("modelType") or ""))
@@ -1789,14 +1832,8 @@ def _untracked_rows(rows: List[dict], moves: Dict[str, str], listed: Iterable[Pa
         except OSError:
             continue
         for path in files:
-            if path.suffix.lower() not in SUPPORTED_MODEL_EXTENSIONS or path_key(str(path)) in known:
-                continue
-            entry = Entry(
-                path=path, folder=Path(folder), stem=path.name[: -len(path.suffix)],
-                model_type=types.get(path_key(folder), ""), metadata_only=False, info={}, model_id="",
-                version_id="", sha256="", has_weights=True, identity=_identity(path),
-            )
-            added.append(_finished_row(entry, path_file_key(path), "kept", UNTRACKED))
+            if path.suffix.lower() in SUPPORTED_MODEL_EXTENSIONS and path_key(str(path)) not in known:
+                added.append(_untracked_row(path, types.get(path_key(folder), "")))
     return added
 
 
@@ -1808,21 +1845,13 @@ def _two_type_rows(roots: Dict[str, List[Path]], rows: List[dict], listed: Itera
     shared = {str(code).lower() for code, tags in (old_codes or {}).items() if len(set(tags)) > 1}
     if not shared:
         return []
-    known = {path_key(str(path)) for path in listed}
-    known.update(path_key(str(row.get("modelPath") or "")) for row in rows)
+    known = _known_paths(rows, listed)
     rename_roots = {model_type: paths for model_type, paths in roots.items() if model_type in RENAME_TYPES}
-    added: List[dict] = []
-    for item in _dedupe_model_files(list_model_files(rename_roots)):
-        path: Path = item["path"]
-        stem = path.name[: -len(path.suffix)]
-        if path_key(str(path)) in known or parse_stem(stem).base.lower() not in shared:
-            continue
-        entry = Entry(
-            path=path, folder=path.parent, stem=stem, model_type=item["modelType"], metadata_only=False, info={},
-            model_id="", version_id="", sha256="", has_weights=True, identity=_identity(path),
-        )
-        added.append(_finished_row(entry, path_file_key(path), "kept", UNTRACKED))
-    return added
+    return [
+        _untracked_row(item["path"], item["modelType"])
+        for item in _dedupe_model_files(list_model_files(rename_roots))
+        if path_key(str(item["path"])) not in known and parse_stem(item["path"].stem).base.lower() in shared
+    ]
 
 
 def _mark_info_tags(rows: List[dict], entries: List[Entry], base_codes: BaseCodeStore) -> None:
@@ -1915,6 +1944,110 @@ def _local_base_pairs(entries: List[Entry]) -> List[Tuple[str, str]]:
 _POLL_SECONDS = 0.1
 
 
+class _DryRun:
+    """What the two sides of a dry run share: the fetch thread (``fetch``) and the naming one (``name``).
+
+    Rows are only emitted under ``lock``, and never after the run returned.
+    """
+
+    def __init__(
+        self,
+        by_model: Dict[str, List[Entry]],
+        client,
+        decisions: DecisionStore,
+        control,
+        progress: Callable[[int, int, str], None],
+        emit: Callable[[dict], None],
+    ) -> None:
+        self.by_model = by_model
+        self.client = client
+        self.decisions = decisions
+        self.control = control
+        self.progress = progress
+        self.emit = emit
+        self.total = len(by_model)
+        self.rows: List[dict] = []
+        self.lock = threading.RLock()
+        self.stop = threading.Event()  # set under ``lock`` when the run ends: the fetch side emits nothing after it
+        self._fetched = 0
+        self._without_group = 0
+        # The groups to name, then None; or the error that ended the fetching.
+        self._handoff: "queue.Queue[Union[ModelGroup, BaseException, None]]" = queue.Queue()
+        self._fetching = True  # the naming side's: False once it took the None
+
+    def keep(self, row: dict) -> None:
+        self.rows.append(row)
+        self.emit(row)
+
+    def _report(self, namer: _Namer) -> None:
+        # Under the lock, and never once the run has ended: a late report from the fetch
+        # side must not overwrite the job's last progress.
+        with self.lock:
+            if self.stop.is_set():
+                return
+            done, total = namer.done + self._without_group, self.total
+            self.progress(done, total, f"Named {done} of {total} · fetched {self._fetched} of {total}")
+
+    def fetch(self, namer: _Namer, folders: _FolderCheck) -> None:
+        """The fetch thread's body."""
+        try:
+            for model_id, model_entries in self.by_model.items():
+                if self.stop.is_set() or _stopped(self.control):
+                    break
+                self._fetch_model(model_id, model_entries, folders)
+                self._report(namer)
+        except BaseException as exc:  # noqa: BLE001 - handed to the naming side, which raises it
+            self._handoff.put(exc)
+            return
+        self._handoff.put(None)
+
+    def _fetch_model(self, model_id: str, model_entries: List[Entry], folders: _FolderCheck) -> None:
+        group, model_rows = _classify_model(model_id, model_entries, self.client, self.decisions)
+        renamed = {id(placed.entry) for placed in group.placed} if group is not None else set()
+        extra = {row["key"] for row in model_rows if sure_duplicate(row)}
+        with self.lock:
+            if self.stop.is_set():
+                return
+            for entry in model_entries:
+                if id(entry) not in renamed and _entry_key(entry) not in extra:
+                    folders.stays(entry)
+            for row in model_rows:
+                self.keep(row)
+            self._fetched += 1
+            if group is None:
+                self._without_group += 1
+        if group is not None:
+            self._handoff.put(group)
+
+    def _take(self, namer: _Namer, wait: bool) -> None:
+        """Hand every fetched group to the namer; with ``wait``, wait a moment for the first."""
+        while self._fetching:
+            try:
+                item = self._handoff.get(timeout=_POLL_SECONDS) if wait else self._handoff.get_nowait()
+            except queue.Empty:
+                return
+            wait = False
+            if isinstance(item, BaseException):
+                raise item
+            if item is None:
+                self._fetching = False
+            else:
+                namer.add(item)
+
+    def name(self, namer: _Namer) -> bool:
+        """Name the groups as they come. True once all are named, False when stopped."""
+        while not _stopped(self.control):
+            # Wait for more only while there is not yet a full call to ask.
+            self._take(namer, wait=self._fetching and not namer.has_full_call())
+            if namer.has_full_call() or (namer.has_work() and not self._fetching):
+                self._report(namer)
+                namer.run_batch()
+                self._report(namer)
+            elif not self._fetching:
+                return True
+        return False
+
+
 def run_dry_run(
     roots: Dict[str, List[Path]],
     client,
@@ -1936,27 +2069,17 @@ def run_dry_run(
     duplicate, error) at once and hands its group to this thread, which names the
     groups as they come, ``group_size`` per call. Both stop on cancel; an error on
     the fetch thread ends the run as the job's error; a ``NamingModelError`` stops
-    both and keeps the rows already emitted. Rows are only emitted under ``lock``,
-    and never after the run returned.
+    both and keeps the rows already emitted.
     """
-    rows: List[dict] = []
-    lock = threading.RLock()
-    stop = threading.Event()  # set under ``lock`` when the run ends: the fetch side emits nothing after it
-
-    def keep(row: dict) -> None:
-        rows.append(row)
-        emit(row)
-
     entries = collect_entries(roots)
     if _stopped(control):
-        return _summary(entries, rows), rows
+        return _summary(entries, []), []
     # Before the first question, so no model is named with a code the AI made up.
     local_pairs = _local_base_pairs(entries)
     base_codes.meet(base for base, _stem in local_pairs)
     base_codes.seed(local_pairs)
 
-    by_model = _by_model(entries)
-    total = len(by_model)
+    run = _DryRun(_by_model(entries), client, decisions, control, progress, emit)
     folders = _FolderCheck(entries)
     namer = _Namer(
         generator,
@@ -1965,106 +2088,45 @@ def run_dry_run(
         cache=cache,
         clip_name=clip_name,
         folders=folders,
-        emit=keep,
+        emit=run.keep,
         batch_size=batch_size,
         group_size=group_size,
-        lock=lock,
+        lock=run.lock,
     )
-    counts = {"fetched": 0, "without_group": 0}
-
-    def report() -> None:
-        # Under the lock, and never once the run has ended: a late report from the fetch
-        # side must not overwrite the job's last progress.
-        with lock:
-            if stop.is_set():
-                return
-            done = namer.done + counts["without_group"]
-            progress(done, total, f"Named {done} of {total} · fetched {counts['fetched']} of {total}")
-
-    handoff: "queue.Queue[Tuple[str, object]]" = queue.Queue()
-
-    def fetch() -> None:
-        try:
-            for model_id, model_entries in by_model.items():
-                if stop.is_set() or _stopped(control):
-                    break
-                group, model_rows = _classify_model(model_id, model_entries, client, decisions)
-                renamed = {id(placed.entry) for placed in group.placed} if group is not None else set()
-                extra = {row["key"] for row in model_rows if sure_duplicate(row)}
-                with lock:
-                    if stop.is_set():
-                        break
-                    for entry in model_entries:
-                        if id(entry) not in renamed and _entry_key(entry) not in extra:
-                            folders.stays(entry)
-                    for row in model_rows:
-                        keep(row)
-                    counts["fetched"] += 1
-                    if group is None:
-                        counts["without_group"] += 1
-                if group is not None:
-                    handoff.put(("group", group))
-                report()
-        except BaseException as exc:  # noqa: BLE001 - handed to the naming side, which raises it
-            handoff.put(("error", exc))
-            return
-        handoff.put(("done", None))
-
-    fetching = True
-
-    def take(wait: bool) -> None:
-        """Hand every fetched group to the namer; with ``wait``, wait a moment for the first."""
-        nonlocal fetching
-        while fetching:
-            try:
-                kind, value = handoff.get(timeout=_POLL_SECONDS) if wait else handoff.get_nowait()
-            except queue.Empty:
-                return
-            wait = False
-            if kind == "error":
-                raise value  # type: ignore[misc]
-            if kind == "done":
-                fetching = False
-            else:
-                namer.add(value)  # type: ignore[arg-type]
-
-    worker = threading.Thread(target=fetch, name="renamer-fetch", daemon=True)
+    worker = threading.Thread(target=run.fetch, args=(namer, folders), name="renamer-fetch", daemon=True)
     worker.start()
     finished = False
     try:
-        while not _stopped(control):
-            # Wait for more only while there is not yet a full call to ask.
-            take(wait=fetching and not namer.has_full_call())
-            if namer.has_full_call() or (namer.has_work() and not fetching):
-                report()
-                namer.run_batch()
-                report()
-            elif not fetching and not namer.has_work():
-                finished = True
-                break
+        finished = run.name(namer)
     finally:
-        with lock:
+        with run.lock:
             # Whenever naming ends (done, stopped or failed), before the run's rows are final.
             namer.flag_title_clashes()
-            learned = base_codes.raw_codes()
-            listed = [entry.path for entry in entries]
-            old_codes = base_codes.old_codes()
-            _mark_info_tags(rows, entries, base_codes)
-            unsure = _two_type_rows(roots, rows, listed, old_codes)
-            rows.extend(unsure)
-            for row in unsure:
-                emit(row)  # a file without Civitai info whose name ends in an old code two types shared
-            mark_tag_choices(rows, decisions)
-            for row in place_moves(rows, renamed_roots(roots), learned=learned, listed=listed, old_codes=old_codes):
-                emit(row)  # a file without Civitai info, listed because its folder moves
-            stop.set()
+            _finish_rows(run, roots, entries, decisions, base_codes)
+            run.stop.set()
         # A cancelled fetch ends within a request. After a NamingModelError or a fetch error
         # one Civitai request may still be in flight and outlive the run: the client's
         # should_stop is the job's cancel flag, not ``stop``. It emits nothing once ``stop``
         # is set, so don't wait long for it.
         worker.join(timeout=1.0)
     if finished:
+        total = run.total
         progress(total, total, f"Named {total} models · fetched {total} of {total}")
     # Only now: with ``stop`` set no row can be added, so the summary matches the rows returned.
-    with lock:
-        return _summary(entries, rows), rows
+    with run.lock:
+        return _summary(entries, run.rows), run.rows
+
+
+def _finish_rows(
+    run: _DryRun, roots: Dict[str, List[Path]], entries: List[Entry], decisions: DecisionStore, base_codes: BaseCodeStore
+) -> None:
+    """Once every name is out: the files without Civitai info that belong in the list, and the folder moves."""
+    rows = run.rows
+    listed = [entry.path for entry in entries]
+    learned, old_codes = base_codes.raw_codes(), base_codes.old_codes()
+    _mark_info_tags(rows, entries, base_codes)
+    for row in _two_type_rows(roots, rows, listed, old_codes):
+        run.keep(row)  # a file without Civitai info whose name ends in an old code two types shared
+    mark_tag_choices(rows, decisions)
+    for row in place_moves(rows, renamed_roots(roots), learned=learned, listed=listed, old_codes=old_codes):
+        run.emit(row)  # a file without Civitai info, listed because its folder moves

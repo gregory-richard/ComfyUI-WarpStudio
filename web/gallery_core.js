@@ -115,11 +115,8 @@ export function galleryOnlyBases(galleryBases, otherBases, spellings = null) {
   return (galleryBases || []).filter((base) => !taken.has(baseKey(base)) && !spelledOut(base));
 }
 
-const num = (value) => (Number.isFinite(Number(value)) && value != null ? Number(value) : 0);
-const time = (iso) => {
-  const ms = Date.parse(iso ?? "");
-  return Number.isNaN(ms) ? 0 : ms;
-};
+const num = (value) => Number(value) || 0;
+const time = (iso) => Date.parse(iso) || 0;
 const byId = (x, y) => String(x.id).localeCompare(String(y.id));
 
 /** The name a card shows: the file's own when it follows the naming scheme. */
@@ -158,7 +155,7 @@ export function stackEntries(entries) {
   return [...stacks.values()].map((stack) => ({ ...stack, members: stack.members.sort(newest) }));
 }
 
-export const STAT_SORTS = ["downloads", "likes", "comments"];
+const STAT_SORTS = ["downloads", "likes", "comments"];
 
 /** Civitai's categories as the Gallery names them, keyed by the tag. */
 export const CATEGORY_LABELS = {
@@ -183,11 +180,11 @@ export const NO_CATEGORY = "No category";
 /** The Civitai numbers kept for a stack's model, or null. */
 function recordOf(stack, stats) {
   const id = stack.members[0].model_id;
-  return (id && stats?.get?.(String(id))) || null;
+  return (id && stats?.get(String(id))) || null;
 }
 
 /** The shown member's number for a stat sort, or null when there is none. */
-export function statOf(stack, sort, stats) {
+function statOf(stack, sort, stats) {
   const value = recordOf(stack, stats)?.[sort];
   return Number.isFinite(value) ? value : null;
 }
@@ -199,6 +196,12 @@ export function categoryOf(stack, stats) {
   // Turbo and realism LoRAs come filed as a base model; among LoRAs that says nothing.
   if (key === "base model" && (stack.members[0].kind || KIND) === KIND) return "";
   return key;
+}
+
+/** The name of the band a stack goes in: its category's, or its base. */
+export function bandOf(stack, groupBy, stats) {
+  if (groupBy !== "category") return groupOf(stack.members[0]);
+  return CATEGORY_LABELS[categoryOf(stack, stats)] || NO_CATEGORY;
 }
 
 /** A count for a card badge: 950, 11.6k, 1.2M. Not a count gives "". */
@@ -232,35 +235,23 @@ export function arrange(
   if (groupBy === "none") {
     return [{ base: null, fits: false, stacks: [...stacks].sort(order) }];
   }
-  if (groupBy === "category") {
-    const byLabel = new Map();
-    for (const stack of stacks) {
-      const key = categoryOf(stack, stats);
-      const label = key ? CATEGORY_LABELS[key] : NO_CATEGORY;
-      if (!byLabel.has(label)) byLabel.set(label, []);
-      byLabel.get(label).push(stack);
-    }
-    return [...byLabel]
-      .map(([label, list]) => ({ base: label, fits: false, stacks: list.sort(order) }))
-      .sort(
-        (x, y) =>
-          (x.base === NO_CATEGORY) - (y.base === NO_CATEGORY) || x.base.localeCompare(y.base)
-      );
-  }
+  const byCategory = groupBy === "category";
   const bands = new Map();
   for (const stack of stacks) {
-    const base = groupOf(shown(stack));
-    if (!bands.has(base)) bands.set(base, []);
-    bands.get(base).push(stack);
+    const name = bandOf(stack, groupBy, stats);
+    if (!bands.has(name)) bands.set(name, []);
+    bands.get(name).push(stack);
   }
+  const noCategoryLast = (x, y) => (x.base === NO_CATEGORY) - (y.base === NO_CATEGORY);
+  const fittingThenBiggest = (x, y) => y.fits - x.fits || y.stacks.length - x.stacks.length;
+  const first = byCategory ? noCategoryLast : fittingThenBiggest;
   return [...bands]
-    .map(([base, list]) => ({ base, fits: fitting.has(base), stacks: list.sort(order) }))
-    .sort(
-      (x, y) =>
-        Number(y.fits) - Number(x.fits) ||
-        y.stacks.length - x.stacks.length ||
-        x.base.localeCompare(y.base)
-    );
+    .map(([base, list]) => ({
+      base,
+      fits: !byCategory && fitting.has(base),
+      stacks: list.sort(order),
+    }))
+    .sort((x, y) => first(x, y) || x.base.localeCompare(y.base));
 }
 
 /** The folded bases that still exist; a remembered one that is gone is dropped. */
@@ -301,11 +292,9 @@ function otherBases(bases, own) {
  * `key` is the file's name as ComfyUI knows it, `card` the card's own key.
  * `numbers` is the model's Civitai record from the check (see statOf), if any. */
 export function cardModel(entry, numbers = null) {
-  const stem = stemOf(entry.id);
   const base = groupOf(entry);
   const kind = entry.kind || KIND;
-  const has = numbers && typeof numbers === "object";
-  const image = has && typeof numbers.creatorImage === "string" ? numbers.creatorImage : "";
+  const version = (entry.structured && entry.version) || "";
   return {
     key: entry.id,
     card: cardKeyOf(entry),
@@ -313,23 +302,21 @@ export function cardModel(entry, numbers = null) {
     kind,
     typeLabel: TYPE_LABEL[kind] || TYPE_LABEL[KIND],
     base,
-    moreBases: has ? otherBases(numbers.bases, base) : null,
+    moreBases: numbers && otherBases(numbers.bases, base),
     creator: entry.creator || "",
-    creatorImage: image,
-    detail: entry.structured && entry.version ? `${entry.version} · ${base}` : base,
-    versionSuffix: entry.structured && entry.version ? entry.version : "",
-    stats: has
-      ? {
-          downloads: num(numbers.downloads),
-          likes: num(numbers.likes),
-          comments: num(numbers.comments),
-          tipped: num(numbers.tipped),
-        }
-      : null,
+    creatorImage: numbers?.creatorImage || "",
+    detail: version ? `${version} · ${base}` : base,
+    versionSuffix: version,
+    stats: numbers && {
+      downloads: num(numbers.downloads),
+      likes: num(numbers.likes),
+      comments: num(numbers.comments),
+      tipped: num(numbers.tipped),
+    },
     triggers: (entry.triggers || []).length,
     url: entry.url || null,
     thumbnail: entry.has_preview ? entry.thumbnail : null,
-    stem,
+    stem: stemOf(entry.id),
     missing: Boolean(entry.missing),
   };
 }

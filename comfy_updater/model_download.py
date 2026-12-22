@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import itertools
 import os
 import re
 import shutil
@@ -125,8 +126,7 @@ def open_download(
     url = _normalise(url)
     if not _is_civitai_https_url(url):
         raise DownloadError("Refused a download link that isn't Civitai's.")
-    hops = 0
-    while True:
+    for hop in itertools.count():
         on_civitai = _is_civitai_https_url(url)
         headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
         if on_civitai and api_key:
@@ -141,32 +141,37 @@ def open_download(
             allow_redirects=False,
         )
         try:
-            status = response.status_code
-            if status in _REDIRECT_STATUSES and response.headers.get("Location"):
-                hops += 1
-                if hops > max_redirects:
-                    raise DownloadError("Too many redirects.")
-                url = _normalise(urljoin(url, response.headers["Location"]))
-                if not _is_civitai_https_url(url) and not is_public_https(url):
-                    raise DownloadError(f"Refused a redirect to {urlsplit(url).hostname or 'that address'}.")
-                response.close()
-                continue
-            if 200 <= status < 300:
-                content_type = str(response.headers.get("Content-Type", "")).lower()
-                if on_civitai and content_type.startswith("text/html"):
-                    raise DownloadError(API_KEY_MESSAGE)
+            location = response.headers.get("Location")
+            if response.status_code not in _REDIRECT_STATUSES or not location:
+                _check_answer(response, on_civitai=on_civitai, start=start)
                 return response
-            if on_civitai and status in (401, 403):
-                raise DownloadError(API_KEY_MESSAGE)
-            if status == 416 and start:
-                raise _NoSuchRange(_content_range(response)[1])
-            message = f"The download failed (HTTP {status} {getattr(response, 'reason', '')})."
-            if status in _BUSY_STATUSES:
-                raise _TryAgain(message, _retry_after_seconds(response))
-            raise DownloadError(message)
+            if hop >= max_redirects:
+                raise DownloadError("Too many redirects.")
+            url = _normalise(urljoin(url, location))
+            if not _is_civitai_https_url(url) and not is_public_https(url):
+                raise DownloadError(f"Refused a redirect to {urlsplit(url).hostname or 'that address'}.")
         except BaseException:
             response.close()
             raise
+        response.close()
+
+
+def _check_answer(response, *, on_civitai: bool, start: int) -> None:
+    """Raise unless the answer is the file."""
+    status = response.status_code
+    answered = 200 <= status < 300
+    # Civitai asks for a sign-in with a page.
+    page = str(response.headers.get("Content-Type", "")).lower().startswith("text/html")
+    if on_civitai and (status in (401, 403) or (answered and page)):
+        raise DownloadError(API_KEY_MESSAGE)
+    if answered:
+        return
+    if status == 416 and start:
+        raise _NoSuchRange(_content_range(response)[1])
+    message = f"The download failed (HTTP {status} {getattr(response, 'reason', '')})."
+    if status in _BUSY_STATUSES:
+        raise _TryAgain(message, _retry_after_seconds(response))
+    raise DownloadError(message)
 
 
 def _normalise(url: str) -> str:
@@ -192,111 +197,160 @@ def download_to(
 ) -> None:
     """Download one file to ``target``, through a ``.part`` file checked against ``sha256``."""
     target = Path(target)
-    if target.exists():
-        raise FileExistsError(f"A file named {target.name} is already there.")
+    _refuse_existing(target)
     if not sha256:
         raise DownloadError(NO_SHA_MESSAGE)
     wanted = sha256.strip().lower()
-    part = target.with_name(target.name + ".part")
-    response = None
-    handle = None
-    received = False
-    failures = 0
+
+    def ask(start: int):
+        return open_download(session, url, api_key=api_key, timeout=timeout, start=start)
+
+    def receive() -> None:
+        _receive_all(
+            part, ask, target=target, should_stop=should_stop, on_progress=on_progress,
+            expected_size=expected_size, chunk_size=chunk_size,
+        )
+
+    part = _Part(target.with_name(target.name + ".part"))
     try:
-        # What an earlier download left. The hash at the end tells whether it was this file's.
-        digest, written = _read_part(part, chunk_size, should_stop)
-        leftover = written > 0
-        while True:
-            began = written
-            try:
-                response = open_download(session, url, api_key=api_key, timeout=timeout, start=written)
-                start, length = _span(response)
-                if start != written:
-                    if start:
-                        _close(response)
-                        raise _NoSuchRange(0)
-                    digest, written, leftover = hashlib.sha256(), 0, False
-                total = length or max(int(expected_size or 0), 0)
-                check_free_space(target, length - written, reclaimed=0 if written else _size(part))
-                if handle is None:
-                    handle = open(part, "ab")
-                if not written:
-                    handle.truncate(0)
-                for chunk in response.iter_content(chunk_size=chunk_size):
-                    if not chunk:
-                        continue
-                    handle.write(chunk)
-                    digest.update(chunk)
-                    written += len(chunk)
-                    received = True
-                    on_progress(written, total)
-                    if should_stop():
-                        raise DownloadStopped()
-                if written < length:
-                    raise _TryAgain(EARLY_STOP_MESSAGE)
-                break
-            except _NoSuchRange as exc:
-                if exc.size == written:
-                    break  # The leftover is the whole file.
-                digest, written, leftover = hashlib.sha256(), 0, False
-            except (requests.RequestException, _TryAgain) as exc:
-                failures = 1 if written - began >= RESUME_GAIN else failures + 1
-                # A host that never answered is an error at once; only a download under way waits.
-                offline = isinstance(exc, requests.RequestException) and not received
-                if offline or failures > RESUME_TRIES:
-                    raise
-                _close(response)
-                _pause(getattr(exc, "wait", None) or min(2.0**failures, RESUME_MAX_DELAY), should_stop)
-        _close(response)
-        if handle is not None:
-            # On the drive before the name: after a power cut, a file under its name is whole.
-            handle.flush()
-            os.fsync(handle.fileno())
-            handle.close()
-        if digest.hexdigest() != wanted:
-            part.unlink(missing_ok=True)
-            if not leftover:
-                raise DownloadError(HASH_MESSAGE)
+        part.read_leftover(chunk_size, should_stop)
+        receive()
+        if part.leftover and part.digest.hexdigest() != wanted:
             # The leftover was not this file's: once more, from the start.
-            return download_to(
-                target, url, sha256, session=session, api_key=api_key, timeout=timeout,
-                should_stop=should_stop, on_progress=on_progress, expected_size=expected_size,
-                chunk_size=chunk_size,
-            )
-        if target.exists():
-            raise FileExistsError(f"A file named {target.name} is already there.")
-        _move_into_place(part, target, should_stop)
+            part.discard()
+            _refuse_existing(target)
+            receive()
+        if part.digest.hexdigest() != wanted:
+            part.discard()
+            raise DownloadError(HASH_MESSAGE)
+        _move_into_place(part.path, target, should_stop)
     except (requests.RequestException, DownloadError) as exc:
         # What is there stays: the next download of this file goes on from it.
-        _close(handle, response)
-        if not _size(part):
-            _drop(part)
+        _close(part.handle)
+        if not _size(part.path):
+            _drop(part.path)
         if isinstance(exc, DownloadError):
             raise
-        if received:
+        if part.received:
             raise DownloadError(EARLY_STOP_MESSAGE) from exc
         raise DownloadError(f"The download failed: {_without_queries(str(exc))}"[:300]) from exc
     except BaseException:
-        _close(handle, response)
-        _drop(part)
+        _close(part.handle)
+        _drop(part.path)
         raise
 
 
-def _read_part(part: Path, chunk_size: int, should_stop: Callable[[], bool]) -> tuple:
-    """The SHA-256 so far and the size of a ``.part`` left behind; a fresh hash and 0 without one."""
-    digest = hashlib.sha256()
-    size = 0
+def _refuse_existing(target: Path) -> None:
+    if target.exists():
+        raise FileExistsError(f"A file named {target.name} is already there.")
+
+
+class _Part:
+    """The ``.part`` a download goes through: how much of it is there, and the SHA-256 of that."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.handle = None
+        self.received = False
+        self.start_over()
+
+    def start_over(self) -> None:
+        """Count from nothing again; ``open`` then empties the file."""
+        self.digest = hashlib.sha256()
+        self.written = 0
+        self.leftover = False
+
+    def read_leftover(self, chunk_size: int, should_stop: Callable[[], bool]) -> None:
+        """Hash what an earlier download left. The hash at the end tells whether it was this file's."""
+        try:
+            handle = open(self.path, "rb")
+        except FileNotFoundError:
+            return
+        with handle:
+            while chunk := handle.read(chunk_size):
+                self.digest.update(chunk)
+                self.written += len(chunk)
+                if should_stop():
+                    raise DownloadStopped()
+        self.leftover = self.written > 0
+
+    def open(self) -> None:
+        if self.handle is None:
+            self.handle = open(self.path, "ab")
+        if not self.written:
+            self.handle.truncate(0)
+
+    def write(self, chunk: bytes) -> None:
+        self.handle.write(chunk)
+        self.digest.update(chunk)
+        self.written += len(chunk)
+        self.received = True
+
+    def close(self) -> None:
+        if self.handle is None:
+            return
+        # On the drive before the name: after a power cut, a file under its name is whole.
+        self.handle.flush()
+        os.fsync(self.handle.fileno())
+        self.handle.close()
+        self.handle = None
+
+    def discard(self) -> None:
+        self.path.unlink(missing_ok=True)
+        self.received = False
+        self.start_over()
+
+
+def _receive_all(
+    part: _Part, ask, *, target: Path, should_stop, on_progress, expected_size: int, chunk_size: int
+) -> None:
+    """Fill the ``.part`` and close it, taking a connection that dropped up again where it stopped."""
+    failures = 0
+    while True:
+        began = part.written
+        try:
+            _receive(
+                part, ask, target=target, should_stop=should_stop, on_progress=on_progress,
+                expected_size=expected_size, chunk_size=chunk_size,
+            )
+            break
+        except _NoSuchRange as exc:
+            if exc.size == part.written:
+                break  # The leftover is the whole file.
+            part.start_over()
+        except (requests.RequestException, _TryAgain) as exc:
+            failures = 1 if part.written - began >= RESUME_GAIN else failures + 1
+            # A host that never answered is an error at once; only a download under way waits.
+            offline = isinstance(exc, requests.RequestException) and not part.received
+            if offline or failures > RESUME_TRIES:
+                raise
+            _pause(getattr(exc, "wait", None) or min(2.0**failures, RESUME_MAX_DELAY), should_stop)
+    part.close()
+
+
+def _receive(part: _Part, ask, *, target: Path, should_stop, on_progress, expected_size: int, chunk_size: int) -> None:
+    """Ask once for what the ``.part`` still lacks, and add it."""
+    response = ask(part.written)
     try:
-        handle = open(part, "rb")
-    except FileNotFoundError:
-        return digest, size
-    with handle:
-        while chunk := handle.read(chunk_size):
-            digest.update(chunk)
-            size += len(chunk)
+        start, length = _span(response)
+        if start and start != part.written:
+            raise _NoSuchRange(0)
+        if not start:
+            part.start_over()
+        total = length or max(int(expected_size or 0), 0)
+        check_free_space(target, length - part.written, reclaimed=0 if part.written else _size(part.path))
+        part.open()
+        for chunk in response.iter_content(chunk_size=chunk_size):
+            if not chunk:
+                continue
+            part.write(chunk)
+            on_progress(part.written, total)
             if should_stop():
                 raise DownloadStopped()
-    return digest, size
+        if part.written < length:
+            raise _TryAgain(EARLY_STOP_MESSAGE)
+    finally:
+        _close(response)
 
 
 def _span(response) -> tuple[int, int]:
@@ -369,8 +423,7 @@ def _move_into_place(part: Path, target: Path, should_stop: Callable[[], bool]) 
             if should_stop():
                 raise DownloadStopped()
             time.sleep(RENAME_DELAY)
-        if target.exists():
-            raise FileExistsError(f"A file named {target.name} is already there.")
+        _refuse_existing(target)
         try:
             os.rename(part, target)
             return

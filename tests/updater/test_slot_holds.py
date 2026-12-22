@@ -14,22 +14,21 @@ from unittest import mock
 from comfy_updater.path_identity import path_key
 from comfy_updater import check_records, jobs as jobs_module
 from comfy_updater import routes as routes_module
+from comfy_updater import download_requests, rename_run, routes_models, routes_rename
 from comfy_updater.config_store import ConfigStore
 from comfy_updater.download_queue import MODEL_DOWNLOAD_JOB
 from comfy_updater.jobs import JobManager
 from comfy_updater.rename_store import AnswerCache, BaseCodeStore, DecisionStore, RenameJournal
-from comfy_updater.routes import (
-    JOB_RUNNING_ERROR,
-    JOURNAL_PENDING_ERROR,
-    _register_check_routes,
-    _register_model_action_routes,
-    _register_rename_routes,
-    in_held_thread,
-)
+from comfy_updater.jobs import JOB_RUNNING_ERROR
+from comfy_updater.rename_status import JOURNAL_PENDING_ERROR
+from comfy_updater.routes_check import _register_check_routes
+from comfy_updater.routes_models import _register_model_action_routes
+from comfy_updater.routes_rename import _register_rename_routes
+from comfy_updater.routes_shared import in_held_thread
 
 from test_archive_routes import _FakeService, _join_job_threads, _Request, _Routes
 
-DOWNLOAD_BUSY = routes_module.DOWNLOAD_BUSY_ERROR
+DOWNLOAD_BUSY = download_requests.DOWNLOAD_BUSY_ERROR
 
 
 def _hold_job(manager: JobManager, job_type: str, case: unittest.TestCase):
@@ -192,14 +191,14 @@ class CheckWithAPendingJournalTests(_RouteCase):
 
     def test_a_check_is_refused_as_busy_while_a_recovery_holds_the_slot(self) -> None:
         self.interrupt_a_rename()
-        hold = self.jobs.hold(routes_module.RENAME_RECOVERY_HOLD)
+        hold = self.jobs.hold(routes_rename.RENAME_RECOVERY_HOLD)
         self.addCleanup(hold.release)
         status, body = self.call("POST", "/warp-studio/updater/jobs/check-updates", {})
         self.assertEqual(409, status)
         self.assertEqual(JOB_RUNNING_ERROR, body["error"])
 
     def test_the_check_saves_last_check_through_the_one_writer(self) -> None:
-        with mock.patch("comfy_updater.routes.save_last_check", wraps=check_records.save_last_check) as save:
+        with mock.patch("comfy_updater.routes_check.save_last_check", wraps=check_records.save_last_check) as save:
             status, body = self.call("POST", "/warp-studio/updater/jobs/check-updates", {})
             self.assertEqual(200, status, body)
             _join_job_threads()
@@ -253,19 +252,19 @@ class RecoveryHoldsTheSlotTests(_RouteCase):
     def test_no_job_starts_while_a_recovery_moves_files(self) -> None:
         self.interrupt_a_rename()
         seen = {}
-        real_recover = routes_module.recover
+        real_recover = routes_rename.recover
 
         def recover(journal, action, **kwargs):
             seen["held"] = self.jobs.held_by()
             seen["start"] = self.jobs.start("check-updates", lambda *_: ({}, []))
             # A second tab's recovery meanwhile is refused.
-            seen["second"] = self.jobs.hold(routes_module.RENAME_RECOVERY_HOLD)
+            seen["second"] = self.jobs.hold(routes_rename.RENAME_RECOVERY_HOLD)
             return real_recover(journal, action, **kwargs)
 
-        with mock.patch("comfy_updater.routes.recover", recover):
+        with mock.patch("comfy_updater.routes_rename.recover", recover):
             status, body = self.call("POST", "/warp-studio/updater/rename/recover", {"action": "undo"})
         self.assertEqual(200, status, body)
-        self.assertEqual(routes_module.RENAME_RECOVERY_HOLD, seen["held"])
+        self.assertEqual(routes_rename.RENAME_RECOVERY_HOLD, seen["held"])
         self.assertIsNone(seen["start"])
         self.assertIsNone(seen["second"])
         self.assertIsNone(self.jobs.held_by())
@@ -273,15 +272,15 @@ class RecoveryHoldsTheSlotTests(_RouteCase):
     def test_recovery_knows_the_model_roots(self) -> None:
         self.interrupt_a_rename()
         seen = {}
-        real_recover = routes_module.recover
+        real_recover = routes_rename.recover
 
         def recover(journal, action, **kwargs):
             seen["roots"] = list(kwargs.get("roots") or [])
             return real_recover(journal, action, **kwargs)
 
         loras = self.root / "loras"
-        with mock.patch("comfy_updater.routes.recover", recover), mock.patch(
-            "comfy_updater.routes.resolve_model_roots", return_value={"lora": [loras], "vae": [self.root / "vae"]}
+        with mock.patch("comfy_updater.routes_rename.recover", recover), mock.patch(
+            "comfy_updater.routes_rename.resolve_model_roots", return_value={"lora": [loras], "vae": [self.root / "vae"]}
         ):
             status, body = self.call("POST", "/warp-studio/updater/rename/recover", {"action": "undo"})
         self.assertEqual(200, status, body)
@@ -318,7 +317,7 @@ class RecoveryHoldsTheSlotTests(_RouteCase):
     def test_finish_remembers_what_the_apply_would_have(self) -> None:
         folder, rows = self._apply_cut_short()
         self.jobs.restore_job(
-            routes_module.RENAME_DRY_RUN_JOB, "dry-1", startedAt="", finishedAt="", summary={}, items=rows
+            rename_run.RENAME_DRY_RUN_JOB, "dry-1", startedAt="", finishedAt="", summary={}, items=rows
         )
         status, body = self.call("POST", "/warp-studio/updater/rename/recover", {"action": "finish"})
         self.assertEqual((200, [], []), (status, body["skipped"], body["warnings"]))
@@ -346,7 +345,7 @@ class RecoveryHoldsTheSlotTests(_RouteCase):
     def test_undo_remembers_nothing(self) -> None:
         _folder, rows = self._apply_cut_short()
         self.jobs.restore_job(
-            routes_module.RENAME_DRY_RUN_JOB, "dry-1", startedAt="", finishedAt="", summary={}, items=rows
+            rename_run.RENAME_DRY_RUN_JOB, "dry-1", startedAt="", finishedAt="", summary={}, items=rows
         )
         status, _body = self.call("POST", "/warp-studio/updater/rename/recover", {"action": "undo"})
         self.assertEqual(200, status)
@@ -355,7 +354,7 @@ class RecoveryHoldsTheSlotTests(_RouteCase):
         self.assertEqual([row["modelPath"] for row in rows], [item["modelPath"] for item in saved["items"]])
 
     def test_a_failed_recovery_frees_the_slot(self) -> None:
-        with mock.patch("comfy_updater.routes.recover", side_effect=OSError("locked")):
+        with mock.patch("comfy_updater.routes_rename.recover", side_effect=OSError("locked")):
             status, _body = self.call("POST", "/warp-studio/updater/rename/recover", {"action": "finish"})
         self.assertEqual(500, status)
         self.assertIsNone(self.jobs.held_by())
@@ -393,12 +392,12 @@ class DecisionAgainstApplyTests(_RouteCase):
             "baseModel": "Zork 9",
         }
         self.jobs.restore_job(
-            routes_module.RENAME_DRY_RUN_JOB, "dry-1", startedAt="", finishedAt="", summary={}, items=[self.row]
+            rename_run.RENAME_DRY_RUN_JOB, "dry-1", startedAt="", finishedAt="", summary={}, items=[self.row]
         )
 
     def test_apply_from_another_tab_is_busy_while_a_decision_edit_reads_the_disk(self) -> None:
         answers = {}
-        real_stems = routes_module._disk_stems
+        real_stems = routes_rename._disk_stems
 
         def disk_stems(folder):
             # The edit is mid-way (it awaits this listing): the other tab clicks Apply.
@@ -409,7 +408,7 @@ class DecisionAgainstApplyTests(_RouteCase):
             )
             return real_stems(folder)
 
-        with mock.patch("comfy_updater.routes._disk_stems", disk_stems):
+        with mock.patch("comfy_updater.routes_rename._disk_stems", disk_stems):
             status, body = self.call(
                 "POST", "/warp-studio/updater/rename/decision", {"jobId": "dry-1", "modelId": "1", "title": "Other"}
             )
@@ -428,8 +427,8 @@ class DecisionAgainstApplyTests(_RouteCase):
             return {}
 
         loras = self.root / "loras"
-        with mock.patch("comfy_updater.routes.run_apply", run_apply), mock.patch(
-            "comfy_updater.routes.resolve_model_roots", return_value={"lora": [loras], "vae": [self.root / "vae"]}
+        with mock.patch("comfy_updater.routes_rename.run_apply", run_apply), mock.patch(
+            "comfy_updater.routes_rename.resolve_model_roots", return_value={"lora": [loras], "vae": [self.root / "vae"]}
         ):
             status, body = self.call(
                 "POST", "/warp-studio/updater/jobs/rename-apply", {"jobId": "dry-1", "keys": [self.row["key"]]}
@@ -466,20 +465,20 @@ class BaseCodeHoldsTheSlotTests(_RouteCase):
         self.assertIsNone(self.saved_code())
 
     def test_a_base_code_is_busy_and_not_saved_while_a_job_runs(self) -> None:
-        _hold_job(self.jobs, routes_module.RENAME_APPLY_JOB, self)
+        _hold_job(self.jobs, rename_run.RENAME_APPLY_JOB, self)
         status, body = self.call("POST", self.PATH, {"baseModel": "Zork 9", "code": "sdxl"})
         self.assertEqual((409, JOB_RUNNING_ERROR), (status, body["error"]))
         self.assertIsNone(self.base_codes.code("Zork 9"))
         self.assertIsNone(self.saved_code())
 
     def test_a_base_code_is_busy_and_not_saved_while_another_holds_the_slot(self) -> None:
-        hold = self.jobs.hold(routes_module.RENAME_DECISION_HOLD)
+        hold = self.jobs.hold(routes_rename.RENAME_DECISION_HOLD)
         self.addCleanup(hold.release)
         status, body = self.call("POST", self.PATH, {"baseModel": "Zork 9", "code": "sdxl"})
         self.assertEqual((409, JOB_RUNNING_ERROR), (status, body["error"]))
         self.assertIsNone(self.base_codes.code("Zork 9"))
         self.assertIsNone(self.saved_code())
-        self.assertEqual(routes_module.RENAME_DECISION_HOLD, self.jobs.held_by())
+        self.assertEqual(routes_rename.RENAME_DECISION_HOLD, self.jobs.held_by())
 
     def test_a_base_code_saves_holding_the_slot_and_frees_it_after(self) -> None:
         seen = {}
@@ -495,7 +494,7 @@ class BaseCodeHoldsTheSlotTests(_RouteCase):
         self.assertEqual(200, status, body)
         self.assertEqual({"Zork 9": "sdxl"}, body["baseCodes"])
         self.assertEqual("sdxl", self.saved_code())
-        self.assertEqual(routes_module.RENAME_BASE_CODE_HOLD, seen["held"])
+        self.assertEqual(routes_rename.RENAME_BASE_CODE_HOLD, seen["held"])
         self.assertIsNone(seen["start"])
         self.assertIsNone(self.jobs.held_by())
 
@@ -529,14 +528,14 @@ class DeleteHoldsTheSlotTests(_RouteCase):
         self.weights.write_bytes(b"x")
         item = {"modelPath": str(self.weights), "filePath": str(self.weights), "modelId": "1", "localVersionId": "2"}
         self.jobs.restore_job("check-updates", "check-1", startedAt="", finishedAt="", summary={}, items=[item])
-        patch = mock.patch("comfy_updater.routes.send2trash_available", return_value=True)
+        patch = mock.patch("comfy_updater.routes_models.send2trash_available", return_value=True)
         patch.start()
         self.addCleanup(patch.stop)
 
     def delete(self, trash):
         # Delete checks the file lies in the model folders: here, the test's own folder.
-        with mock.patch("comfy_updater.routes.send_to_trash", trash), mock.patch(
-            "comfy_updater.routes.resolve_model_roots", return_value={"lora": [self.root]}
+        with mock.patch("comfy_updater.routes_models.send_to_trash", trash), mock.patch(
+            "comfy_updater.updater_service.resolve_model_roots", return_value={"lora": [self.root]}
         ):
             return self.call("POST", "/warp-studio/updater/delete-file", {"jobId": "check-1", "path": str(self.weights)})
 
@@ -550,12 +549,12 @@ class DeleteHoldsTheSlotTests(_RouteCase):
 
         status, body = self.delete(trash)
         self.assertEqual(200, status, body)
-        self.assertEqual(routes_module.DELETE_HOLD, seen["held"])
+        self.assertEqual(routes_models.DELETE_HOLD, seen["held"])
         self.assertIsNone(seen["start"])
         self.assertIsNone(self.jobs.held_by())
 
     def test_a_delete_is_busy_while_another_holds_the_slot(self) -> None:
-        hold = self.jobs.hold(routes_module.RENAME_RECOVERY_HOLD)
+        hold = self.jobs.hold(routes_rename.RENAME_RECOVERY_HOLD)
         self.addCleanup(hold.release)
         status, body = self.delete(os.remove)
         self.assertEqual((409, DOWNLOAD_BUSY), (status, body["error"]))

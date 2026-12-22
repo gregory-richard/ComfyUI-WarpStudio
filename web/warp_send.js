@@ -13,6 +13,7 @@ import {
   resultKey,
   resultRoles,
   SAVE_IMAGE_ID,
+  settleActive,
   settleBefore,
   sortedNames,
   stateColors,
@@ -93,29 +94,6 @@ function paint(node, ok) {
 // the copy is the active Send.
 const newSends = new Set();
 
-/** Settle which Send is active: at most one, and never a fresh copy beside its original. */
-function settleActive(sends) {
-  const isNew = (s) => newSends.has(s.node);
-  newSends.clear();
-  if (sends.some((s) => s.active && !isNew(s))) {
-    for (const s of sends) {
-      if (s.active && isNew(s)) {
-        s.node.properties.active = false;
-        s.active = false;
-      }
-    }
-  }
-  // Still more than one (an edited or old workflow): keep the first by index.
-  const actives = sends.filter((s) => s.active);
-  if (actives.length < 2) return;
-  const keep = [...actives].sort((a, b) => a.index - b.index)[0];
-  for (const s of actives) {
-    if (s === keep) continue;
-    s.node.properties.active = false;
-    s.active = false;
-  }
-}
-
 // --- The before mark -------------------------------------------------------------
 
 // One badge object, shown on whichever node carries the mark. The node badge
@@ -164,7 +142,8 @@ function syncAll() {
   const root = rootGraph();
   if (!root) return;
   const sends = collectSends(root);
-  settleActive(sends);
+  settleActive(sends, newSends);
+  newSends.clear();
   const line = activeLine(sends);
   for (const s of sends) {
     paint(s.node, s.active);
@@ -219,10 +198,24 @@ function routeError() {
   return route.ok ? null : route.error;
 }
 
+/** Show a node: its graph opened, then the view centred on it and it selected. */
+function goToNode(root, graph, node) {
+  const canvas = app.canvas;
+  if (canvas.graph !== graph) {
+    if (graph === root) canvas.setGraph(root);
+    else canvas.openSubgraph(graph, subgraphHost(root, graph));
+  }
+  // After the canvas has switched graphs and measured itself.
+  setTimeout(() => {
+    canvas.centerOnNode(node);
+    canvas.selectNode?.(node, false);
+    canvas.setDirty(true, true);
+  }, 0);
+}
+
 function goToActive() {
   const root = rootGraph();
-  const canvas = app.canvas;
-  if (!root || !canvas) return;
+  if (!root || !app.canvas) return;
   const sends = collectSends(root);
   const send = sends.find((s) => s.active);
   if (!send) {
@@ -230,38 +223,19 @@ function goToActive() {
     if (!route.ok) warn(route.error);
     return;
   }
-  if (canvas.graph !== send.graph) {
-    if (send.graph === root) canvas.setGraph(root);
-    else canvas.openSubgraph(send.graph, subgraphHost(root, send.graph));
-  }
-  // After the canvas has switched graphs and measured itself.
-  setTimeout(() => {
-    canvas.centerOnNode(send.node);
-    canvas.selectNode?.(send.node, false);
-    canvas.setDirty(true, true);
-  }, 0);
+  goToNode(root, send.graph, send.node);
 }
 
 /** Back to the hub: the Warp Select of this workflow. */
 function goToSelect() {
   const root = rootGraph();
-  const canvas = app.canvas;
-  if (!root || !canvas) return;
+  if (!root || !app.canvas) return;
   const node = nodesOfType(root, SELECT_ID)[0];
   if (!node) {
     warn("This workflow has no Warp Select.");
     return;
   }
-  const graph = node.graph ?? root;
-  if (canvas.graph !== graph) {
-    if (graph === root) canvas.setGraph(root);
-    else canvas.openSubgraph(graph, subgraphHost(root, graph));
-  }
-  setTimeout(() => {
-    canvas.centerOnNode(node);
-    canvas.selectNode?.(node, false);
-    canvas.setDirty(true, true);
-  }, 0);
+  goToNode(root, node.graph ?? root, node);
 }
 
 // --- The activate button -----------------------------------------------------------
@@ -346,7 +320,6 @@ function addActivate(node) {
   widget.serialize = false;
 
   node._warpActivate = {
-    widget,
     update(active, text) {
       isActive = active;
       const label = active ? ACTIVE_LABEL : ACTIVATE_LABEL;
@@ -357,7 +330,6 @@ function addActivate(node) {
       line.style.visibility = active ? "hidden" : "visible";
     },
   };
-  return node._warpActivate;
 }
 
 // --- The result compare widget -----------------------------------------------
@@ -376,7 +348,6 @@ function addCompare(node, labels) {
     apiURL: (path) => api.apiURL(path),
     getCanvas: () => app.canvas?.canvas ?? null,
   });
-  return node._warpCompare;
 }
 
 // Workflow tab + Send name -> {promptId, before, final} image refs of its last
@@ -733,8 +704,14 @@ function setupSend(nodeType) {
   hookMode(proto);
 }
 
-/** A node added by hand can get the id of one that is gone, but not what it showed. */
-function forgetOnAdd(proto) {
+/**
+ * Shows what its run sent. Added by hand it can get the id of a node that is
+ * gone, but not what that showed.
+ */
+function showsOutput(proto) {
+  wrap(proto, "onExecuted", function (output) {
+    takeOutput(this, output);
+  });
   wrap(proto, "onAdded", function () {
     if (!app.configuringGraph) lastOutputs.delete(nodeKeyOf(this));
   });
@@ -746,10 +723,7 @@ function setupCompare(nodeType) {
     addCompare(this, ["before", "after"]);
     this.setSize([...COMPARE_SIZE]);
   });
-  wrap(proto, "onExecuted", function (output) {
-    takeOutput(this, output);
-  });
-  forgetOnAdd(proto);
+  showsOutput(proto);
 }
 
 /** Save Image (Civitai) shows what it saved against the marked before image. */
@@ -759,10 +733,7 @@ function setupSave(nodeType) {
     addCompare(this, SAVE_LABELS);
     this.setSize([Math.max(this.size[0], COMPARE_SIZE[0]), this.computeSize()[1]]);
   });
-  wrap(proto, "onExecuted", function (output) {
-    takeOutput(this, output);
-  });
-  forgetOnAdd(proto);
+  showsOutput(proto);
 }
 
 function registerSelect() {

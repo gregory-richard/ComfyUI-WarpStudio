@@ -681,9 +681,6 @@ class PreviewFallbackTests(unittest.TestCase):
         ):
             config = {**off, key: value}
             self.assertTrue(PreviewFallback.is_enabled(config), key)
-            fb = PreviewFallback(config, self.data, self.http, {}, now=lambda: NOW)
-            self.assertTrue(fb.enabled, key)
-        self.assertFalse(PreviewFallback(off, self.data, self.http, {}, now=lambda: NOW).enabled)
 
 
 HF_API = "https://huggingface.co/api/models"
