@@ -193,7 +193,11 @@ export function recoverMarkup(result, esc) {
 function resultHtml({ store, esc }) {
   if (!store.result) return "";
   const { error, summary: { renamed = 0, removed = 0, skipped = [], warnings = [] } } = store.result;
-  const head = `Renamed ${plural(renamed, "file")} \u00b7 removed ${plural(removed, "extra copy", "extra copies")} \u00b7 skipped ${count(skipped.length)}`;
+  const head = [
+    `Renamed ${plural(renamed, "file")}`,
+    removed && `removed ${plural(removed, "extra copy", "extra copies")}`,
+    skipped.length && `skipped ${count(skipped.length)}`,
+  ].filter(Boolean).join(" \u00b7 ");
   return `<div class="cu-rn-result">
       <div class="cu-rn-result-head">${esc(head)}</div>
       ${error ? `<div class="cu-rn-flag" data-level="block">${esc(error)}</div>` : ""}

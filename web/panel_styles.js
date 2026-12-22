@@ -457,6 +457,8 @@ export const PANEL_CSS = `
 
     /* The box that asks before checking fresh results again. */
     .cu-dialog {
+      /* ComfyUI's own styles take a dialog's margin, which is what centres it. */
+      margin: auto;
       max-width: min(340px, calc(100vw - 32px));
       padding: 16px 18px 14px;
       border: 1px solid var(--cu-seam-strong);
@@ -2512,6 +2514,7 @@ export const PANEL_CSS = `
         height: 61px;
       }
 
+      .cu-g-pill,
       .cu-g-likes {
         padding: 0 6px;
       }

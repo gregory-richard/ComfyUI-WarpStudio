@@ -2853,12 +2853,12 @@ function renderPagination() {
 
 function renderRoots() {
   const roots = (type) => state.roots[type] || [];
-  state.rootsSummaryEl.textContent = MODEL_TYPES.map((type) => `${type}: ${roots(type).length}`).join(" \u00b7 ");
+  state.rootsSummaryEl.textContent = MODEL_TYPES.map((type) => `${typeLabel(type)}: ${roots(type).length}`).join(" \u00b7 ");
   state.rootEl.querySelector("#cu-roots-toggle").textContent = state.rootsExpanded ? "Hide" : "Show";
   state.rootsDetailsEl.style.display = state.rootsExpanded ? "block" : "none";
   state.rootsDetailsEl.innerHTML = MODEL_TYPES.map((type) => {
     const paths = roots(type).map((path) => escapeHtml(path)).join("<br>") || "(none)";
-    return `<div class="cu-root-row"><span class="cu-root-type">${type}</span><span>${paths}</span></div>`;
+    return `<div class="cu-root-row"><span class="cu-root-type">${typeLabel(type)}</span><span>${paths}</span></div>`;
   }).join("");
 }
 

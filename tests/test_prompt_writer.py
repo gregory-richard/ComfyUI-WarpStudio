@@ -202,9 +202,9 @@ def test_system_prompt_files(tmp_path):
     ):
         with pytest.raises(pw.PromptWriterError):
             pw.read_system_prompt(str(tmp_path), bad)
-    with pytest.raises(pw.PromptWriterError, match="SystemPromptDir"):
+    with pytest.raises(pw.PromptWriterError, match="Settings → Warp Studio → Prompt Writer"):
         pw.system_prompt_names(None)
-    with pytest.raises(pw.PromptWriterError, match="SystemPromptDir"):
+    with pytest.raises(pw.PromptWriterError, match="Settings → Warp Studio → Prompt Writer"):
         pw.system_prompt_names("")
     with pytest.raises(pw.PromptWriterError):
         pw.system_prompt_names(str(tmp_path / "nope"))
@@ -648,7 +648,7 @@ def test_handle_models(server, tmp_path):
 
 
 def test_handle_system_prompts(tmp_path):
-    assert "SystemPromptDir" in pw.handle_system_prompts({})["error"]
+    assert "Settings → Warp Studio → Prompt Writer" in pw.handle_system_prompts({})["error"]
     (tmp_path / "a.txt").write_text("x")
     out = pw.handle_system_prompts({"WarpStudio.PromptWriter.SystemPromptDir": str(tmp_path)})
     assert out == {"names": ["a.txt"]}
@@ -873,7 +873,9 @@ def test_handle_system_prompt(tmp_path):
     assert pw.handle_system_prompt("v2.7.txt", settings) == {"name": "v2.7.txt", "text": "MASTER"}
     assert "error" in pw.handle_system_prompt("../secret.txt", settings)
     assert "error" in pw.handle_system_prompt("missing.txt", settings)
-    assert "SystemPromptDir" in pw.handle_system_prompt("v2.7.txt", {})["error"]
+    assert (
+        "Settings → Warp Studio → Prompt Writer" in pw.handle_system_prompt("v2.7.txt", {})["error"]
+    )
 
 
 # --- LoRAs ------------------------------------------------------------------

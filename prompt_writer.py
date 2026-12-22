@@ -417,7 +417,9 @@ def list_models(
 
 def _folder(folder: str | None) -> Path:
     if not folder or not str(folder).strip():
-        raise PromptWriterError(f"Set the system prompt folder in Settings ({SETTING_DIR})")
+        raise PromptWriterError(
+            "Choose the system prompt folder in Settings → Warp Studio → Prompt Writer."
+        )
     text = str(folder).strip()
     # Checked before the disk: on Windows, merely looking at \\host\share logs in there,
     # and either slash, in any mix (//host, /\host), names one.
