@@ -61,14 +61,32 @@ def version_tuple(version: str) -> tuple[int, int, int]:
     return parts[0], parts[1], parts[2]
 
 
+def _old_package(folder: Path) -> OldPackage | None:
+    """The old package a folder holds; None for another package or a goodbye release."""
+    values = _project_values(folder)
+    if "name" not in values:
+        # No readable project name: recognise a clone by its files.
+        if (folder / "warp_pipe.py").is_file():
+            return OldPackage("warppipe", "unknown", folder)
+        if (folder / "comfy_updater" / "plugin.py").is_file():
+            return OldPackage("civitai-updater", "unknown", folder)
+        return None
+    # Lowercased like migration._project_name: "WarpPipe" is still warppipe.
+    name = values["name"].strip().lower()
+    name = PROJECT_ALIASES.get(name, name)
+    version = values.get("version", "")
+    if name in GOODBYE_VERSIONS and version_tuple(version) < GOODBYE_VERSIONS[name]:
+        return OldPackage(name, version, folder)
+    return None
+
+
 def find_active_old_packages(custom_node_dirs: list[Path], own_root: Path) -> list[OldPackage]:
     try:
         own = own_root.resolve()
     except OSError:
         own = own_root
     found = []
-    for directory in custom_node_dirs:
-        directory = Path(directory)
+    for directory in map(Path, custom_node_dirs):
         if not directory.is_dir():
             continue
         for child in sorted(directory.iterdir()):
@@ -81,21 +99,9 @@ def find_active_old_packages(custom_node_dirs: list[Path], own_root: Path) -> li
                     continue
             except OSError:
                 continue
-            values = _project_values(child)
-            if "name" not in values:
-                # No readable project name: recognise a clone by its files.
-                if (child / "warp_pipe.py").is_file():
-                    found.append(OldPackage("warppipe", "unknown", child))
-                elif (child / "comfy_updater" / "plugin.py").is_file():
-                    found.append(OldPackage("civitai-updater", "unknown", child))
-                continue
-            # Lowercased like migration._project_name: "WarpPipe" is still warppipe.
-            name = values["name"].strip().lower()
-            name = PROJECT_ALIASES.get(name, name)
-            goodbye = GOODBYE_VERSIONS.get(name)
-            version = values.get("version", "")
-            if goodbye and version_tuple(version) < goodbye:
-                found.append(OldPackage(name, version, child))
+            package = _old_package(child)
+            if package is not None:
+                found.append(package)
     return found
 
 

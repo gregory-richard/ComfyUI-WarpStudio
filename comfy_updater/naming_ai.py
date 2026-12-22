@@ -9,6 +9,7 @@ import hashlib
 import html
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -320,9 +321,7 @@ def split_group_answer(text: str, count: int) -> list[str]:
             sections.append((int(match.group(1)), [match.group(2)] if match.group(2) else []))
         elif sections:
             sections[-1][1].append(raw)
-    seen: dict[int, int] = {}
-    for number, _lines in sections:
-        seen[number] = seen.get(number, 0) + 1
+    seen = Counter(number for number, _lines in sections)
     result = [""] * count
     if any(not 1 <= number <= count for number in seen):
         # Numbered some other way (from 0, past the group): every section may be on the wrong model.

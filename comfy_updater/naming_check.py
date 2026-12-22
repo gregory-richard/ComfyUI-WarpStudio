@@ -392,15 +392,14 @@ def name_check_flags(
     An official model's title (only base words and numbers) keeps its base name;
     its version is still checked.
     """
-    words: List[str] = []
-    if not is_official_title(title, vocabulary, xl_base=xl_base):
-        words.extend(base_words(title, vocabulary, xl_base=xl_base))
-    words.extend(base_words(version, vocabulary, xl_base=xl_base))
+    official = is_official_title(title, vocabulary, xl_base=xl_base)
+    words = [] if official else base_words(title, vocabulary, xl_base=xl_base)
+    words += base_words(version, vocabulary, xl_base=xl_base)
     flags = [f"base-word:{word}" for word in words]
     flags.extend(f"version-format:{token}" for token in version_format(f"{title} {version}"))
     flags.extend(f"type-word:{word}" for word in type_words(f"{title} {version}"))
     flags.extend(f"base-number:{token}" for token in base_numbers(version, base_model))
-    if not is_official_title(title, vocabulary, xl_base=xl_base):
+    if not official:
         # An official model's name may carry its maker's ("qwen image 2.1").
         flags.extend(f"creator-in-title:{word}" for word in creator_in_title(title, creator))
     flags.extend(f"title-in-version:{phrase}" for phrase in title_in_version(title, version))
@@ -512,13 +511,12 @@ def title_in_version(title: str, version: str) -> List[str]:
     """Two or more words of the title repeated in a row in the version ("amateur selfies")."""
     title_words = (title or "").lower().split()
     version_words = (version or "").lower().split()
-    found = []
     for size in range(min(len(title_words), len(version_words)), 1, -1):
         for start in range(len(version_words) - size + 1):
             phrase = version_words[start:start + size]
             if any(title_words[i:i + size] == phrase for i in range(len(title_words) - size + 1)):
                 return [" ".join(phrase)]
-    return found
+    return []
 
 
 # Wan 2.2 ships every LoRA as a high-noise and a low-noise file: the names say "high" and "low".

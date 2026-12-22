@@ -55,7 +55,7 @@ def release_files(model: dict, version_id: str, owned: list[dict]) -> dict:
     guess = _guess(candidates, had[0]) if had else None
     like = had[1] if had and guess is not None else ""
     if guess is None or not _is_int8(guess):
-        int8 = [f for f in candidates if _is_int8(f) and not _reason(f)]
+        int8 = [f for f in candidates if _is_int8(f) and not file_problem(f)]
         if int8:
             guess = _closest(int8, had[0] if had else {})
             like = ""
@@ -67,8 +67,8 @@ def release_files(model: dict, version_id: str, owned: list[dict]) -> dict:
             "fp": _fp(f),
             "sizeKB": f.get("sizeKB") if isinstance(f.get("sizeKB"), (int, float)) else 0,
             "primary": f.get("primary") is True,
-            "checked": not _reason(f),
-            "reason": _reason(f),
+            "checked": not file_problem(f),
+            "reason": file_problem(f),
             "guess": f is guess,
         }
         for f, short in zip(candidates, shorts)
@@ -90,7 +90,7 @@ def owned_file(item: dict, *, stat: Callable = os.stat) -> dict:
         try:
             size_kb = stat(path).st_size / 1024
         except OSError:
-            size_kb = 0.0
+            pass
     # Rows cached before filePath existed name an info-only file by its info file.
     name = Path(path).name
     stem = (
@@ -110,11 +110,6 @@ def precision_in_name(stem: str) -> str:
     """The precision a name ends its version with ("beta7 int8" says int8), else ""."""
     words = parse_stem(stem).version.lower().split()
     return words[-1] if words and words[-1] in NAME_PRECISIONS else ""
-
-
-def file_problem(file: dict) -> str:
-    """Why a file of a release can't be downloaded (flagged, unchecked, no hash), or ""."""
-    return _reason(file)
 
 
 def file_by_id(version: dict, file_id: str) -> dict | None:
@@ -196,7 +191,7 @@ def _guess(candidates: list[dict], had: dict) -> dict | None:
     Without a precision (most LoRAs) only a real file of the user's guides: its name and size.
     """
     fp = _fp(had)
-    pickable = [f for f in candidates if not _reason(f)]
+    pickable = [f for f in candidates if not file_problem(f)]
     if fp:
         same = [f for f in pickable if _fp(f) == fp]
     else:
@@ -233,8 +228,8 @@ def _short_names(stems: list[str]) -> list[str]:
     return [stem[cut:] or stem for stem in stems]
 
 
-def _reason(f: dict) -> str:
-    """Why a file can't be downloaded, or ""."""
+def file_problem(f: dict) -> str:
+    """Why a file of a release can't be downloaded (flagged, unchecked, no hash), or ""."""
     scans = (f.get("virusScanResult"), f.get("pickleScanResult"))
     if "Danger" in scans:
         return FLAGGED_REASON

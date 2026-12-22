@@ -61,7 +61,7 @@ def parse_stem(stem: str) -> NameParts:
     if match:
         rest, base = match.group(1), match.group(2).strip()
     pieces = [p.strip() for p in rest.split(SEPARATOR)]
-    creator = pieces[0] if pieces else ""
+    creator = pieces[0]
     title = pieces[1] if len(pieces) > 1 else ""
     version = " ".join(p for p in pieces[2:] if p)
     return NameParts(creator, title, version, "", base)
@@ -123,7 +123,7 @@ def bare_name(name: str) -> bool:
     nothing Windows would cut short (``cut_short``)."""
     if not name or cut_short(name) or "/" in name or "\\" in name:
         return False
-    if any(ch in FORBIDDEN_CHARS or ord(ch) < 32 or ord(ch) == 127 for ch in name):
+    if _has_forbidden(name):
         return False
     stem = os.path.splitext(name)[0]
     return bool(stem.strip()) and stem.split(".")[0].strip().lower() not in RESERVED_STEMS
