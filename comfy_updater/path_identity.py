@@ -13,7 +13,6 @@ whether it is free, never this key alone.
 
 from __future__ import annotations
 
-import os
 import sys
 
 # Read at call time (``path_key``), so tests can switch it.
@@ -26,8 +25,3 @@ def path_key(text: str) -> str:
     Exactly ``text.lower()`` on Windows and macOS; never rewrites separators.
     """
     return text if CASE_SENSITIVE else text.lower()
-
-
-def same_path(a: object, b: object) -> bool:
-    """Whether two paths name one file, by text (``os.path.normpath`` and ``path_key``)."""
-    return path_key(os.path.normpath(str(a))) == path_key(os.path.normpath(str(b)))

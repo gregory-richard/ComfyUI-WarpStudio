@@ -35,6 +35,7 @@ MAX_WORD = 100
 
 MISSES_FILENAME = "preview_fallback.json"
 HF_INDEX_FILENAME = "hf_index.json"
+# What wrote an info file, in its ``extensions.source``.
 SOURCE_TAG = "comfy-civitai-updater"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _CIVITAI_ID = re.compile(r"[1-9][0-9]*")
@@ -152,17 +153,17 @@ class PreviewFallback:
         base_codes: dict[str, str],
         now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> None:
-        self._config = config if isinstance(config, dict) else {}
+        config = config if isinstance(config, dict) else {}
         self.http = http
         self._now = now
         data_dir = Path(data_dir)
-        self._folders = [Path(folder) for folder in _strings(self._config.get("fallbackAiToolkitFolders"))]
-        creator = self._config.get("fallbackOwnCreator")
+        self._folders = [Path(folder) for folder in _strings(config.get("fallbackAiToolkitFolders"))]
+        creator = config.get("fallbackOwnCreator")
         self._creator = creator.strip() if isinstance(creator, str) else ""
         self._base_names = base_names_from_codes(base_codes or {})
-        hf_entries = _strings(self._config.get("fallbackHuggingFace"))
+        hf_entries = _strings(config.get("fallbackHuggingFace"))
         self._hf = HuggingFaceIndex(hf_entries, http, data_dir / HF_INDEX_FILENAME) if hf_entries else None
-        self._civarchive = bool(self._config.get("fallbackCivarchive"))
+        self._civarchive = bool(config.get("fallbackCivarchive"))
         # Which online sources a miss was asked under; a change asks it again.
         self._fingerprint = "|".join(
             (["civarchive"] if self._civarchive else []) + sorted(entry.lower() for entry in hf_entries)
@@ -179,10 +180,6 @@ class PreviewFallback:
             or bool(_strings(config.get("fallbackHuggingFace")))
             or bool(_strings(config.get("fallbackAiToolkitFolders")))
         )
-
-    @property
-    def enabled(self) -> bool:
-        return self.is_enabled(self._config)
 
     def run(
         self,
