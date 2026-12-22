@@ -725,7 +725,10 @@ function setupSend(nodeType) {
   hookMode(proto);
 }
 
-/** Shows what its run sent. Added by hand it can get the id of a node that is gone, but not what that showed. */
+/**
+ * Shows what its run sent. Added by hand it can get the id of a node that is
+ * gone, but not what that showed.
+ */
 function showsOutput(proto) {
   wrap(proto, "onExecuted", function (output) {
     takeOutput(this, output);
