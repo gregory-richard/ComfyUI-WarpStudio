@@ -19,10 +19,15 @@ from .constants import (
 from .naming_scheme import THREE_PART_TYPES, name_tail, own_name
 from .path_identity import path_key
 
+CHECK_JOB = "check-updates"
 NAMING_PHASE = "naming"
+JOB_NOT_FOUND_ERROR = "job not found"  # The panel's lost-job recovery reads this text.
+JOB_RUNNING_ERROR = "A job is already running."
+NOT_IN_RESULTS_ERROR = "That file is not in these results."
+ERROR_TEXT_LIMIT = 300
 _MAX_FINISHED_JOBS = 5
 # The panel stays bound to the newest job of these types, so pruning never drops it.
-_KEEP_NEWEST_TYPES = ("check-updates", "rename-dry-run")
+_KEEP_NEWEST_TYPES = (CHECK_JOB, "rename-dry-run")
 # A dry run is saved across restarts only once completed: the newest completed one stays too.
 _KEEP_NEWEST_COMPLETED_TYPES = ("rename-dry-run",)
 
@@ -396,7 +401,7 @@ class JobManager:
         download: from the next check on, it no longer does.
         """
         with self._lock:
-            jobs = [job for job in self._jobs.values() if job.type == "check-updates"]
+            jobs = [job for job in self._jobs.values() if job.type == CHECK_JOB]
             job = max(jobs, key=lambda job: job.startedAt or job.finishedAt or "", default=None)
             if job is None or job.status in ("running", "queued", "paused"):
                 return []
@@ -443,7 +448,7 @@ class JobManager:
 
         record = JobRecord(
             id="cached",
-            type="check-updates",
+            type=CHECK_JOB,
             status="completed",
             startedAt=checked_at,
             finishedAt=checked_at,
@@ -1216,6 +1221,34 @@ def _sort_grouped(items: list[dict], sort: str | None) -> list[dict]:
 
 def _title_key(group: dict) -> str:
     return (group.get("title") or group.get("modelName") or "").lower()
+
+
+def same_path(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+def job_entry(job, wanted: str) -> tuple[str, dict] | None:
+    """``wanted`` as the job's own results list it, with the item that lists it.
+
+    That is a checked file or the weights it names (an info file alone on this
+    drive, an archived row), a dry run row or its kept copy.
+    """
+    for item in job.items:
+        if not isinstance(item, dict):
+            continue
+        for key in ("modelPath", "filePath", "survivorPath"):
+            value = item.get(key)
+            if isinstance(value, str) and value and same_path(value, wanted):
+                return value, item
+    return None
+
+
+def short_error(text: str, limit: int = ERROR_TEXT_LIMIT) -> str:
+    """Error text cut to a readable length; ComfyUI's rejections list every file it has."""
+    text = str(text or "")
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
 
 
 def move_key(path: str) -> str:

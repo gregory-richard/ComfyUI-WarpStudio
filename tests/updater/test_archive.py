@@ -19,7 +19,7 @@ from comfy_updater.archive import (
     save_archive_results,
 )
 from comfy_updater.config_store import ConfigStore
-from comfy_updater.routes import _drop_refused_archive_folder, _normalize_config_payload
+from comfy_updater.routes_config import _drop_refused_archive_folder, _normalize_config_payload
 from comfy_updater.sidecar import read_data_file
 
 

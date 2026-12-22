@@ -11,11 +11,11 @@ from typing import Iterable, Optional
 
 from .archive import ARCHIVE_RESULTS_FILENAME, folder_key
 from .constants import CACHE_SCHEMA_VERSION
+from .jobs import CHECK_JOB
 from .rename_apply import rewrite_paths
 from .sidecar import preview_path_for, read_data_file, write_json
 from .updater_service import sidecar_seed_item
 
-CHECK_JOB = "check-updates"
 LAST_CHECK_FILENAME = "last_check.json"
 # One writer of the held jobs and the saved check at a time.
 _WRITE_LOCK = threading.Lock()
@@ -26,6 +26,15 @@ _CARRIED_FIELDS = ("remoteVersions", "creatorName", "modelUrl", "nsfw", "helperF
 def _norm(path: object) -> str:
     text = str(path or "")
     return os.path.normcase(os.path.normpath(text)) if text else ""
+
+
+def cached_check_items(cache_data) -> list[dict]:
+    """Return the items of a cached check, or nothing for a missing or outdated cache."""
+    if not isinstance(cache_data, dict):
+        return []
+    if int(cache_data.get("schemaVersion") or 0) != CACHE_SCHEMA_VERSION:
+        return []
+    return [item for item in cache_data.get("items", []) or [] if isinstance(item, dict)]
 
 
 def edit_check_items(

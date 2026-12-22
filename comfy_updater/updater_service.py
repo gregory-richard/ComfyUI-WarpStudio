@@ -33,6 +33,20 @@ ItemCallback = Callable[[dict], None]
 FilesCallback = Callable[[list[dict]], None]
 
 
+def client_from_settings(
+    config: dict, *, should_stop=None, max_timeout: int | None = None, max_retries: int | None = None
+) -> CivitaiClient:
+    """A Civitai client from the settings, its patience capped where somebody waits for the answer."""
+    timeout = int(config.get("requestTimeoutSeconds", 30))
+    retries = int(config.get("maxRetries", 4))
+    return CivitaiClient(
+        api_key=config.get("apiKey", ""),
+        timeout_seconds=timeout if max_timeout is None else min(timeout, max_timeout),
+        max_retries=retries if max_retries is None else min(retries, max_retries),
+        should_stop=should_stop,
+    )
+
+
 class UpdaterService:
     def __init__(self, config_store):
         self.config_store = config_store
@@ -62,13 +76,7 @@ class UpdaterService:
 
     def make_client(self, should_stop=None) -> CivitaiClient:
         """A Civitai client from the settings, for a caller that shares one across passes."""
-        config = self.config_store.get()
-        return CivitaiClient(
-            api_key=config.get("apiKey", ""),
-            timeout_seconds=int(config.get("requestTimeoutSeconds", 30)),
-            max_retries=int(config.get("maxRetries", 4)),
-            should_stop=should_stop,
-        )
+        return client_from_settings(self.config_store.get(), should_stop=should_stop)
 
     def get_effective_roots(
         self, model_types: list[str] | None = None, include_custom_paths: bool = True

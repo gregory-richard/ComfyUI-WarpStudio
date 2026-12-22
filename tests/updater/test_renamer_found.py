@@ -13,7 +13,7 @@ from comfy_updater.civitai_client import CivitaiRequestError
 from comfy_updater.naming_check import glued_names, invented_words, needs_review
 from comfy_updater.rename_store import AnswerCache, BaseCodeStore, DecisionStore
 from comfy_updater.renamer import collect_entries, run_dry_run
-from comfy_updater.routes import reassemble_rows
+from comfy_updater.rename_edits import reassemble_rows
 
 from test_renamer_naming import FakeClient, FakeGenerator, live_file, live_model, live_version, no_progress
 

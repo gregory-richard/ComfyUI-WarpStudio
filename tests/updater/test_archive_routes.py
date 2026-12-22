@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from comfy_updater.path_identity import path_key
-from comfy_updater import routes as routes_module
+from comfy_updater import routes_check, routes_config
 from comfy_updater.archive import ARCHIVE_RESULTS_FILENAME, folder_key, save_archive_results
 from comfy_updater.archived_updates import ArchivedUpdateStore
 from comfy_updater.config_store import ConfigStore
@@ -22,14 +22,12 @@ from comfy_updater.constants import CACHE_SCHEMA_VERSION
 from comfy_updater.download_queue import DownloadQueue
 from comfy_updater.jobs import NAMING_PHASE, JobManager, JobRecord, _group_items_by_model
 from comfy_updater.rename_store import AnswerCache, BaseCodeStore, DecisionStore, RenameJournal
-from comfy_updater.routes import (
-    _drop_refused_archive_folder,
-    _normalize_job_payload,
-    _register_check_routes,
-    _register_model_action_routes,
-    register_routes,
-    updates_request,
-)
+from comfy_updater.download_requests import updates_request
+from comfy_updater.routes import register_routes
+from comfy_updater.routes_check import _register_check_routes
+from comfy_updater.routes_config import _drop_refused_archive_folder
+from comfy_updater.routes_jobs import _normalize_job_payload
+from comfy_updater.routes_models import _register_model_action_routes
 from comfy_updater.sidecar import read_data_file, write_json
 from comfy_updater.civitai_client import CivitaiRequestError
 from comfy_updater.download_target import NamedRelease
@@ -604,7 +602,7 @@ class CheckNamingPhaseTests(_ArchiveRoutesCase):
             return real_generate(messages, max_lengths)
 
         self.generator.generate = generate
-        patcher = mock.patch.object(routes_module, "naming_generator", return_value=(self.generator, "clip"))
+        patcher = mock.patch.object(routes_check, "naming_generator", return_value=(self.generator, "clip"))
         patcher.start()
         self.addCleanup(patcher.stop)
         self.service.d_items = [
@@ -657,7 +655,7 @@ class CheckNamingPhaseTests(_ArchiveRoutesCase):
         self.assertNotIn("naming", job.summary)
 
     def test_without_a_naming_model_the_check_skips_naming(self) -> None:
-        routes_module.naming_generator.return_value = (None, "")
+        routes_check.naming_generator.return_value = (None, "")
         job = self.check()
         self.assertEqual([], self.phases_seen)
         self.assertNotIn("naming", job.summary)
@@ -675,7 +673,7 @@ class CheckNamingPhaseTests(_ArchiveRoutesCase):
             looked.append(should_stop())
             return self.generator, "clip"
 
-        routes_module.naming_generator.side_effect = stopped_while_looking
+        routes_check.naming_generator.side_effect = stopped_while_looking
         job = self.check()
         self.assertEqual([NAMING_PHASE, True], looked)
         self.assertEqual(("completed", "Completed"), (job.status, job.message))
@@ -721,7 +719,7 @@ class CheckNamingPhaseTests(_ArchiveRoutesCase):
             looked.append((job.phase, job.progress, job.total))
             return None, ""
 
-        routes_module.naming_generator.side_effect = none_found
+        routes_check.naming_generator.side_effect = none_found
         job = self.check()
         # The button counts the releases to name, not the files checked, while it looks.
         self.assertEqual([(NAMING_PHASE, 0, 1)], looked)
@@ -901,10 +899,10 @@ class ArchivedDownloadTests(_ArchiveRoutesCase):
             self.requests.append(request)
 
         patches = [
-            mock.patch("comfy_updater.routes.download_one", fake_download),
-            mock.patch("comfy_updater.routes.send2trash_available", return_value=True),
-            mock.patch("comfy_updater.routes.list_naming_models", return_value=[]),
-            mock.patch("comfy_updater.routes.has_text_generation", return_value=False),
+            mock.patch("comfy_updater.routes_models.download_one", fake_download),
+            mock.patch("comfy_updater.routes_models.send2trash_available", return_value=True),
+            mock.patch("comfy_updater.rename_status.list_naming_models", return_value=[]),
+            mock.patch("comfy_updater.rename_status.has_text_generation", return_value=False),
         ]
         for patch in patches:
             patch.start()
@@ -1059,8 +1057,8 @@ class RegisteredRoutesTests(unittest.TestCase):
                 register_routes(store, service, jobs, None)
             save = routes.handlers[("POST", "/warp-studio/updater/config")]
             threads: list = []
-            real_problem = routes_module.custom_path_problem
-            real_overlap = routes_module.overlaps_model_root
+            real_problem = routes_config.custom_path_problem
+            real_overlap = routes_config.overlaps_model_root
 
             def problem(path):
                 threads.append(("problem", threading.current_thread()))
@@ -1070,8 +1068,8 @@ class RegisteredRoutesTests(unittest.TestCase):
                 threads.append(("overlap", threading.current_thread()))
                 return real_overlap(folder, roots)
 
-            with mock.patch("comfy_updater.routes.custom_path_problem", problem), mock.patch(
-                "comfy_updater.routes.overlaps_model_root", overlap
+            with mock.patch("comfy_updater.routes_config.custom_path_problem", problem), mock.patch(
+                "comfy_updater.routes_config.overlaps_model_root", overlap
             ):
                 payload = {"archiveFolder": str(models), "customPaths": {"vae": [str(vae)]}}
                 body = json.loads(asyncio.run(save(_Request("POST", payload))).text)
@@ -1159,7 +1157,7 @@ class ArchiveStatusTests(unittest.TestCase):
             release.wait(5)
             return True
 
-        probe = routes_module.ArchiveProbe(seconds=0.05)
+        probe = routes_config.ArchiveProbe(seconds=0.05)
 
         async def ask_twice():
             try:
@@ -1168,20 +1166,20 @@ class ArchiveStatusTests(unittest.TestCase):
                 # Let the silent drive answer, so the loop's shutdown doesn't wait for it.
                 release.set()
 
-        with mock.patch("comfy_updater.routes._reachable", slow):
+        with mock.patch("comfy_updater.routes_config.reachable", slow):
             self.assertEqual([False, False], asyncio.run(ask_twice()))
         self.assertEqual(1, len(calls))
 
     def test_a_finished_probe_is_not_its_answer_forever(self) -> None:
         answers = [False, True]
-        probe = routes_module.ArchiveProbe(seconds=1)
+        probe = routes_config.ArchiveProbe(seconds=1)
 
         async def ask_twice():
             first = await probe.reachable("Z:/models")
             second = await probe.reachable("Z:/models")
             return [first, second]
 
-        with mock.patch("comfy_updater.routes._reachable", lambda folder: answers.pop(0)):
+        with mock.patch("comfy_updater.routes_config.reachable", lambda folder: answers.pop(0)):
             self.assertEqual([False, True], asyncio.run(ask_twice()))
 
 
