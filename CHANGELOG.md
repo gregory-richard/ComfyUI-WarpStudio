@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.4.0] - 2026-12-22
 
 A full review of the code: many fixes, less waiting in the places that waited for nothing, and a panel that can be read at the sidebar's default width.
 
