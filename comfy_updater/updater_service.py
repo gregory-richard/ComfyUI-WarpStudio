@@ -18,7 +18,7 @@ from .fallback_http import FallbackHttp
 from .file_roles import is_helper_file
 from .path_identity import path_key
 from .path_resolver import list_model_files, normalize_model_types, resolve_model_roots
-from .preview_fallback import FallbackOutcome, PreviewFallback
+from .preview_fallback import SOURCE_TAG, FallbackOutcome, PreviewFallback
 from .rename_store import BASE_CODES_FILENAME
 from .sidecar import (
     info_sidecar_path,
@@ -29,13 +29,12 @@ from .sidecar import (
     write_json,
 )
 from .hashing import HashCache, HashingCancelled, sha256_file
+from .source_links import linked_record
 
 ProgressCallback = Callable[[int, int, str], None]
 ItemCallback = Callable[[dict], None]
 FilesCallback = Callable[[list[dict]], None]
 
-# What wrote an info file, in its ``extensions.source``.
-_INFO_SOURCE = "comfy-civitai-updater"
 # What the summary counts a result under, by its status.
 _COUNT_OF_STATUS = {"ok": "resolved", "not_found": "notFound", "skipped": "skipped", "error": "errors"}
 
@@ -515,7 +514,7 @@ def _identify(
     # this file, or chosen by the user), and a source chosen off
     # Civitai is not asked about at all. Force rehash only finds
     # out whether the file changed.
-    if not file.stored_hash or not (file.has_identity or _linked_record(file.info)):
+    if not file.stored_hash or not (file.has_identity or linked_record(file.info)):
         return by_hash()
     file_hash = hash_now()
     if file_hash != file.stored_hash:
@@ -575,7 +574,7 @@ def _not_found_item(file: _ModelFile, local_hash: str | None, *, mode: str) -> d
                 "modelId": "",
                 "name": file.path.name,
                 "files": [{"hashes": {"SHA256": local_hash or ""}}],
-                "extensions": {"source": _INFO_SOURCE},
+                "extensions": {"source": SOURCE_TAG},
             },
         )
     return item
@@ -588,7 +587,7 @@ def _refreshed_item(
     same_version = str(version_data.get("id") or "") == str((file.info or {}).get("id") or "")
     # A refetch of the same version keeps the hash the info file had.
     info = _info_payload(version_data, local_hash or (file.stored_hash if same_version else ""))
-    linked = _linked_record(file.info)
+    linked = linked_record(file.info)
     if linked and same_version:
         info["extensions"]["linked"] = linked
     if not file.read_only:
@@ -786,7 +785,7 @@ def _info_payload(version_data: dict, sha256_hash: str) -> dict:
         _file_first(payload, sha256_hash)
         _set_sha256_hash(payload, sha256_hash)
     payload["extensions"] = {
-        **(payload.get("extensions") or {}), "source": _INFO_SOURCE, "updatedAt": _utc_now()
+        **(payload.get("extensions") or {}), "source": SOURCE_TAG, "updatedAt": _utc_now()
     }
     return payload
 
@@ -1094,13 +1093,6 @@ class _ScanFallback:
         except Exception as exc:  # noqa: BLE001 - a fallback failure must not end the scan
             print(f"Civitai updater: could not look for a preview elsewhere for {model_path.name} ({exc})")
             return None
-
-
-def _linked_record(info: dict | None) -> dict:
-    """The info file's ``extensions.linked``: the source the user chose for this file, or {}."""
-    extensions = info.get("extensions") if isinstance(info, dict) else None
-    record = extensions.get("linked") if isinstance(extensions, dict) else None
-    return record if isinstance(record, dict) else {}
 
 
 def _file_first(version_data: dict, sha256_hash: str) -> None:

@@ -30,7 +30,7 @@ from .check_records import update_check_records
 from .constants import INFO_SIDECAR_SUFFIX
 from .download_queue import MB, DownloadRequest
 from .hashing import HashingCancelled, sha256_file
-from .model_actions import WEIGHTS_STILL_THERE, _reason
+from .model_actions import _reason, _stop_if_asked, _trash_sidecars, _trash_weights
 from .model_download import (
     DownloadError,
     DownloadStopped,
@@ -161,7 +161,6 @@ def taken_name(files: Iterable[Path], folder: Path) -> str:
         if path_key(path.name) in present:
             return path.name
     return ""
-
 
 
 def info_hashes(info_path: Optional[Path]) -> set:
@@ -416,21 +415,11 @@ def _copy_new(source: Path, target: Path) -> None:
 
 def _bin_originals(source: Path, sidecars: list, request: DownloadRequest, ctx: MoveContext) -> None:
     """Send the originals to the Recycle Bin: the weights first, their sidecars only once they are gone."""
-    try:
-        ctx.trash(os.path.normpath(str(source)))
-        refused = WEIGHTS_STILL_THERE if os.path.lexists(source) else ""
-    except Exception as exc:  # noqa: BLE001 - both copies stay, and the row says so
-        refused = _reason(exc)
-    if refused:
+    refused = _trash_weights(source, ctx.trash)
+    if refused:  # both copies stay, and the row says so
         request.warnings.append(BOTH_COPIES_WARNING.format(name=source.name, reason=refused))
         return
-    for path in sidecars:
-        try:
-            ctx.trash(os.path.normpath(str(path)))
-        except Exception as exc:  # noqa: BLE001 - the rest still go
-            request.warnings.append(
-                f"Could not send {path.name} to the Recycle Bin: {_reason(exc)}"
-            )
+    _trash_sidecars(sidecars, ctx.trash, request.warnings)
 
 
 def _record(request, ctx: MoveContext, *, gone: bool, weights: Path, info_path, to_archive: bool) -> None:
@@ -479,8 +468,3 @@ def _is_dir(folder: Path) -> bool:
         return folder.is_dir()
     except OSError:
         return False
-
-
-def _stop_if_asked(should_stop) -> None:
-    if should_stop():
-        raise DownloadStopped()
