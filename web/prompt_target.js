@@ -39,12 +39,16 @@ export function pickTarget(promptNodes, selectedNodes, lastUsedNode) {
 
 const isPrompt = (n) => n && (n.type === PROMPT_NODE || n.comfyClass === PROMPT_NODE);
 
-/** The Prompt + LoRAs nodes of the graph on screen: an open subgraph's, else
- *  the workflow's. A node in a graph that is not shown is out of reach. */
-export function promptNodesOf(app) {
+/** The nodes of the graph on screen: an open subgraph's, else the workflow's. */
+function nodesOnScreen(app) {
   const graph = app?.canvas?.graph ?? app?.graph;
-  const all = graph?._nodes ?? graph?.nodes ?? [];
-  return Array.from(all).filter(isPrompt);
+  return Array.from(graph?._nodes ?? graph?.nodes ?? []);
+}
+
+/** The Prompt + LoRAs nodes of the graph on screen. A node in a graph that is
+ *  not shown is out of reach. */
+export function promptNodesOf(app) {
+  return nodesOnScreen(app).filter(isPrompt);
 }
 
 /* The selected nodes themselves. selectedItems is the current API; the
@@ -197,6 +201,12 @@ const loaderTypeOf = (node) => {
   return Object.hasOwn(LOADERS, type) ? type : null;
 };
 
+/** The widget a loader names its model in; null for any other node. */
+const modelWidgetOf = (node) => {
+  const type = loaderTypeOf(node);
+  return type ? widgetOf(node, LOADERS[type].widget) : null;
+};
+
 let lastLoaderNode = null;
 
 export function noteLoaderUsed(node) {
@@ -205,12 +215,7 @@ export function noteLoaderUsed(node) {
 
 /** The loaders of one kind in the graph on screen. */
 export function loaderNodesOf(app, kind) {
-  const graph = app?.canvas?.graph ?? app?.graph;
-  const all = graph?._nodes ?? graph?.nodes ?? [];
-  return Array.from(all).filter((n) => {
-    const type = loaderTypeOf(n);
-    return type && LOADERS[type].kind === kind;
-  });
+  return nodesOnScreen(app).filter((n) => LOADERS[loaderTypeOf(n)]?.kind === kind);
 }
 
 /** Selection first, then the last one used, then the only one there is. */
@@ -230,8 +235,7 @@ export function sameModelName(a, b) {
 /** Put a model name in a loader's widget the way picking it from the list does.
  *  False when the node has no such widget or the name is not one of its options. */
 export function setLoaderModel(node, name, canvas = node?.graph?.canvas) {
-  const type = loaderTypeOf(node);
-  const widget = type ? widgetOf(node, LOADERS[type].widget) : null;
+  const widget = modelWidgetOf(node);
   if (!widget) return false;
   const values = widget.options?.values;
   const list = typeof values === "function" ? values() : values;
@@ -251,9 +255,7 @@ export function setLoaderModel(node, name, canvas = node?.graph?.canvas) {
 }
 
 export function loadedModel(node) {
-  const type = loaderTypeOf(node);
-  const widget = type ? widgetOf(node, LOADERS[type].widget) : null;
-  return String(widget?.value ?? "");
+  return String(modelWidgetOf(node)?.value ?? "");
 }
 
 const titleOf = (node) => node?.title || "Prompt + LoRAs";

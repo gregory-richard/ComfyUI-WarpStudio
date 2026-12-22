@@ -382,11 +382,6 @@ export function addHandVersion(chat, { id, now, baseId, text, editedIn = null })
   return addVersion(chat, { id, now, kind: KIND_HAND, baseId, text, editedIn });
 }
 
-/** A prompt taken from a node that is not close to any version: a start of its own. */
-export function addNodeVersion(chat, { id, now, text, source = null }) {
-  return addVersion(chat, { id, now, kind: KIND_NODE, text, source });
-}
-
 /** Send to ComfyUI wrote this version into a node. */
 export function markSent(version, now) {
   version.sentAt = now;
@@ -900,17 +895,27 @@ export function sentOf(store) {
   return { prints: printsOf(store), deleted: new Set(Object.keys(store.deleted ?? {})) };
 }
 
+/** Two lists of tombstones, [id, time] each, as one Map with the later time of each id. */
+function mergeDeleted(a, b) {
+  const merged = new Map(a);
+  for (const [id, at] of b) merged.set(id, Math.max(merged.get(id) ?? at, at));
+  return merged;
+}
+
+/** Did this store delete the chat after its last change? */
+function isDeletedIn(store, chat) {
+  return (store.deleted?.[chat.id] ?? -1) >= revOf(chat);
+}
+
 /**
  * Two stores as one: the newer copy of each chat (a tie keeps `base`'s), less
  * those deleted after their last change. Tombstones older than TOMBSTONE_MS go.
  */
 export function mergeStores(base, incoming, now) {
-  const deleted = new Map();
-  for (const side of [base, incoming]) {
-    for (const [id, at] of Object.entries(side.deleted ?? {})) {
-      deleted.set(id, Math.max(deleted.get(id) ?? at, at));
-    }
-  }
+  const deleted = mergeDeleted(
+    Object.entries(base.deleted ?? {}),
+    Object.entries(incoming.deleted ?? {})
+  );
   const newest = new Map();
   for (const chat of [...base.chats, ...incoming.chats]) {
     const held = newest.get(chat.id);
@@ -918,11 +923,9 @@ export function mergeStores(base, incoming, now) {
   }
   const chats = [];
   for (const [id, chat] of newest) {
-    if (deleted.has(id)) {
-      if (deleted.get(id) >= revOf(chat)) continue;
-      // Changed after it was deleted elsewhere: the change wins.
-      deleted.delete(id);
-    }
+    if ((deleted.get(id) ?? -1) >= revOf(chat)) continue;
+    // Changed after it was deleted elsewhere: the change wins.
+    deleted.delete(id);
     chats.push(chat);
   }
   for (const [id, at] of deleted) if (at < now - TOMBSTONE_MS) deleted.delete(id);
@@ -944,37 +947,34 @@ export function adoptStore(store, remote, sent) {
   const kept = [];
   for (const chat of store.chats) {
     const copy = theirs.get(chat.id);
-    const sentPrint = sent.prints.get(chat.id);
-    const untouched = sentPrint !== undefined && chatPrint(chat) === sentPrint;
-    if (copy && untouched && revOf(copy) > revOf(chat)) {
+    const print = sent.prints.get(chat.id);
+    const untouched = chatPrint(chat) === print;
+    if (untouched && !copy && isDeletedIn(remote, chat)) {
+      changed.add(chat.id);
+      continue;
+    }
+    kept.push(chat);
+    if (untouched && copy && revOf(copy) > revOf(chat)) {
       for (const key of Object.keys(chat)) delete chat[key];
       Object.assign(chat, copy);
       changed.add(chat.id);
       known.set(chat.id, chatPrint(chat));
-    } else if (!copy && untouched && (remote.deleted[chat.id] ?? -1) >= revOf(chat)) {
-      changed.add(chat.id);
-      continue;
-    } else if (sentPrint !== undefined) {
+    } else if (print !== undefined) {
       // Unchanged, the file holds what was sent; changed meanwhile, the next save stamps it.
-      known.set(chat.id, sentPrint);
+      known.set(chat.id, print);
     }
-    kept.push(chat);
   }
   const here = new Set(kept.map((chat) => chat.id));
   for (const copy of remote.chats) {
-    if (here.has(copy.id)) continue;
-    if ((store.deleted?.[copy.id] ?? -1) >= revOf(copy)) continue;
+    if (here.has(copy.id) || isDeletedIn(store, copy)) continue;
     kept.push(copy);
     changed.add(copy.id);
     known.set(copy.id, chatPrint(copy));
   }
   store.chats = kept;
   // The file's tombstones, and those made here since the save was sent.
-  const deleted = new Map(Object.entries(remote.deleted));
-  for (const [id, at] of Object.entries(store.deleted ?? {})) {
-    if (!sent.deleted.has(id)) deleted.set(id, Math.max(deleted.get(id) ?? at, at));
-  }
-  store.deleted = Object.fromEntries(deleted);
+  const since = Object.entries(store.deleted ?? {}).filter(([id]) => !sent.deleted.has(id));
+  store.deleted = Object.fromEntries(mergeDeleted(Object.entries(remote.deleted), since));
   return { known, changed };
 }
 
