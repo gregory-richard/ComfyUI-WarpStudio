@@ -8,7 +8,7 @@
 // part that touches the page.
 
 import { downloadRing, percent, recordMessage, waitingText } from "./model_actions.js";
-import { flagInfo } from "./rename_view.js";
+import { flagInfo } from "./rename_core.js";
 import { fileSize, paidChip, sizedImage } from "./updates_card.js";
 
 export const NEW_MODEL_COPY = {
