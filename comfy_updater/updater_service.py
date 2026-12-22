@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 import time
@@ -31,6 +33,11 @@ from .hashing import HashCache, HashingCancelled, sha256_file
 ProgressCallback = Callable[[int, int, str], None]
 ItemCallback = Callable[[dict], None]
 FilesCallback = Callable[[list[dict]], None]
+
+# What wrote an info file, in its ``extensions.source``.
+_INFO_SOURCE = "comfy-civitai-updater"
+# What the summary counts a result under, by its status.
+_COUNT_OF_STATUS = {"ok": "resolved", "not_found": "notFound", "skipped": "skipped", "error": "errors"}
 
 
 def client_from_settings(
@@ -149,6 +156,8 @@ class UpdaterService:
             [root for type_roots in roots.values() for root in type_roots], [entry["path"] for entry in files]
         )
         total = len(files)
+        counts: Counter = Counter()
+        items: list[dict] = []
         if files_callback:
             files_callback(files)
 
@@ -164,22 +173,9 @@ class UpdaterService:
             else None
         )
 
-        stats = {
-            "total": total,
-            "resolved": 0,
-            "notFound": 0,
-            "withUpdates": 0,
-            "skipped": 0,
-            "errors": 0,
-            "previewsFound": 0,
-        }
-        items: list[dict] = []
-
         for index, model_entry in enumerate(files, start=1):
-            if control:
-                control.wait_if_paused()
-                if control.is_cancelled():
-                    break
+            if _stopped_after_pause(control):
+                break
 
             model_path = model_entry["path"]
             model_type = model_entry["modelType"]
@@ -206,22 +202,10 @@ class UpdaterService:
             except HashingCancelled:
                 break
             except Exception as exc:  # noqa: BLE001 - return per-file errors without killing the whole job
-                item = {
-                    "modelPath": str(model_path),
-                    "modelType": model_type,
-                    "metadataOnly": metadata_only,
-                    "modelId": "",
-                    "status": "error",
-                    "error": str(exc),
-                    "hasUpdate": False,
-                    "previewUrl": "",
-                    "previewType": "image",
-                    "nsfw": False,
-                    "lastCheckedAt": _utc_now(),
-                }
+                item = _error_item(model_path, model_type, metadata_only, exc)
             # A lookup cut short by Stop can look like "not found"; the job is
             # over anyway, so it is not reported.
-            if control and control.is_cancelled():
+            if _stopped(control):
                 break
             # modelPath is the sidecar for a metadata-only entry, so the card
             # copies this path to the weights instead.
@@ -237,10 +221,8 @@ class UpdaterService:
                 and not preview.exists()
             ):
                 # Pause and Stop hold here as they do before the Civitai step.
-                if control:
-                    control.wait_if_paused()
-                    if control.is_cancelled():
-                        break
+                if _stopped_after_pause(control):
+                    break
                 outcome = fallback.run(
                     model_path=model_path,
                     info_path=info_path or info_sidecar_path(model_path),
@@ -250,25 +232,15 @@ class UpdaterService:
                     on_source=_announce_source(progress, index - 1, total, model_path.name),
                 )
                 # As above: a lookup cut short by Stop is not reported.
-                if control and control.is_cancelled():
+                if _stopped(control):
                     break
                 if outcome is not None:
                     item["fallbackSource"] = outcome.source
-                    stats["previewsFound"] += int(outcome.preview_written)
+                    counts["previewsFound"] += int(outcome.preview_written)
             item.setdefault("fallbackSource", "")
             item["hasLocalPreview"] = preview.exists()
 
-            if item.get("status") == "ok":
-                stats["resolved"] += 1
-            if item.get("status") == "not_found":
-                stats["notFound"] += 1
-            if item.get("status") == "skipped":
-                stats["skipped"] += 1
-            if item.get("status") == "error":
-                stats["errors"] += 1
-            if item.get("hasUpdate"):
-                stats["withUpdates"] += 1
-
+            _count(counts, item)
             items.append(item)
             if item_callback:
                 item_callback(item)
@@ -280,31 +252,21 @@ class UpdaterService:
             ):
                 time.sleep(request_delay_seconds)
 
+        summary = {
+            "mode": mode,
+            "total": total,
+            "notFound": counts["notFound"],
+            "errors": counts["errors"],
+            "modelTypes": model_types,
+            "includeCustomPaths": include_custom,
+            "sidecarWarnings": sidecar_warnings,
+        }
         if mode == "scan":
-            summary = {
-                "mode": mode,
-                "total": stats["total"],
-                "refreshed": stats["resolved"],
-                "skipped": stats["skipped"],
-                "notFound": stats["notFound"],
-                "errors": stats["errors"],
-                "previewsFound": stats["previewsFound"],
-                "modelTypes": model_types,
-                "includeCustomPaths": include_custom,
-                "sidecarWarnings": sidecar_warnings,
-            }
+            summary.update(
+                refreshed=counts["resolved"], skipped=counts["skipped"], previewsFound=counts["previewsFound"]
+            )
         else:
-            summary = {
-                "mode": mode,
-                "total": stats["total"],
-                "resolved": stats["resolved"],
-                "withUpdates": stats["withUpdates"],
-                "notFound": stats["notFound"],
-                "errors": stats["errors"],
-                "modelTypes": model_types,
-                "includeCustomPaths": include_custom,
-                "sidecarWarnings": sidecar_warnings,
-            }
+            summary.update(resolved=counts["resolved"], withUpdates=counts["withUpdates"])
         return summary, items
 
     def check_one(self, client: CivitaiClient, model_path: Path, model_type: str) -> dict:
@@ -336,377 +298,42 @@ class UpdaterService:
         existing_info: dict | None = None,
         hashes: HashCache | None = None,
     ) -> dict:
-        # read_only is for the archive: nothing next to its files may be
-        # written, so no info file rewrite and no preview download.
         # existing_info is the info file as already read (the archive's
         # listing), so a drive lost since does not turn the model unknown.
         info_path = info_path or info_sidecar_path(model_path)
-        preview_path = preview_path or preview_sidecar_path(model_path)
-
-        if existing_info is None:
-            existing_info = read_json(info_path)
-        # A sidecar identifies a model only when it carries both ids. The stub
-        # written for a not_found file records the hash but no identity, so it
-        # must not count as "metadata already fetched".
-        has_identity = _sidecar_identifies_model(existing_info)
-        stored_hash = _stored_sha256(existing_info)
-
-        if mode == "scan" and has_identity and not refetch_metadata:
-            if not read_only:
-                _download_preview_if_needed(client, preview_path, existing_info, force=False)
-            _skip_url, _skip_type = _first_preview(existing_info)
-            is_nsfw = False
-            if isinstance(existing_info, dict):
-                is_nsfw = bool(existing_info.get("nsfw"))
-                if not is_nsfw:
-                    model_info = existing_info.get("model")
-                    if isinstance(model_info, dict):
-                        is_nsfw = bool(model_info.get("nsfw"))
-            return {
-                "modelPath": str(model_path),
-                "modelType": model_type,
-                "metadataOnly": metadata_only,
-                "modelId": existing_info.get("modelId", ""),
-                "modelName": _model_name(existing_info),
-                "baseModel": existing_info.get("baseModel", ""),
-                "status": "skipped",
-                "hasUpdate": False,
-                "localHash": "",
-                "localVersionId": existing_info.get("id", ""),
-                "localVersionName": existing_info.get("name", ""),
-                "latestVersionId": "",
-                "latestVersionName": "",
-                "latestBaseModel": "",
-                "latestVersionDate": "",
-                "previewUrl": _skip_url,
-                "previewType": _skip_type,
-                "remoteVersions": [],
-                "modelUrl": "",
-                "versionUrl": "",
-                "downloadUrl": "",
-                "nsfw": is_nsfw,
-                "lastCheckedAt": _utc_now(),
-            }
-
-        local_hash = None
-        version_data = None
-        model_id = None
-
-        can_use_sidecar = mode == "check" and has_identity and (metadata_only or not force_rehash)
-        can_refetch_by_sidecar_id = (
-            mode == "scan" and refetch_metadata and has_identity and (metadata_only or not force_rehash)
+        info = read_json(info_path) if existing_info is None else existing_info
+        file = _ModelFile(
+            path=model_path,
+            model_type=model_type,
+            metadata_only=metadata_only,
+            info_path=info_path,
+            preview_path=preview_path or preview_sidecar_path(model_path),
+            read_only=read_only,
+            info=info,
+            has_identity=_sidecar_identifies_model(info),
+            stored_hash=_stored_sha256(info),
         )
-
-        linked = _linked_record(existing_info)
+        if mode == "scan" and file.has_identity and not refetch_metadata:
+            return _skipped_item(client, file)
 
         def hash_now() -> str:
             # A stub sidecar already holds the file's hash: reuse it so a model
             # Civitai did not know last time is retried with one API call
             # instead of re-hashing gigabytes. Force rehash bypasses this.
-            if stored_hash and not force_rehash:
-                return stored_hash
+            if file.stored_hash and not force_rehash:
+                return file.stored_hash
 
             def read_file() -> str:
                 return sha256_file(model_path, should_stop=should_stop)
 
             return hashes.sha256(model_path, read_file, fresh=force_rehash) if hashes else read_file()
 
-        def identify_by_hash(file_hash: str | None = None) -> tuple[str, dict | None]:
-            file_hash = file_hash or hash_now()
-            # Only Civitai saying it has no such hash is "not found"; a refused
-            # key, rate limit or outage raises and is reported as an error.
-            return file_hash, _unless_missing(client.get_version_by_hash, file_hash)
-
-        if can_use_sidecar:
-            model_id = existing_info.get("modelId")
-            version_data = {
-                "id": existing_info.get("id"),
-                "name": existing_info.get("name"),
-                "baseModel": existing_info.get("baseModel", ""),
-                "modelId": model_id,
-                "downloadUrl": existing_info.get("downloadUrl"),
-                "publishedAt": existing_info.get("publishedAt", ""),
-                "createdAt": existing_info.get("createdAt", ""),
-                "model": existing_info.get("model", {}),
-                "images": existing_info.get("images", []),
-            }
-            if not read_only:
-                _download_preview_if_needed(client, preview_path, version_data, force=False)
-        elif can_refetch_by_sidecar_id:
-            model_id = existing_info.get("modelId")
-            # A transient failure raises: re-hashing gigabytes cannot help then.
-            version_data = _unless_missing(client.get_version, existing_info.get("id"))
-            if version_data:
-                model_id = version_data.get("modelId") or model_id
-            else:
-                # Fallback when Civitai no longer has the sidecar's version id.
-                if not metadata_only:
-                    local_hash, version_data = identify_by_hash()
-                    if version_data:
-                        model_id = version_data.get("modelId")
-        else:
-            if not metadata_only:
-                # Civitai's hash lookup names one listing per file, the first
-                # upload, which can be a repost. So while the file is the one
-                # its info file records, the listing there stays (found for
-                # this file, or chosen by the user), and a source chosen off
-                # Civitai is not asked about at all. Force rehash only finds
-                # out whether the file changed.
-                kept = stored_hash and (has_identity or linked)
-                file_hash = hash_now() if kept else None
-                if kept and file_hash == stored_hash and has_identity:
-                    local_hash = file_hash
-                    version_data = _unless_missing(client.get_version, existing_info.get("id"))
-                    if not version_data:
-                        local_hash, version_data = identify_by_hash(file_hash)
-                elif kept and file_hash == stored_hash:
-                    local_hash = file_hash  # chosen elsewhere: the info file says what it is
-                else:
-                    local_hash, version_data = identify_by_hash(file_hash)
-                if version_data:
-                    model_id = version_data.get("modelId")
-
+        local_hash, version_data, model_id = _identify(client, file, hash_now, mode=mode, force_rehash=force_rehash)
         if not version_data or not model_id:
-            payload = {
-                "modelPath": str(model_path),
-                "modelType": model_type,
-                "metadataOnly": metadata_only,
-                "modelId": "",
-                "modelName": "",
-                "baseModel": "",
-                "status": "not_found",
-                "hasUpdate": False,
-                "localHash": local_hash or "",
-                "lastCheckedAt": _utc_now(),
-                "previewUrl": "",
-                "previewType": "image",
-                "remoteVersions": [],
-                "modelUrl": "",
-                "versionUrl": "",
-                "downloadUrl": "",
-                "nsfw": False,
-            }
-            # What another source found still describes this file unless it was replaced since.
-            filled_elsewhere = bool(_fallback_record(existing_info))
-            replaced = _replaced(stored_hash, local_hash)
-            if filled_elsewhere and not replaced:
-                payload.update(_fallback_fields(existing_info, model_path.name))
-            # A failed lookup cannot tell "removed" from "Civitai is down", so
-            # it never replaces a sidecar that already identifies the model.
-            # What another source found is kept until the file is replaced,
-            # ids or not: it described the old file.
-            rewrite = replaced if filled_elsewhere else not has_identity
-            if mode == "scan" and not metadata_only and rewrite and not read_only:
-                write_json(
-                    info_path,
-                    {
-                        "id": "",
-                        "modelId": "",
-                        "name": model_path.name,
-                        "files": [{"hashes": {"SHA256": local_hash or ""}}],
-                        "extensions": {"source": "comfy-civitai-updater"},
-                    },
-                )
-            return payload
-
+            return _not_found_item(file, local_hash, mode=mode)
         if mode == "scan":
-            is_nsfw = False
-            if isinstance(version_data, dict):
-                model_info = version_data.get("model")
-                if isinstance(model_info, dict):
-                    is_nsfw = bool(model_info.get("nsfw"))
-
-            model_url = client.model_page_url(model_id)
-            version_url = client.version_page_url(model_id, version_data.get("id"))
-            preview_url, preview_type = _first_preview(version_data)
-
-            sidecar_payload = dict(version_data)
-            same_version = str(version_data.get("id") or "") == str((existing_info or {}).get("id") or "")
-            # A refetch of the same version keeps the hash the info file had.
-            known_hash = local_hash or (stored_hash if same_version else "")
-            if known_hash:
-                _file_first(sidecar_payload, known_hash)
-                _set_sha256_hash(sidecar_payload, known_hash)
-            sidecar_payload["extensions"] = dict(sidecar_payload.get("extensions") or {})
-            sidecar_payload["extensions"]["source"] = "comfy-civitai-updater"
-            sidecar_payload["extensions"]["updatedAt"] = _utc_now()
-            if linked and same_version:
-                sidecar_payload["extensions"]["linked"] = linked
-            # A stub from an earlier miss is replaced once the model is found.
-            if (refetch_metadata or not has_identity) and not read_only:
-                write_json(info_path, sidecar_payload)
-
-            if not read_only:
-                _download_preview_if_needed(client, preview_path, version_data, force=False)
-
-            return {
-                "modelPath": str(model_path),
-                "modelType": model_type,
-                "metadataOnly": metadata_only,
-                "modelId": str(model_id),
-                "modelName": _model_name(version_data),
-                "baseModel": version_data.get("baseModel", ""),
-                "status": "ok",
-                "localHash": local_hash or "",
-                "localVersionId": version_data.get("id"),
-                "localVersionName": version_data.get("name", ""),
-                "latestVersionId": "",
-                "latestVersionName": "",
-                "latestBaseModel": "",
-                "latestVersionDate": "",
-                "hasUpdate": False,
-                "previewUrl": preview_url,
-                "previewType": preview_type,
-                "remoteVersions": [],
-                "modelUrl": model_url,
-                "versionUrl": version_url,
-                "downloadUrl": "",
-                "nsfw": is_nsfw,
-                "lastCheckedAt": _utc_now(),
-            }
-
-        try:
-            creator_name, model_versions, is_nsfw = client.get_model_versions_for_model(model_id)
-        except CivitaiRequestError as exc:
-            local_preview_url, local_preview_type = _first_preview(version_data)
-            # A removed model's creator and source can only come from its info file.
-            info_applies = not _replaced(stored_hash, local_hash)
-            creator_name = _creator_name(existing_info) if info_applies else ""
-            return {
-                "modelPath": str(model_path),
-                "modelType": model_type,
-                "metadataOnly": metadata_only,
-                "modelId": str(model_id),
-                "modelName": _model_name(version_data),
-                "baseModel": version_data.get("baseModel", ""),
-                "status": "error",
-                "error": str(exc),
-                "hasUpdate": False,
-                "localHash": local_hash or "",
-                "localVersionId": version_data.get("id", ""),
-                "localVersionName": version_data.get("name", ""),
-                "localVersionDate": _version_date(version_data),
-                "latestVersionId": "",
-                "latestVersionName": "",
-                "latestBaseModel": "",
-                "latestVersionDate": "",
-                "creatorName": creator_name,
-                "creatorStatus": _creator_status(client, creator_name) if exc.status == 404 else "",
-                "fallbackSource": _fallback_source(existing_info) if info_applies else "",
-                "previewUrl": local_preview_url,
-                "previewType": local_preview_type,
-                "localPreviewUrl": local_preview_url,
-                "localPreviewType": local_preview_type,
-                "remoteVersions": [],
-                "modelUrl": client.model_page_url(model_id),
-                "versionUrl": client.version_page_url(model_id, version_data.get("id")),
-                "downloadUrl": "",
-                "nsfw": False,
-                "lastCheckedAt": _utc_now(),
-            }
-        remote_versions = _normalize_remote_versions(client, model_id, model_versions)
-        local_id = str(version_data.get("id") or "")
-        local_date = _version_date(version_data)
-        local_remote = next(
-            (entry for entry in remote_versions if entry.get("versionId") == local_id),
-            None,
-        )
-        # Sidecars written by other tools may carry no release date. Without
-        # one, nothing can be judged newer, so take the date Civitai reports
-        # for the very same version.
-        if not local_date and local_remote and local_remote.get("versionDate"):
-            local_date = local_remote["versionDate"]
-            version_data = dict(version_data)
-            version_data["publishedAt"] = local_date
-        # A VAE or an encoder's LoRA on a checkpoint's page: the page's releases are the
-        # checkpoint's, so none of them is a newer version of this file.
-        helper = is_helper_file(
-            model_type, _listing_type(version_data), _files_of(model_versions, local_id), local_hash or stored_hash
-        )
-        if helper:
-            remote_versions = []
-        new_versions = [
-            remote_version
-            for remote_version in remote_versions
-            if remote_version.get("versionDate")
-            and remote_version.get("versionId", "") != local_id
-            and local_date
-            and remote_version.get("versionDate", "") > local_date
-        ]
-        primary_new_version = new_versions[0] if new_versions else {}
-        local_name = version_data.get("name", "")
-        local_preview_url, local_preview_type = _first_preview(version_data)
-        # Sidecars written while the API was SFW-filtered often carry empty
-        # image lists. Backfill the local preview from the freshly fetched
-        # remote data for the same version so those models heal on re-check.
-        if not local_preview_url and local_id:
-            if local_remote and local_remote.get("previewUrl"):
-                local_preview_url = local_remote["previewUrl"]
-                local_preview_type = local_remote.get("previewType") or "image"
-                if not read_only and not preview_path.exists():
-                    _download_preview_media(client, preview_path, local_preview_url, local_preview_type)
-        # Pick url and type as a pair so a local video preview keeps its
-        # "video" type instead of inheriting the empty remote entry's default.
-        if primary_new_version.get("previewUrl"):
-            preview_url = primary_new_version.get("previewUrl", "")
-            preview_type = primary_new_version.get("previewType") or "image"
-        else:
-            preview_url = local_preview_url
-            preview_type = local_preview_type
-
-        model_url = client.model_page_url(model_id)
-        version_url = primary_new_version.get("versionUrl", "") or client.version_page_url(model_id, local_id)
-
-        if local_hash and version_data and not read_only:
-            sidecar_payload = dict(version_data)
-            _file_first(sidecar_payload, local_hash)
-            _set_sha256_hash(sidecar_payload, local_hash)
-            sidecar_payload.setdefault("extensions", {})
-            sidecar_payload["extensions"]["source"] = "comfy-civitai-updater"
-            sidecar_payload["extensions"]["updatedAt"] = _utc_now()
-            try:
-                write_json(info_path, sidecar_payload)
-            except OSError as exc:
-                # The sidecar only caches this lookup; a read-only folder must
-                # not turn a found update into an error.
-                print(f"Civitai updater: could not write {info_path} ({exc})")
-            _download_preview_if_needed(client, preview_path, version_data)
-
-        item = {
-            "modelPath": str(model_path),
-            "modelType": model_type,
-            "metadataOnly": metadata_only,
-            "modelId": str(model_id),
-            "modelName": _model_name(version_data),
-            "baseModel": version_data.get("baseModel", ""),
-            "status": "ok",
-            "localHash": local_hash or "",
-            "localVersionId": local_id,
-            "localVersionName": local_name,
-            "localVersionDate": local_date,
-            "latestVersionId": primary_new_version.get("versionId", ""),
-            "latestVersionName": primary_new_version.get("versionName", ""),
-            "latestBaseModel": primary_new_version.get("baseModel", ""),
-            "latestVersionDate": primary_new_version.get("versionDate", ""),
-            "hasUpdate": bool(new_versions),
-            "creatorName": creator_name,
-            "previewUrl": preview_url,
-            "previewType": preview_type,
-            "localPreviewUrl": local_preview_url,
-            "localPreviewType": local_preview_type,
-            "remoteVersions": remote_versions,
-            "modelUrl": model_url,
-            "versionUrl": version_url,
-            "downloadUrl": primary_new_version.get("downloadUrl", ""),
-            "nsfw": is_nsfw,
-            "lastCheckedAt": _utc_now(),
-        }
-        if helper:
-            item["helperFile"] = True
-        model_stats = client.model_stats(model_id)
-        if model_stats:
-            item["modelStats"] = model_stats
-        return item
+            return _refreshed_item(client, file, version_data, model_id, local_hash)
+        return _checked_item(client, file, version_data, model_id, local_hash)
 
     def run_archive_check(
         self,
@@ -741,14 +368,12 @@ class UpdaterService:
         should_stop = control.is_cancelled if control else None
         if client is None:
             client = self.make_client(should_stop)
-        stats = {"resolved": 0, "notFound": 0, "withUpdates": 0, "errors": 0}
+        results: Counter = Counter()
         items: list[dict] = []
 
         for index, entry in enumerate(entries, start=1):
-            if control:
-                control.wait_if_paused()
-                if control.is_cancelled():
-                    break
+            if _stopped_after_pause(control):
+                break
 
             info_path = entry["infoPath"]
             progress(index - 1, total, f"archive: {info_path.name}")
@@ -772,34 +397,15 @@ class UpdaterService:
                 break
             except Exception as exc:  # noqa: BLE001 - return per-file errors without killing the whole job
                 info = entry["info"]
-                item = {
-                    "modelPath": str(entry["path"]),
-                    "modelType": entry["modelType"],
-                    "metadataOnly": True,
-                    "modelId": str(info.get("modelId") or "") if isinstance(info, dict) else "",
-                    "status": "error",
-                    "error": str(exc),
-                    "hasUpdate": False,
-                    "previewUrl": "",
-                    "previewType": "image",
-                    "nsfw": False,
-                    "lastCheckedAt": _utc_now(),
-                }
+                model_id = str(info.get("modelId") or "") if isinstance(info, dict) else ""
+                item = _error_item(entry["path"], entry["modelType"], True, exc, model_id=model_id)
             # A lookup cut short by Stop can look like "not found"; not reported.
-            if control and control.is_cancelled():
+            if _stopped(control):
                 break
             item["archived"] = True
             item["filePath"] = str(entry["filePath"])
 
-            if item.get("status") == "ok":
-                stats["resolved"] += 1
-            if item.get("status") == "not_found":
-                stats["notFound"] += 1
-            if item.get("status") == "error":
-                stats["errors"] += 1
-            if item.get("hasUpdate"):
-                stats["withUpdates"] += 1
-
+            _count(results, item)
             items.append(item)
             if item_callback:
                 item_callback(item)
@@ -810,13 +416,30 @@ class UpdaterService:
         summary = {
             "mode": "archive",
             "total": total,
-            "resolved": stats["resolved"],
-            "withUpdates": stats["withUpdates"],
-            "notFound": stats["notFound"],
-            "errors": stats["errors"],
+            "resolved": results["resolved"],
+            "withUpdates": results["withUpdates"],
+            "notFound": results["notFound"],
+            "errors": results["errors"],
             "withoutInfo": counts["withoutInfo"],
         }
         return summary, items
+
+
+def _stopped(control) -> bool:
+    return control is not None and control.is_cancelled()
+
+
+def _stopped_after_pause(control) -> bool:
+    """Wait while the job is paused; then whether it was stopped."""
+    if control is not None:
+        control.wait_if_paused()
+    return _stopped(control)
+
+
+def _count(counts: Counter, item: dict) -> None:
+    counts[_COUNT_OF_STATUS[item["status"]]] += 1
+    if item["hasUpdate"]:
+        counts["withUpdates"] += 1
 
 
 def _requests_sent(*askers) -> tuple:
@@ -836,6 +459,338 @@ def _dedupe_model_files(files: list[dict]) -> list[dict]:
     return deduped
 
 
+# --- looking one file up -----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _ModelFile:
+    """A file to look up, with what its info file says of it."""
+
+    path: Path
+    model_type: str
+    metadata_only: bool
+    info_path: Path
+    preview_path: Path
+    # For the archive: nothing next to its files may be written, so no info
+    # file rewrite and no preview download.
+    read_only: bool
+    info: dict | None
+    # The info file identifies a model only when it carries both ids. The stub
+    # written for a not_found file records the hash but no identity, so it
+    # must not count as "metadata already fetched".
+    has_identity: bool
+    stored_hash: str
+
+
+def _identify(
+    client: CivitaiClient, file: _ModelFile, hash_now: Callable[[], str], *, mode: str, force_rehash: bool
+) -> tuple[str | None, dict | None, int | str | None]:
+    """Which version the file is: its hash (None when nothing asked for it), the version's data, its model's id."""
+
+    def by_hash(file_hash: str | None = None) -> tuple[str, dict | None, int | str | None]:
+        file_hash = file_hash or hash_now()
+        # Only Civitai saying it has no such hash is "not found"; a refused
+        # key, rate limit or outage raises and is reported as an error.
+        found = _unless_missing(client.get_version_by_hash, file_hash)
+        return file_hash, found, found.get("modelId") if found else None
+
+    if file.has_identity and (file.metadata_only or not force_rehash):
+        if mode == "check":
+            version_data = _version_in(file.info)
+            if not file.read_only:
+                _download_preview_if_needed(client, file.preview_path, version_data)
+            return None, version_data, version_data["modelId"]
+        # A scan that refetches. A transient failure raises: re-hashing gigabytes cannot help then.
+        version_data = _unless_missing(client.get_version, file.info.get("id"))
+        if version_data:
+            return None, version_data, version_data.get("modelId") or file.info.get("modelId")
+        # Civitai no longer has the sidecar's version id.
+        return (None, None, None) if file.metadata_only else by_hash()
+    if file.metadata_only:
+        return None, None, None
+
+    # Civitai's hash lookup names one listing per file, the first
+    # upload, which can be a repost. So while the file is the one
+    # its info file records, the listing there stays (found for
+    # this file, or chosen by the user), and a source chosen off
+    # Civitai is not asked about at all. Force rehash only finds
+    # out whether the file changed.
+    if not file.stored_hash or not (file.has_identity or _linked_record(file.info)):
+        return by_hash()
+    file_hash = hash_now()
+    if file_hash != file.stored_hash:
+        return by_hash(file_hash)
+    if not file.has_identity:
+        return file_hash, None, None  # chosen elsewhere: the info file says what it is
+    version_data = _unless_missing(client.get_version, file.info.get("id"))
+    if not version_data:
+        return by_hash(file_hash)
+    return file_hash, version_data, version_data.get("modelId")
+
+
+def _version_in(info: dict) -> dict:
+    """The version an info file holds, as Civitai's API gives one."""
+    return {
+        "id": info.get("id"),
+        "name": info.get("name"),
+        "baseModel": info.get("baseModel", ""),
+        "modelId": info.get("modelId"),
+        "downloadUrl": info.get("downloadUrl"),
+        "publishedAt": info.get("publishedAt", ""),
+        "createdAt": info.get("createdAt", ""),
+        "model": info.get("model", {}),
+        "images": info.get("images", []),
+    }
+
+
+def _skipped_item(client: CivitaiClient, file: _ModelFile) -> dict:
+    """A scan's result for a file whose info file already identifies it."""
+    if not file.read_only:
+        _download_preview_if_needed(client, file.preview_path, file.info)
+    return _version_item(
+        file, "skipped", file.info,
+        modelId=file.info.get("modelId", ""),
+        nsfw=bool(file.info.get("nsfw")) or _model_nsfw(file.info),
+    )
+
+
+def _not_found_item(file: _ModelFile, local_hash: str | None, *, mode: str) -> dict:
+    """The result of a file Civitai has no version for. A scan notes the miss in its info file."""
+    item = _listing_item(file, "not_found", localHash=local_hash or "")
+    # What another source found still describes this file unless it was replaced since.
+    filled_elsewhere = bool(_fallback_record(file.info))
+    replaced = _replaced(file.stored_hash, local_hash)
+    if filled_elsewhere and not replaced:
+        item.update(_fallback_fields(file.info, file.path.name))
+    # A failed lookup cannot tell "removed" from "Civitai is down", so
+    # it never replaces a sidecar that already identifies the model.
+    # What another source found is kept until the file is replaced,
+    # ids or not: it described the old file.
+    rewrite = replaced if filled_elsewhere else not file.has_identity
+    if mode == "scan" and not file.metadata_only and rewrite and not file.read_only:
+        write_json(
+            file.info_path,
+            {
+                "id": "",
+                "modelId": "",
+                "name": file.path.name,
+                "files": [{"hashes": {"SHA256": local_hash or ""}}],
+                "extensions": {"source": _INFO_SOURCE},
+            },
+        )
+    return item
+
+
+def _refreshed_item(
+    client: CivitaiClient, file: _ModelFile, version_data: dict, model_id: int | str, local_hash: str | None
+) -> dict:
+    """A scan's result for a file Civitai knows; its info file and preview are written."""
+    same_version = str(version_data.get("id") or "") == str((file.info or {}).get("id") or "")
+    # A refetch of the same version keeps the hash the info file had.
+    info = _info_payload(version_data, local_hash or (file.stored_hash if same_version else ""))
+    linked = _linked_record(file.info)
+    if linked and same_version:
+        info["extensions"]["linked"] = linked
+    if not file.read_only:
+        write_json(file.info_path, info)
+        _download_preview_if_needed(client, file.preview_path, version_data)
+    return _version_item(
+        file, "ok", version_data,
+        modelId=str(model_id),
+        localHash=local_hash or "",
+        localVersionId=version_data.get("id"),
+        modelUrl=client.model_page_url(model_id),
+        versionUrl=client.version_page_url(model_id, version_data.get("id")),
+        nsfw=_model_nsfw(version_data),
+    )
+
+
+def _checked_item(
+    client: CivitaiClient, file: _ModelFile, version_data: dict, model_id: int | str, local_hash: str | None
+) -> dict:
+    """A check's result: the file's version beside its model's releases on Civitai."""
+    try:
+        creator_name, model_versions, is_nsfw = client.get_model_versions_for_model(model_id)
+    except CivitaiRequestError as exc:
+        return _failed_check_item(client, file, version_data, model_id, local_hash, exc)
+    remote_versions = _normalize_remote_versions(client, model_id, model_versions)
+    local_id = str(version_data.get("id") or "")
+    local_date = _version_date(version_data)
+    local_remote = next((entry for entry in remote_versions if entry["versionId"] == local_id), {})
+    # Sidecars written by other tools may carry no release date. Without
+    # one, nothing can be judged newer, so take the date Civitai reports
+    # for the very same version.
+    if not local_date and local_remote:
+        local_date = local_remote["versionDate"]
+        version_data = {**version_data, "publishedAt": local_date}
+    # A VAE or an encoder's LoRA on a checkpoint's page: the page's releases are the
+    # checkpoint's, so none of them is a newer version of this file.
+    helper = is_helper_file(
+        file.model_type,
+        _listing_type(version_data),
+        _files_of(model_versions, local_id),
+        local_hash or file.stored_hash,
+    )
+    if helper:
+        remote_versions = []
+    newer = [
+        entry
+        for entry in remote_versions
+        if local_date and entry["versionId"] != local_id and entry["versionDate"] > local_date
+    ]
+    newest = newer[0] if newer else {}
+
+    local_preview_url, local_preview_type = _first_preview(version_data)
+    # Sidecars written while the API was SFW-filtered often carry empty
+    # image lists. Backfill the local preview from the freshly fetched
+    # remote data for the same version so those models heal on re-check.
+    if not local_preview_url and local_remote.get("previewUrl"):
+        local_preview_url, local_preview_type = local_remote["previewUrl"], local_remote["previewType"]
+        if not file.read_only and not file.preview_path.exists():
+            _download_preview_media(client, file.preview_path, local_preview_url, local_preview_type)
+    # Pick url and type as a pair so a local video preview keeps its
+    # "video" type instead of inheriting the empty remote entry's default.
+    if newest.get("previewUrl"):
+        preview_url, preview_type = newest["previewUrl"], newest["previewType"]
+    else:
+        preview_url, preview_type = local_preview_url, local_preview_type
+
+    if local_hash and not file.read_only:
+        try:
+            write_json(file.info_path, _info_payload(version_data, local_hash))
+        except OSError as exc:
+            # The sidecar only caches this lookup; a read-only folder must
+            # not turn a found update into an error.
+            print(f"Civitai updater: could not write {file.info_path} ({exc})")
+        _download_preview_if_needed(client, file.preview_path, version_data)
+
+    item = _version_item(
+        file, "ok", version_data,
+        modelId=str(model_id),
+        localHash=local_hash or "",
+        localVersionId=local_id,
+        localVersionDate=local_date,
+        latestVersionId=newest.get("versionId", ""),
+        latestVersionName=newest.get("versionName", ""),
+        latestBaseModel=newest.get("baseModel", ""),
+        latestVersionDate=newest.get("versionDate", ""),
+        hasUpdate=bool(newest),
+        creatorName=creator_name,
+        previewUrl=preview_url,
+        previewType=preview_type,
+        localPreviewUrl=local_preview_url,
+        localPreviewType=local_preview_type,
+        remoteVersions=remote_versions,
+        modelUrl=client.model_page_url(model_id),
+        versionUrl=newest.get("versionUrl", "") or client.version_page_url(model_id, local_id),
+        downloadUrl=newest.get("downloadUrl", ""),
+        nsfw=is_nsfw,
+    )
+    if helper:
+        item["helperFile"] = True
+    model_stats = client.model_stats(model_id)
+    if model_stats:
+        item["modelStats"] = model_stats
+    return item
+
+
+def _failed_check_item(
+    client: CivitaiClient,
+    file: _ModelFile,
+    version_data: dict,
+    model_id: int | str,
+    local_hash: str | None,
+    exc: CivitaiRequestError,
+) -> dict:
+    """A check's result when the model's releases could not be fetched: what is known without them."""
+    preview_url, preview_type = _first_preview(version_data)
+    # A removed model's creator and source can only come from its info file.
+    info_applies = not _replaced(file.stored_hash, local_hash)
+    creator_name = _creator_name(file.info) if info_applies else ""
+    return _version_item(
+        file, "error", version_data,
+        error=str(exc),
+        modelId=str(model_id),
+        localHash=local_hash or "",
+        localVersionDate=_version_date(version_data),
+        creatorName=creator_name,
+        creatorStatus=_creator_status(client, creator_name) if exc.status == 404 else "",
+        fallbackSource=_fallback_source(file.info) if info_applies else "",
+        localPreviewUrl=preview_url,
+        localPreviewType=preview_type,
+        modelUrl=client.model_page_url(model_id),
+        versionUrl=client.version_page_url(model_id, version_data.get("id")),
+    )
+
+
+def _item(model_path: Path, model_type: str, metadata_only: bool, status: str, **fields) -> dict:
+    """One file's result: what every result has, with ``fields`` over it."""
+    return {
+        "modelPath": str(model_path),
+        "modelType": model_type,
+        "metadataOnly": metadata_only,
+        "modelId": "",
+        "status": status,
+        "hasUpdate": False,
+        "previewUrl": "",
+        "previewType": "image",
+        "nsfw": False,
+        "lastCheckedAt": _utc_now(),
+        **fields,
+    }
+
+
+def _error_item(
+    model_path: Path, model_type: str, metadata_only: bool, exc: Exception, *, model_id: str = ""
+) -> dict:
+    """The result of a file whose look-up failed."""
+    return _item(model_path, model_type, metadata_only, "error", modelId=model_id, error=str(exc))
+
+
+def _listing_item(file: _ModelFile, status: str, **fields) -> dict:
+    """A looked-up file's result; what ``fields`` leaves out of its listing is empty."""
+    listing = {
+        "modelName": "",
+        "baseModel": "",
+        "localHash": "",
+        "remoteVersions": [],
+        "modelUrl": "",
+        "versionUrl": "",
+        "downloadUrl": "",
+    }
+    return _item(file.path, file.model_type, file.metadata_only, status, **{**listing, **fields})
+
+
+def _version_item(file: _ModelFile, status: str, version_data: dict, **fields) -> dict:
+    """The result of a file whose version is known, without a later release unless ``fields`` has one."""
+    preview_url, preview_type = _first_preview(version_data)
+    version = {
+        "modelName": _model_name(version_data),
+        "baseModel": version_data.get("baseModel", ""),
+        "localVersionId": version_data.get("id", ""),
+        "localVersionName": version_data.get("name", ""),
+        "latestVersionId": "",
+        "latestVersionName": "",
+        "latestBaseModel": "",
+        "latestVersionDate": "",
+        "previewUrl": preview_url,
+        "previewType": preview_type,
+    }
+    return _listing_item(file, status, **{**version, **fields})
+
+
+def _info_payload(version_data: dict, sha256_hash: str) -> dict:
+    """What the info file gets: the version as Civitai has it, first of its files the one with this hash."""
+    payload = dict(version_data)
+    if sha256_hash:
+        _file_first(payload, sha256_hash)
+        _set_sha256_hash(payload, sha256_hash)
+    payload["extensions"] = {
+        **(payload.get("extensions") or {}), "source": _INFO_SOURCE, "updatedAt": _utc_now()
+    }
+    return payload
+
+
 def sidecar_seed_item(model_entry: dict) -> dict | None:
     """Build a placeholder check result from a file's .civitai.info alone.
 
@@ -847,8 +802,6 @@ def sidecar_seed_item(model_entry: dict) -> dict | None:
     info = read_json(model_entry["infoPath"])
     if not isinstance(info, dict) or not info.get("modelId") or not info.get("id"):
         return None
-    model_info = info.get("model")
-    model_nsfw = isinstance(model_info, dict) and bool(model_info.get("nsfw"))
     preview_url, preview_type = _first_preview(info)
     return {
         "modelPath": str(model_entry["path"]),
@@ -868,7 +821,7 @@ def sidecar_seed_item(model_entry: dict) -> dict | None:
         "localPreviewUrl": preview_url,
         "localPreviewType": preview_type,
         "remoteVersions": [],
-        "nsfw": bool(info.get("nsfw")) or model_nsfw,
+        "nsfw": bool(info.get("nsfw")) or _model_nsfw(info),
     }
 
 
@@ -887,6 +840,11 @@ def _model_name(version_data: dict) -> str:
         if isinstance(name, str) and name:
             return name
     return ""
+
+
+def _model_nsfw(version_data: dict) -> bool:
+    model = version_data.get("model")
+    return isinstance(model, dict) and bool(model.get("nsfw"))
 
 
 def _listing_type(version_data: dict) -> str:
@@ -1047,7 +1005,6 @@ def _creator_status(client: CivitaiClient, username: str) -> str:
 
 def _fallback_fields(info: dict, file_name: str) -> dict:
     """A No match card's fields from an info file another source filled in."""
-    model = info.get("model")
     version_name = _text(info.get("name"))
     preview_url, preview_type = _first_preview(info)
     return {
@@ -1056,7 +1013,7 @@ def _fallback_fields(info: dict, file_name: str) -> dict:
         "baseModel": _text(info.get("baseModel")),
         # The stub's placeholder name is the file's own name, not a version.
         "localVersionName": "" if version_name == file_name else version_name,
-        "nsfw": isinstance(model, dict) and bool(model.get("nsfw")),
+        "nsfw": _model_nsfw(info),
         "fallbackSource": _fallback_source(info),
         "localPreviewUrl": preview_url,
         "localPreviewType": preview_type,
@@ -1181,14 +1138,10 @@ def _download_preview_if_needed(
     client: CivitaiClient,
     preview_path: Path,
     version_data: dict,
-    force: bool = False,
 ) -> None:
     preview_url, preview_type = _first_preview(version_data)
-    if not preview_url:
-        return
-    if not force and preview_path.exists():
-        return
-    _download_preview_media(client, preview_path, preview_url, preview_type)
+    if preview_url and not preview_path.exists():
+        _download_preview_media(client, preview_path, preview_url, preview_type)
 
 
 def _download_preview_media(

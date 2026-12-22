@@ -568,67 +568,61 @@ class JobManager:
                 job.total = max(0, int(total))
                 job.message = message or ""
 
-        def emit_item(item: dict) -> None:
-            with self._lock:
-                key = path_key(str(item.get("modelPath") or ""))
-                row = None
-                if key and key in job.seededPaths:
-                    job.seededPaths.discard(key)
-                    if job.seedRows is None:
-                        _find_seed_rows(job)
-                    row = job.seedRows.pop(key, None)
-                if row is None:
-                    job.items.append(item)
-                else:
-                    job.items[row] = item
-
         try:
-            summary, items = runner(progress, emit_item, control)
+            summary, items = runner(progress, lambda item: self._add_item(job, item), control)
         except Exception as exc:  # noqa: BLE001
             with self._lock:
+                job.finishedAt = _utc_now()
                 if control.is_cancelled():
                     job.status = "cancelled"
-                    job.finishedAt = _utc_now()
                     job.message = "Cancelled"
-                    return
-                job.status = "failed"
-                job.finishedAt = _utc_now()
-                job.errors.append(str(exc))
+                else:
+                    job.status = "failed"
+                    job.errors.append(str(exc))
             return
 
-        snapshot = None
         with self._lock:
-            if control.is_cancelled():
-                job.status = "cancelled"
-                job.message = "Cancelled"
-                # Keep the accumulated items — seeds that were not re-checked
-                # yet plus the fresh partial results — so cancelling does not
-                # blank the previous check's results.
-            else:
-                job.items = items or job.items
-                job.seededPaths = set()
-                job.seedRows = None
             job.finishedAt = _utc_now()
             job.summary = summary or {}
             job.progress = job.total
-            if job.status != "cancelled":
-                if on_complete is not None:
-                    # The job stays active until the hook returns, so no edit or apply
-                    # can land while it saves (and be lost, or reset by the save).
-                    snapshot = copy.deepcopy(job.as_dict())
-                    snapshot["status"] = "completed"
-                else:
-                    self._publish_completed_locked(job)
-            elif not job.message:
-                job.message = "Completed"
-
-        if snapshot is not None:
-            try:
-                on_complete(snapshot)
-            except Exception as exc:  # noqa: BLE001
-                print(f"Civitai updater: could not save the finished {job.type} job ({exc}).")
-            with self._lock:
+            if control.is_cancelled():
+                # Keep the accumulated items — seeds that were not re-checked
+                # yet plus the fresh partial results — so cancelling does not
+                # blank the previous check's results.
+                job.status = "cancelled"
+                job.message = "Cancelled"
+                return
+            job.items = items or job.items
+            job.seededPaths = set()
+            job.seedRows = None
+            if on_complete is None:
                 self._publish_completed_locked(job)
+                return
+            # The job stays active until the hook returns, so no edit or apply
+            # can land while it saves (and be lost, or reset by the save).
+            snapshot = copy.deepcopy(job.as_dict())
+            snapshot["status"] = "completed"
+        try:
+            on_complete(snapshot)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Civitai updater: could not save the finished {job.type} job ({exc}).")
+        with self._lock:
+            self._publish_completed_locked(job)
+
+    def _add_item(self, job: JobRecord, item: dict) -> None:
+        """Add a fresh result, in the place of the seeded row of its file when there is one."""
+        with self._lock:
+            key = path_key(str(item.get("modelPath") or ""))
+            row = None
+            if key and key in job.seededPaths:
+                job.seededPaths.discard(key)
+                if job.seedRows is None:
+                    _find_seed_rows(job)
+                row = job.seedRows.pop(key, None)
+            if row is None:
+                job.items.append(item)
+            else:
+                job.items[row] = item
 
     @staticmethod
     def _publish_completed_locked(job: JobRecord) -> None:
@@ -903,157 +897,58 @@ def _build_group(
 ) -> dict:
     names = names or {}
     representative = members[0]
-    creator_name = ""
-    model_url = ""
-    model_name = representative.get("modelName", "") or _filename(representative.get("modelPath", ""))
-    model_type = representative.get("modelType", "")
-    local_versions: list[dict] = []
-    local_keys: set[tuple[str, str]] = set()
-    local_version_ids: set[str] = set()
-    remote_versions_by_id: dict[str, dict] = {}
-
-    for member in members:
-        creator_name = creator_name or member.get("creatorName", "")
-        model_url = model_url or member.get("modelUrl", "")
-        model_name = model_name or member.get("modelName", "")
-        model_type = model_type or member.get("modelType", "")
-
-        local_version_id = str(member.get("localVersionId") or "")
-        local_key = (member.get("modelPath", ""), local_version_id)
-        if local_key not in local_keys:
-            local_keys.add(local_key)
-            local_versions.append(
-                {
-                    "versionId": local_version_id,
-                    "versionName": member.get("localVersionName", ""),
-                    "baseModel": member.get("baseModel", ""),
-                    "publishedAt": member.get("localVersionDate", ""),
-                    "modelPath": member.get("modelPath", ""),
-                    "filePath": _file_path(member),
-                    "metadataOnly": bool(member.get("metadataOnly")),
-                    "archived": bool(member.get("archived")),
-                    "previewUrl": member.get("localPreviewUrl", ""),
-                    "previewType": member.get("localPreviewType", "image"),
-                    "fallbackSource": member.get("fallbackSource", ""),
-                    "hasLocalPreview": bool(member.get("hasLocalPreview")),
-                    "status": member.get("status", ""),
-                    "error": member.get("error", ""),
-                    "creatorName": member.get("creatorName", ""),
-                    "creatorStatus": member.get("creatorStatus", ""),
-                    "downloaded": (
-                        not member.get("deleted")
-                        and not member.get("movedAt")
-                        and _added_after(member, downloaded_after)
-                    ),
-                    "deleted": bool(member.get("deleted")),
-                    "moved": bool(member.get("moved")),
-                    **_row_names(member),
-                }
-            )
-        # A deleted file is not held any more: its release can be new again.
-        if local_version_id and not member.get("deleted"):
-            local_version_ids.add(local_version_id)
-
-        for remote_version in member.get("remoteVersions", []):
-            version_id = str(remote_version.get("versionId") or "")
-            if not version_id:
-                continue
-            current = remote_versions_by_id.get(version_id)
-            if not current or (remote_version.get("versionDate", "") > current.get("versionDate", "")):
-                remote_versions_by_id[version_id] = {
-                    "versionId": version_id,
-                    "versionName": remote_version.get("versionName", ""),
-                    "versionDate": remote_version.get("versionDate", ""),
-                    "baseModel": remote_version.get("baseModel", ""),
-                    "previewUrl": remote_version.get("previewUrl", ""),
-                    "previewType": remote_version.get("previewType", "image"),
-                    "versionUrl": remote_version.get("versionUrl", ""),
-                    "downloadUrl": remote_version.get("downloadUrl", ""),
-                    "availability": remote_version.get("availability", ""),
-                    **_paid_access_now(remote_version),
-                }
-
-    # The same release held on the drive and in the archive is a duplicate:
-    # the drive copy is flagged with the archived file's name. When the drive
-    # holds only its info file, that leftover is flagged as such.
-    archived_names: dict[str, str] = {}
-    for local_version in local_versions:
-        version_id = local_version.get("versionId", "")
-        if (
-            local_version.get("archived")
-            and not local_version.get("deleted")
-            and version_id
-            and version_id not in archived_names
-        ):
-            archived_names[version_id] = _filename(
-                local_version.get("filePath") or local_version.get("modelPath") or ""
-            )
-    for local_version in local_versions:
-        version_id = local_version.get("versionId", "")
-        # A row moved to the archive is that archived file, not a second copy of it.
-        if local_version.get("moved"):
-            continue
-        if not local_version.get("archived") and version_id in archived_names:
-            local_version["alsoArchived"] = archived_names[version_id]
-            if local_version.get("metadataOnly"):
-                local_version["infoOnly"] = True
-    _mark_deleted_issues(local_versions)
-    # A moved row is gone from its card, but an Issues card it made stays listed.
-    deleted_issues = sum(1 for version in local_versions if version.get("issueWas"))
-    local_versions = [version for version in local_versions if not version.get("moved")]
+    creator_name = _first_given(members, "creatorName")
+    model_type = _first_given(members, "modelType")
+    model_name = (
+        representative.get("modelName", "")
+        or _filename(representative.get("modelPath", ""))
+        or _first_given(members, "modelName")
+    )
+    remote_versions = _newest_remote_versions(members)
+    local_versions = _local_versions(members, downloaded_after)
+    _mark_also_archived(local_versions)
+    local_versions, deleted_issues = _without_moved(local_versions)
     archived_only = bool(local_versions) and all(version.get("archived") for version in local_versions)
 
     # A local version without a date cannot be compared, and an empty newest
     # date would make every other release look new. Civitai reports the date
     # of that same version in the remote list, so take it from there.
-    for local_version in local_versions:
-        if local_version.get("publishedAt"):
-            continue
-        remote_match = remote_versions_by_id.get(local_version.get("versionId", ""))
-        if remote_match and remote_match.get("versionDate"):
-            local_version["publishedAt"] = remote_match["versionDate"]
+    for version in local_versions:
+        if not version["publishedAt"]:
+            remote_match = remote_versions.get(version["versionId"]) or {}
+            version["publishedAt"] = remote_match.get("versionDate") or version["publishedAt"]
 
     local_versions.sort(
         key=lambda version: (version.get("publishedAt", ""), (version.get("versionName") or "").lower()),
         reverse=True,
     )
-    # A deleted file is not held: the newest release you have decides what is new.
+    # A deleted file is not held: the newest release you have decides what is
+    # new, and its release can be new again.
     held = [version for version in local_versions if not version.get("deleted")] or local_versions
-    newest_local_date = max((version.get("publishedAt", "") for version in held if version.get("publishedAt")), default="")
+    newest_local_date = max((version["publishedAt"] for version in held if version["publishedAt"]), default="")
+    held_ids = {str(member.get("localVersionId") or "") for member in members if not member.get("deleted")}
 
-    candidates = []
     # With no usable local date there is nothing to compare against, so no
     # release is claimed as new rather than all of them.
-    if newest_local_date:
-        for remote_version in remote_versions_by_id.values():
-            version_id = remote_version.get("versionId", "")
-            version_date = remote_version.get("versionDate", "")
-            if not version_date or version_id in local_version_ids:
-                continue
-            if version_date <= newest_local_date:
-                continue
-            candidates.append(remote_version)
-
-    candidates.sort(key=lambda version: (version.get("versionDate", ""), version.get("versionName", "").lower()), reverse=True)
-
-    new_versions = [version for version in candidates if version.get("versionId", "") not in archived_ids]
-    hidden_versions = [version for version in candidates if version.get("versionId", "") in archived_ids]
-    for version in new_versions + hidden_versions:
-        label = names.get(version.get("versionId", "")) or {}
+    newer = [
+        version
+        for version in remote_versions.values()
+        if newest_local_date and version["versionId"] not in held_ids and version["versionDate"] > newest_local_date
+    ]
+    newer.sort(key=lambda version: (version["versionDate"], version["versionName"].lower()), reverse=True)
+    for version in newer:
+        label = names.get(version["versionId"]) or {}
         version["fileStem"] = label.get("stem", "")
         version["rowName"] = label.get("label", "")
+    new_versions = [version for version in newer if version["versionId"] not in archived_ids]
+    hidden_versions = [version for version in newer if version["versionId"] in archived_ids]
     primary_visible = new_versions[0] if new_versions else {}
     primary_any = primary_visible or (hidden_versions[0] if hidden_versions else {})
     local_preview = next((version for version in local_versions if version.get("previewUrl")), {})
     nsfw = any(bool(member.get("nsfw")) for member in members)
     # Archived files never count as issues; a drive copy of an archived
     # release does, once.
-    issue_count = sum(
-        1
-        for version in local_versions
-        if not version.get("archived")
-        and _is_issue(version)
-    )
+    issue_count = sum(1 for version in local_versions if _is_issue(version))
 
     # A model page can carry releases on several base models, so the card is
     # filed under the base of the release it is headlining, and every row still
@@ -1082,7 +977,7 @@ def _build_group(
         "modelStats": next(
             (member["modelStats"] for member in members if isinstance(member.get("modelStats"), dict)), {}
         ),
-        "modelUrl": model_url,
+        "modelUrl": _first_given(members, "modelUrl"),
         # Only a card still built from the previous check's results is
         # provisional; one whose files were re-checked already is final.
         "isProvisional": provisional and any(member.get("_seeded") for member in members),
@@ -1117,6 +1012,104 @@ def _build_group(
     }
 
 
+def _first_given(members: list[dict], key: str) -> str:
+    return next((member[key] for member in members if member.get(key)), "")
+
+
+def _version_row(member: dict) -> dict:
+    """One file of a card, as the panel lists it."""
+    return {
+        "versionId": str(member.get("localVersionId") or ""),
+        "versionName": member.get("localVersionName", ""),
+        "baseModel": member.get("baseModel", ""),
+        "publishedAt": member.get("localVersionDate", ""),
+        "modelPath": member.get("modelPath", ""),
+        "filePath": _file_path(member),
+        "metadataOnly": bool(member.get("metadataOnly")),
+        "archived": bool(member.get("archived")),
+        "previewUrl": member.get("localPreviewUrl", ""),
+        "previewType": member.get("localPreviewType", "image"),
+        "fallbackSource": member.get("fallbackSource", ""),
+        "hasLocalPreview": bool(member.get("hasLocalPreview")),
+        "status": member.get("status", ""),
+        "error": member.get("error", ""),
+        "creatorName": member.get("creatorName", ""),
+        "creatorStatus": member.get("creatorStatus", ""),
+        "deleted": bool(member.get("deleted")),
+        "moved": bool(member.get("moved")),
+        **_row_names(member),
+    }
+
+
+def _local_versions(members: list[dict], downloaded_after: datetime | None) -> list[dict]:
+    """The files of a card, each file and version once."""
+    rows: dict[tuple[str, str], dict] = {}
+    for member in members:
+        key = (member.get("modelPath", ""), str(member.get("localVersionId") or ""))
+        if key not in rows:
+            rows[key] = _version_row(member)
+            rows[key]["downloaded"] = (
+                not member.get("deleted") and not member.get("movedAt") and _added_after(member, downloaded_after)
+            )
+    return list(rows.values())
+
+
+def _newest_remote_versions(members: list[dict]) -> dict[str, dict]:
+    """The model's releases by id, each as the member that saw its latest date lists it."""
+    by_id: dict[str, dict] = {}
+    for member in members:
+        for remote_version in member.get("remoteVersions", []):
+            version_id = str(remote_version.get("versionId") or "")
+            if not version_id:
+                continue
+            current = by_id.get(version_id)
+            if current and remote_version.get("versionDate", "") <= current["versionDate"]:
+                continue
+            by_id[version_id] = {
+                "versionId": version_id,
+                "versionName": remote_version.get("versionName", ""),
+                "versionDate": remote_version.get("versionDate", ""),
+                "baseModel": remote_version.get("baseModel", ""),
+                "previewUrl": remote_version.get("previewUrl", ""),
+                "previewType": remote_version.get("previewType", "image"),
+                "versionUrl": remote_version.get("versionUrl", ""),
+                "downloadUrl": remote_version.get("downloadUrl", ""),
+                "availability": remote_version.get("availability", ""),
+                **_paid_access_now(remote_version),
+            }
+    return by_id
+
+
+def _mark_also_archived(local_versions: list[dict]) -> None:
+    """Flag each file on the drive whose release the archive holds too.
+
+    The same release held on the drive and in the archive is a duplicate:
+    the drive copy is flagged with the archived file's name. When the drive
+    holds only its info file, that leftover is flagged as such.
+    """
+    archived_names: dict[str, str] = {}
+    for version in local_versions:
+        if version["archived"] and not version["deleted"] and version["versionId"]:
+            archived_names.setdefault(version["versionId"], _filename(version["filePath"] or version["modelPath"] or ""))
+    for version in local_versions:
+        # A row moved to the archive is that archived file, not a second copy of it.
+        if version["moved"] or version["archived"] or version["versionId"] not in archived_names:
+            continue
+        version["alsoArchived"] = archived_names[version["versionId"]]
+        if version["metadataOnly"]:
+            version["infoOnly"] = True
+
+
+def _without_moved(local_versions: list[dict]) -> tuple[list[dict], int]:
+    """The rows still on the card, and how many deleted or moved rows were issues.
+
+    A moved row is gone from its card, but an Issues card it made stays listed.
+    """
+    _mark_deleted_issues(local_versions)
+    deleted_issues = sum(1 for version in local_versions if version.get("issueWas"))
+    return [version for version in local_versions if not version.get("moved")], deleted_issues
+
+
 def card_version_order(local_versions: list[dict], new_versions: list[dict], hidden_versions: list[dict]) -> list[list]:
     """The card's rows as one list, newest release on top: ``[kind, index]``
     pairs into the saved, new and hidden lists. Files without a date go last.
@@ -1130,32 +1123,7 @@ def card_version_order(local_versions: list[dict], new_versions: list[dict], hid
 
 
 def _build_ungrouped_item(item: dict, provisional: bool) -> dict:
-    local_versions = [
-        {
-            "versionId": str(item.get("localVersionId") or ""),
-            "versionName": item.get("localVersionName", ""),
-            "baseModel": item.get("baseModel", ""),
-            "publishedAt": item.get("localVersionDate", ""),
-            "modelPath": item.get("modelPath", ""),
-            "filePath": _file_path(item),
-            "metadataOnly": bool(item.get("metadataOnly")),
-            "archived": False,
-            "previewUrl": item.get("localPreviewUrl", ""),
-            "previewType": item.get("localPreviewType", "image"),
-            "fallbackSource": item.get("fallbackSource", ""),
-            "hasLocalPreview": bool(item.get("hasLocalPreview")),
-            "status": item.get("status", ""),
-            "error": item.get("error", ""),
-            "creatorName": item.get("creatorName", ""),
-            "creatorStatus": item.get("creatorStatus", ""),
-            "deleted": bool(item.get("deleted")),
-            "moved": bool(item.get("moved")),
-            **_row_names(item),
-        }
-    ]
-    _mark_deleted_issues(local_versions)
-    deleted_issues = sum(1 for version in local_versions if version.get("issueWas"))
-    local_versions = [version for version in local_versions if not version.get("moved")]
+    local_versions, deleted_issues = _without_moved([_version_row(item)])
     model_name = item.get("modelName", "") or _filename(item.get("modelPath", ""))
     return {
         "modelId": "",
