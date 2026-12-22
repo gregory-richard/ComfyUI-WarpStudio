@@ -28,7 +28,6 @@ import {
   cardRows,
   civitaiVersionUrl,
   openMenuHtml,
-  pickRowKey,
   rowActionsHtml,
   shownAsking,
   updatesCardHtml,
@@ -58,9 +57,9 @@ const RETRY_MS = 5000;
 const ETA_SMOOTHING = 0.25;
 
 const GROUP_OPTIONS = [
-  { value: "none", label: "Nothing", short: "None" },
-  { value: "type", label: "Model type", short: "Type" },
-  { value: "baseFamily", label: "Base model", short: "Base" },
+  { value: "none", label: "Nothing" },
+  { value: "type", label: "Model type" },
+  { value: "baseFamily", label: "Base model" },
 ];
 
 // The pill's progress ring: a circle of radius 8, and how long a result stays out.
@@ -158,7 +157,6 @@ const state = {
   resultRequestSeq: 0,
   pageSize: PAGE_SIZES[0],
   pageOffset: 0,
-  scanHint: "",
   filterTypes: null,
   filterBases: null,
   showHidden: false,
@@ -177,7 +175,11 @@ const state = {
   downloadWatch: null,
   renderedEntries: null,
   freshPaths: new Set(),
+  // The options of the Types and Bases menus, and the ones each view brings to them.
   facets: { modelTypes: [], baseModels: [] },
+  checkFacets: {},
+  renameFacets: {},
+  galleryFacets: { modelTypes: [], baseModels: [], categories: [] },
   scopeTypes: [...MODEL_TYPES],
   forceRehash: false,
   refetchMetadata: false,
@@ -192,59 +194,32 @@ const state = {
   modeCounts: { updates: 0, issues: 0 },
   stopRequested: false,
 
-  rootEl: null,
-  sidecarWarningsEl: null,
-  statusEl: null,
-  progressWrapEl: null,
-  progressFillEl: null,
-  progressTextEl: null,
-  scanReportEl: null,
-  viewSwitchEl: null,
-  jobBarEl: null,
-  jobTextEl: null,
-  checkEl: null,
-  moreEl: null,
+  // The panel's elements (rootEl and those of PANEL_ELEMENTS) join these when it is drawn.
   progressOn: false,
-  gearEl: null,
-  settingsEl: null,
+  flashUntil: 0,
+  flashTimer: null,
   settingsOpen: false,
   // One toolbar per tab: its element and its wiring.
   toolbarEls: {},
   toolbarWiring: {},
-  resultsEl: null,
-  pageInfoEl: null,
-  prevEl: null,
-  nextEl: null,
-  rootsSummaryEl: null,
-  rootsDetailsEl: null,
-  pauseEl: null,
-  stopEl: null,
-  jobControlsEl: null,
-
   settingsSyncTimer: null,
   // ComfyUI calls every setting's onChange as it registers, before setup().
   // Syncing then would post this install's stored values over the backend's
   // config (a fresh ComfyUI folder would erase the API key and custom paths),
   // so syncing stays off until the backend's values have been loaded.
   suspendSettingsSync: true,
-  progressEtaEl: null,
   recoveringJob: false,
+  startupLoading: false,
 
   currentMessage: "",
   // The Rename view keeps its rows and choices here, so they survive ComfyUI
   // rebuilding the tab each time it is opened.
   renameStore: createRenameStore(),
   renameView: null,
-  renamePaneEl: null,
-  updatesPaneEl: null,
-  // The Gallery view, its pane, its filter options, and whether it has loaded.
+  // The Gallery view and whether it has loaded.
   galleryView: null,
-  galleryPaneEl: null,
-  galleryFacets: { modelTypes: [], baseModels: [], categories: [] },
   filterCategories: null, // the Gallery's ticked categories ("" is No category); null for all
   galleryLoaded: false,
-  galleryTabEl: null,
-  renameTabEl: null,
   // The Gallery's search lasts the session; "Include downloadable" too, the arrangement is stored.
   galleryQuery: "",
   includeDownloadable: false,
@@ -299,7 +274,7 @@ app.registerExtension({
       title: "Studio",
       tooltip: "Your models: gallery, updates and renaming",
       type: "custom",
-      render: (el) => renderTab(el),
+      render: renderTab,
     });
     window.addEventListener("warpstudio:open-gallery", (ev) => openGallery(ev?.detail));
     // Back from plugging in or waking the archive drive: the cards follow.
@@ -315,11 +290,41 @@ app.registerExtension({
   },
 });
 
-async function renderTab(el) {
-  el.innerHTML = "";
-  const root = document.createElement("div");
-  root.className = "cu-root";
-  root.innerHTML = `
+// The parts of the panel that change, by their name in `state` and their id.
+const PANEL_ELEMENTS = {
+  gearEl: "cu-gear",
+  settingsEl: "cu-settings",
+  rootsSummaryEl: "cu-roots-summary",
+  rootsDetailsEl: "cu-roots",
+  viewSwitchEl: "cu-view-switch",
+  loadingBarEl: "cu-loading-bar",
+  statusEl: "cu-status",
+  galleryTabEl: "cu-gallery-tab",
+  galleryPaneEl: "cu-gallery-pane",
+  renameTabEl: "cu-rename-tab",
+  renamePaneEl: "cu-rename-pane",
+  updatesPaneEl: "cu-updates-pane",
+  checkEl: "cu-check",
+  moreEl: "cu-more",
+  sidecarWarningsEl: "cu-sidecar-warnings",
+  scanReportEl: "cu-scan-report",
+  resultsEl: "cu-results",
+  prevEl: "cu-prev",
+  pageInfoEl: "cu-page",
+  nextEl: "cu-next",
+  jobBarEl: "cu-job-bar",
+  progressWrapEl: "cu-progress-wrap",
+  progressFillEl: "cu-progress-fill",
+  jobTextEl: "cu-job-text",
+  progressTextEl: "cu-progress-text",
+  progressEtaEl: "cu-progress-eta",
+  jobControlsEl: "cu-job-controls",
+  pauseEl: "cu-pause",
+  stopEl: "cu-stop",
+};
+
+function panelHtml() {
+  return `
     <header class="cu-hero">
       <div class="cu-hero-title">Warp Studio</div>
       <button type="button" id="cu-gear" class="cu-gear" title="Settings" aria-label="Settings" aria-controls="cu-settings" aria-expanded="${state.settingsOpen}">⚙︎</button>
@@ -328,7 +333,7 @@ async function renderTab(el) {
     <section id="cu-settings" class="cu-card cu-settings-card"${state.settingsOpen ? "" : " hidden"}>
       <div class="cu-settings-body">
         <div class="cu-label">Model Scope</div>
-        <div class="cu-row">${MODEL_TYPES.map((t) => `<label class="cu-chip" title="Include ${t} in jobs"><input type="checkbox" data-type="${t}"${state.scopeTypes.includes(t) ? " checked" : ""}><span>${t.charAt(0).toUpperCase() + t.slice(1)}</span></label>`).join("")}</div>
+        <div class="cu-row">${MODEL_TYPES.map((t) => `<label class="cu-chip" title="Include ${t} in jobs"><input type="checkbox" data-type="${t}"${state.scopeTypes.includes(t) ? " checked" : ""}><span>${capitalize(t)}</span></label>`).join("")}</div>
         <div class="cu-label">Options</div>
         <label class="cu-option">
           <input id="cu-rehash" type="checkbox"${state.forceRehash ? " checked" : ""}>
@@ -398,37 +403,16 @@ async function renderTab(el) {
       </div>
     </div>
   `;
+}
+
+function renderTab(el) {
+  el.innerHTML = "";
+  const root = document.createElement("div");
+  root.className = "cu-root";
+  root.innerHTML = panelHtml();
 
   state.rootEl = root;
-  state.sidecarWarningsEl = root.querySelector("#cu-sidecar-warnings");
-  state.statusEl = root.querySelector("#cu-status");
-  state.checkEl = root.querySelector("#cu-check");
-  state.moreEl = root.querySelector("#cu-more");
-  state.jobBarEl = root.querySelector("#cu-job-bar");
-  state.jobTextEl = root.querySelector("#cu-job-text");
-  state.gearEl = root.querySelector("#cu-gear");
-  state.settingsEl = root.querySelector("#cu-settings");
-  state.progressWrapEl = root.querySelector("#cu-progress-wrap");
-  state.progressFillEl = root.querySelector("#cu-progress-fill");
-  state.progressTextEl = root.querySelector("#cu-progress-text");
-  state.progressEtaEl = root.querySelector("#cu-progress-eta");
-  state.scanReportEl = root.querySelector("#cu-scan-report");
-  state.viewSwitchEl = root.querySelector("#cu-view-switch");
-  state.loadingBarEl = root.querySelector("#cu-loading-bar");
-  state.resultsEl = root.querySelector("#cu-results");
-  state.pageInfoEl = root.querySelector("#cu-page");
-  state.prevEl = root.querySelector("#cu-prev");
-  state.nextEl = root.querySelector("#cu-next");
-  state.rootsSummaryEl = root.querySelector("#cu-roots-summary");
-  state.rootsDetailsEl = root.querySelector("#cu-roots");
-  state.pauseEl = root.querySelector("#cu-pause");
-  state.stopEl = root.querySelector("#cu-stop");
-  state.jobControlsEl = root.querySelector("#cu-job-controls");
-  state.galleryTabEl = root.querySelector("#cu-gallery-tab");
-  state.galleryPaneEl = root.querySelector("#cu-gallery-pane");
-  state.renameTabEl = root.querySelector("#cu-rename-tab");
-  state.renamePaneEl = root.querySelector("#cu-rename-pane");
-  state.updatesPaneEl = root.querySelector("#cu-updates-pane");
+  for (const [name, id] of Object.entries(PANEL_ELEMENTS)) state[name] = root.querySelector(`#${id}`);
   state.renameView = renderRenameView(state.renamePaneEl, {
     store: state.renameStore,
     getJson,
@@ -446,7 +430,7 @@ async function renderTab(el) {
     copyPathTitle,
     filter: sharedFilter,
     onFacets: onRenameFacets,
-    onCount: () => renderViewSwitch(),
+    onCount: renderViewSwitch,
     setLoading,
   });
   state.galleryLoaded = false;
@@ -468,14 +452,13 @@ async function renderTab(el) {
     downloads: () => state.downloads,
     canTrash: () => state.canTrash,
     onDownload: (name) => startDownload({ source: "gallery", name }, galleryKey(name)),
-    onStop: (requestId) => stopDownload(requestId),
-    onDelete: (name, kind) => deleteModel(name, kind),
+    onStop: stopDownload,
+    onDelete: deleteModel,
     onSource: (name, kind) => openSourceDialog({ name, kind }, name),
   });
   bindEvents(root);
   setupToolbars();
   paintStatus();
-  renderCacheInfo();
   renderRoots();
   renderSidecarWarnings();
   renderScanReport();
@@ -493,9 +476,7 @@ async function renderTab(el) {
   // The saved dry run loads in the background, so the Rename tab shows its count.
   if (state.resultMode !== "rename") state.renameView.refresh().catch(() => {});
 
-  if (!state.currentJobId && !state.checkJobId) {
-    loadCachedResults();
-  }
+  if (!state.currentJobId && !state.checkJobId) loadCachedResults();
   // A reloaded panel finds a running download job and paints every card's state.
   loadDownloads()
     .then((jobId) => {
@@ -525,22 +506,21 @@ async function loadCachedResults() {
   // Until the last check is back, the list shows that it is loading, not that it is empty.
   state.startupLoading = true;
   setLoading("startup", true);
-  renderCacheInfo();
   renderResults();
   try {
     // Reconnect to any job that is still running server-side (scan or
     // check) so a page reload keeps progress and the pause/stop controls.
-    const activeResp = await getJson("/warp-studio/updater/jobs/active").catch(() => ({ job: null }));
+    const { job } = await getJson("/warp-studio/updater/jobs/active").catch(() => ({}));
     if (superseded()) return;
-    if (activeResp.job) {
-      attachToRunningJob(activeResp.job);
+    if (job) {
+      attachToRunningJob(job);
       // A download job leaves the last check on screen; any other job owns the view.
-      if (activeResp.job.type !== MODEL_DOWNLOAD_JOB) return;
+      if (job.type !== MODEL_DOWNLOAD_JOB) return;
     }
 
     const resp = await getJson("/warp-studio/updater/last-check");
     if (superseded()) return;
-    state.sidecarWarnings = Array.isArray(resp.sidecarWarnings) ? resp.sidecarWarnings : [];
+    state.sidecarWarnings = resp.sidecarWarnings || [];
     renderSidecarWarnings();
     if (!resp.data) {
       if (resp.cacheInvalid) {
@@ -554,27 +534,12 @@ async function loadCachedResults() {
     if (resp.data.inProgress && !otherJobAttached) {
       // The active-job request failed but a check is still running: attach
       // to it through the id the last-check endpoint reports.
-      attachToRunningJob({
-        jobId: resp.data.jobId,
-        type: "check-updates",
-        status: "running",
-        itemCount: resp.data.itemCount || 0,
-        message: "running",
-      });
+      const { jobId, itemCount } = resp.data;
+      attachToRunningJob({ jobId, itemCount, type: "check-updates" });
       return;
     }
 
-    state.cachedJobId = resp.data.jobId;
-    state.checkJobId = resp.data.jobId;
-    state.checkSummary = resp.data.summary || null;
-    state.archiveInfo = resp.data.archive || null;
-    state.archiveError = "";
-    state.cachedAt = resp.data.checkedAt || null;
-    state.cacheFilesChanged = resp.data.filesChanged
-      ? { added: resp.data.filesAdded || 0, removed: resp.data.filesRemoved || 0 }
-      : null;
-    renderCacheInfo();
-    state.pageOffset = 0;
+    takeLastCheck(resp.data);
     await loadResultPage(true);
   } catch {
     // cache load is best-effort
@@ -584,9 +549,21 @@ async function loadCachedResults() {
     // No forced redraw: cards already drawn stay, so their entry animation
     // plays out. The loading note cleared the signature itself, so it is
     // still replaced.
-    renderCacheInfo();
     renderResults();
   }
+}
+
+/* The server's record of the last check becomes the one the lists show. */
+function takeLastCheck(record) {
+  state.cachedJobId = record.jobId;
+  state.checkJobId = record.jobId;
+  state.checkSummary = record.summary || null;
+  state.archiveInfo = record.archive || null;
+  state.archiveError = "";
+  state.cachedAt = record.checkedAt || null;
+  state.cacheFilesChanged = record.filesChanged ? { added: record.filesAdded, removed: record.filesRemoved } : null;
+  renderCacheInfo();
+  state.pageOffset = 0;
 }
 
 function attachToRunningJob(job) {
@@ -597,9 +574,7 @@ function attachToRunningJob(job) {
   state.currentProgress = job.progress || 0;
   state.currentTotal = job.total || 0;
   state.currentItemCount = job.itemCount || 0;
-  if (job.type === "check-updates") {
-    state.checkJobId = job.jobId;
-  }
+  if (job.type === "check-updates") state.checkJobId = job.jobId;
   updateProgress(state.currentProgress, state.currentTotal, true);
   updateControlButtons();
   setStatus(`Reconnected \u2014 ${job.message || "running"}`);
@@ -642,17 +617,14 @@ async function recoverFromLostJob() {
     state.checkSummary = null;
     state.cachedAt = null;
     state.cacheFilesChanged = null;
-    state.resultItems = [];
-    state.resultTotal = 0;
-    state.resultOffset = 0;
+    clearResults();
     state.pageOffset = 0;
     updateProgress(0, 0, false);
     updateControlButtons();
-    renderCacheInfo();
     renderResults();
     setStatus("The server was restarted \u2014 reloading the last saved results.", "error");
     // A dry run the panel was following is gone too: unlock the Rename view.
-    if (state.renameView) state.renameView.refresh();
+    state.renameView?.refresh();
     await loadCachedResults();
   } finally {
     state.recoveringJob = false;
@@ -662,10 +634,19 @@ async function recoverFromLostJob() {
 const SCAN_TOOLTIP =
   "Download missing .civitai.info sidecars and preview images. Files Civitai can't serve are looked up on the sources set under Preview Fallback in the settings. Files that already have metadata and a preview are skipped, and nothing is compared for updates.";
 
+function moreMenuHtml() {
+  const items = moreMenuItems({ archiveFolder: state.savedArchiveFolder, busy: Boolean(state.currentJobId) });
+  const buttons = items.map(({ key, label, disabled }) => {
+    const title = key === "scan" ? ` title="${escapeHtml(SCAN_TOOLTIP)}"` : "";
+    return `<button type="button" class="cu-more-item" data-more="${key}"${title}${disabled ? " disabled" : ""}>${escapeHtml(label)}</button>`;
+  });
+  return `<div class="cu-filter-panel cu-more-panel">${buttons.join("")}</div>`;
+}
+
 /* The ⋯ menu next to Check for Updates. It is filled each time it opens, so
    the items follow the archive folder setting and whether a job is running. */
 function bindMoreMenu(root) {
-  const button = root.querySelector("#cu-more");
+  const button = state.moreEl;
   const menu = root.querySelector("#cu-more-menu");
   const doc = root.ownerDocument;
   const close = (refocus) => {
@@ -673,35 +654,21 @@ function bindMoreMenu(root) {
     button.setAttribute("aria-expanded", "false");
     if (refocus) button.focus();
   };
-  const open = () => {
-    const items = moreMenuItems({
-      archiveFolder: state.savedArchiveFolder,
-      busy: Boolean(state.currentJobId),
-    });
-    menu.innerHTML =
-      `<div class="cu-filter-panel cu-more-panel">` +
-      items
-        .map((item) => {
-          const title = item.key === "scan" ? ` title="${escapeHtml(SCAN_TOOLTIP)}"` : "";
-          return `<button type="button" class="cu-more-item" data-more="${item.key}"${title}${item.disabled ? " disabled" : ""}>${escapeHtml(item.label)}</button>`;
-        })
-        .join("") +
-      `</div>`;
-    menu.hidden = false;
-    button.setAttribute("aria-expanded", "true");
-  };
   button.addEventListener("click", () => {
     // While a check runs, this square is its Stop.
     if (isChecking()) {
       close(false);
       stopCurrentJob();
-      return;
+    } else if (menu.hidden) {
+      menu.innerHTML = moreMenuHtml();
+      menu.hidden = false;
+      button.setAttribute("aria-expanded", "true");
+    } else {
+      close(false);
     }
-    if (menu.hidden) open();
-    else close(false);
   });
   menu.addEventListener("click", (event) => {
-    const item = event.target.closest && event.target.closest("[data-more]");
+    const item = event.target.closest("[data-more]");
     if (!item || item.disabled) return;
     close(true);
     if (item.dataset.more === "scan") startJob("/warp-studio/updater/jobs/scan", "scan");
@@ -720,171 +687,167 @@ function bindMoreMenu(root) {
 }
 
 function bindEvents(root) {
-  root.querySelector("#cu-check").addEventListener("click", async () => {
-    // While a check runs the button is its progress; Stop is the square beside it.
-    if (isChecking()) return;
-    await startJob("/warp-studio/updater/jobs/check-updates", "check-updates");
+  // While a check runs the button is its progress; Stop is the square beside it.
+  state.checkEl.addEventListener("click", () => {
+    if (!isChecking()) startJob("/warp-studio/updater/jobs/check-updates", "check-updates");
   });
   bindMoreMenu(root);
-  root.querySelector("#cu-pause").addEventListener("click", async () => togglePauseResume());
-  root.querySelector("#cu-stop").addEventListener("click", async () => stopCurrentJob());
-  root.querySelector("#cu-dismiss").addEventListener("click", () => clearError());
-  // Hovering, focusing or clicking a version row shows that version on its card.
-  // Hovering a row shows its version once the pointer rests on it: passing over rows on
-  // the way to the picture's ↗ leaves the version shown alone. A click or focus shows it at once.
+  state.pauseEl.addEventListener("click", togglePauseResume);
+  state.stopEl.addEventListener("click", stopCurrentJob);
+  root.querySelector("#cu-dismiss").addEventListener("click", clearError);
+  bindRowHover(root);
+  root.querySelector("#cu-roots-toggle").addEventListener("click", () => {
+    state.rootsExpanded = !state.rootsExpanded;
+    renderRoots();
+  });
+  root.addEventListener("change", onPanelChange);
+  state.prevEl.addEventListener("click", () => turnPage(-1));
+  state.nextEl.addEventListener("click", () => turnPage(1));
+  root.addEventListener("click", (ev) => {
+    if (!(ev.target instanceof HTMLElement)) return;
+    for (const [selector, press] of PRESSES) {
+      const pressed = ev.target.closest(selector);
+      if (pressed) return press(pressed, ev);
+    }
+  });
+}
+
+/* Hovering, focusing or clicking a version row shows that version on its card.
+   Hovering a row shows its version once the pointer rests on it: passing over rows on
+   the way to the picture's ↗ leaves the version shown alone. A click or focus shows it at once. */
+function bindRowHover(root) {
   let hoverTimer = 0;
   let hoverRow = null;
   const onRowPointed = (ev) => {
-    const row = ev.target?.closest?.(".cu-u-row") || null;
-    if (ev.type === "mouseover" && row && row === hoverRow) return;
+    const row = ev.target.closest(".cu-u-row");
+    const hover = ev.type === "mouseover";
+    if (hover && row && row === hoverRow) return;
     clearTimeout(hoverTimer);
     hoverRow = null;
     if (!row) return;
-    const card = row.closest(".cu-u-card");
-    if (ev.type !== "mouseover") {
-      selectRow(card, row);
+    if (!hover) {
+      selectRow(row);
       return;
     }
     hoverRow = row;
     hoverTimer = setTimeout(() => {
       hoverRow = null;
-      if (row.isConnected) selectRow(card, row);
+      if (row.isConnected) selectRow(row);
     }, HOVER_SELECT_MS);
   };
   root.addEventListener("mouseover", onRowPointed);
   root.addEventListener("focusin", onRowPointed);
   root.addEventListener("click", onRowPointed);
-  root.querySelector("#cu-roots-toggle").addEventListener("click", () => {
-    state.rootsExpanded = !state.rootsExpanded;
-    renderRoots();
+}
+
+/* A checkbox or a choice of the panel. ComfyUI rebuilds the tab each time it is opened, so
+   the job options are kept in state rather than read back from the checkboxes. */
+function onPanelChange({ target }) {
+  if (!(target instanceof HTMLInputElement)) return;
+  // A choice in a toolbar menu (Filter, Sort).
+  const menu = target.closest("[data-tb-menu]");
+  if (menu) {
+    onToolbarChange(menu.closest("[data-tb-tab]").dataset.tbTab, target);
+  } else if (target.dataset.type) {
+    const { type } = target.dataset;
+    state.scopeTypes = MODEL_TYPES.filter((t) => (t === type ? target.checked : state.scopeTypes.includes(t)));
+  } else if (target.id === "cu-rehash") {
+    state.forceRehash = target.checked;
+  } else if (target.id === "cu-refetch") {
+    state.refetchMetadata = target.checked;
+  }
+}
+
+async function turnPage(step) {
+  const offset = state.pageOffset + step * state.pageSize;
+  if (step < 0 ? state.pageOffset <= 0 : offset >= state.resultTotal) return;
+  state.pageOffset = Math.max(0, offset);
+  await loadResultPage(true);
+}
+
+// What a press in the panel does, by what was pressed. The first that matches takes it.
+const PRESSES = [
+  // The picture's open menu on an Updates or Issues card.
+  ["[data-u-open]", toggleCardMenu],
+  ["[data-u-reveal]", onRevealPressed],
+  ["[data-u-source]", onSourcePressed],
+  // The link opens the page itself; the menu has done its job.
+  ["[data-u-civitai]", leaveCardMenu],
+  ["#cu-gear", toggleSettings],
+  ["[data-tb-all], [data-tb-none]", onToolbarSelectAll],
+  ["[data-tb-act]", onToolbarAction],
+  ["[data-view]", onViewPressed],
+  // A button that waits for the archive drive: pressing it asks whether the drive is back.
+  [".cu-u-acts [data-offline]", checkArchiveDrive],
+  [".cu-u-acts :is([data-dl-action], [data-hide-action], [data-row-action])", onRowButton],
+  ["[data-group-key]", onBandPressed],
+];
+
+async function onRevealPressed(button) {
+  if (button.getAttribute("aria-disabled") === "true") return;
+  leaveCardMenu();
+  await revealCardFile(button.dataset.path);
+}
+
+async function onSourcePressed(button) {
+  closeCardMenu();
+  const { path } = button.dataset;
+  if (state.checkJobId) await openSourceDialog({ jobId: state.checkJobId, path }, path);
+}
+
+async function onViewPressed(tab) {
+  const mode = tab.dataset.view;
+  if (mode === state.resultMode) return;
+  state.resultMode = mode;
+  applyResultMode();
+  if (mode === "rename" || mode === "gallery") return;
+  // The filters stay: they serve every view.
+  state.pageOffset = 0;
+  await loadResultPage(true);
+  restoreScroll(mode);
+}
+
+/* A version row's two buttons: what they act on is the row's slot. */
+async function onRowButton(button, ev) {
+  const acts = button.closest(".cu-u-acts");
+  const slot = parseSlot(acts);
+  const { dlAction, hideAction, rowAction, requestId } = button.dataset;
+  if (dlAction === "stop") {
+    await stopDownload(requestId);
+  } else if (dlAction === "download") {
+    await onReleaseDownload(acts, slot);
+  } else if (hideAction) {
+    if (!slot.modelId || !slot.versionId) return;
+    await toggleArchivedUpdate(slot.modelId, slot.versionId, hideAction === "show");
+  } else if (rowAction === "delete") {
+    await onRowDelete(slot.path, ev.detail);
+  } else if (slot.path) {
+    // Archive or Unarchive.
+    await startMove({ jobId: state.checkJobId, path: slot.path, to: rowAction === "archive" ? "archive" : "drive" }, slot.dlKey);
+  }
+}
+
+/* A band's head: folds the band away, or opens it again. */
+async function onBandPressed(head) {
+  const key = head.dataset.groupKey;
+  if (!state.collapsed.delete(key)) state.collapsed.add(key);
+  state.pageOffset = 0;
+  await loadResultPage(true);
+}
+
+/* A box over the page. Inside the panel's root, so it takes the panel's colours; a click
+   beside it closes it. */
+function addDialog(className, label, html) {
+  const dialog = document.createElement("dialog");
+  dialog.className = className;
+  dialog.setAttribute("aria-label", label);
+  dialog.innerHTML = html;
+  state.rootEl.appendChild(dialog);
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) dialog.close();
   });
-  // ComfyUI rebuilds the tab each time it is opened, so the job options are
-  // kept in state rather than read back from the checkboxes.
-  root.addEventListener("change", async (ev) => {
-    const target = ev.target;
-    if (!(target instanceof HTMLInputElement)) return;
-    // A choice in a toolbar menu (Filter, Sort).
-    const menu = target.closest("[data-tb-menu]");
-    if (menu) {
-      const tab = menu.closest("[data-tb-tab]")?.dataset.tbTab;
-      if (tab) await onToolbarChange(tab, target);
-      return;
-    }
-    if (target.dataset.type) {
-      const type = target.dataset.type;
-      state.scopeTypes = MODEL_TYPES.filter((t) => (t === type ? target.checked : state.scopeTypes.includes(t)));
-    } else if (target.id === "cu-rehash") {
-      state.forceRehash = target.checked;
-    } else if (target.id === "cu-refetch") {
-      state.refetchMetadata = target.checked;
-    }
-  });
-  root.querySelector("#cu-prev").addEventListener("click", async () => {
-    if (state.pageOffset <= 0) return;
-    state.pageOffset = Math.max(0, state.pageOffset - state.pageSize);
-    await loadResultPage(true);
-  });
-  root.querySelector("#cu-next").addEventListener("click", async () => {
-    if (state.pageOffset + state.pageSize >= state.resultTotal) return;
-    state.pageOffset += state.pageSize;
-    await loadResultPage(true);
-  });
-  root.addEventListener("click", async (ev) => {
-    const target = ev.target;
-    if (!(target instanceof HTMLElement)) return;
-    // The picture's open menu on an Updates or Issues card.
-    const opener = target.closest("[data-u-open]");
-    if (opener) {
-      toggleCardMenu(opener);
-      return;
-    }
-    const reveal = target.closest("[data-u-reveal]");
-    if (reveal) {
-      if (reveal.getAttribute("aria-disabled") === "true") return;
-      const opener = cardMenu?.button;
-      closeCardMenu();
-      opener?.focus({ preventScroll: true });
-      await revealCardFile(reveal.dataset.path || "");
-      return;
-    }
-    const source = target.closest("[data-u-source]");
-    if (source) {
-      closeCardMenu();
-      const path = source.dataset.path || "";
-      if (path && state.checkJobId) await openSourceDialog({ jobId: state.checkJobId, path }, path);
-      return;
-    }
-    if (target.closest("[data-u-civitai]")) {
-      // The link opens the page itself; the menu has done its job.
-      const opener = cardMenu?.button;
-      closeCardMenu();
-      opener?.focus({ preventScroll: true });
-      return;
-    }
-    if (target.closest("#cu-gear")) {
-      toggleSettings();
-      return;
-    }
-    const selectAll = target.closest("[data-tb-all], [data-tb-none]");
-    if (selectAll) {
-      await onToolbarSelectAll(selectAll);
-      return;
-    }
-    const toolbarAction = target.closest("[data-tb-act]");
-    if (toolbarAction) {
-      onToolbarAction(toolbarAction);
-      return;
-    }
-    const viewTab = target.closest("[data-view]");
-    if (viewTab) {
-      const mode = viewTab.dataset.view;
-      if (!mode || mode === state.resultMode) return;
-      state.resultMode = mode;
-      applyResultMode();
-      if (mode === "rename" || mode === "gallery") return;
-      // The filters stay: they serve every view.
-      state.pageOffset = 0;
-      await loadResultPage(true);
-      restoreScroll(mode);
-      return;
-    }
-    // A button that waits for the archive drive: pressing it asks whether the drive is back.
-    if (target.closest(".cu-u-acts [data-offline]")) {
-      checkArchiveDrive();
-      return;
-    }
-    // A version row's two buttons: what they act on is the row's slot.
-    const rowButton = target.closest("[data-dl-action], [data-hide-action], [data-row-action]");
-    const acts = rowButton?.closest(".cu-u-acts");
-    if (acts) {
-      const slot = parseSlot(acts);
-      if (!slot) return;
-      const { dlAction, hideAction, rowAction } = rowButton.dataset;
-      if (dlAction === "stop") {
-        await stopDownload(rowButton.dataset.requestId || "");
-      } else if (dlAction === "download") {
-        await onReleaseDownload(acts, slot);
-      } else if (hideAction) {
-        if (!slot.modelId || !slot.versionId) return;
-        await toggleArchivedUpdate(slot.modelId, slot.versionId, hideAction === "show");
-      } else if (rowAction === "delete") {
-        await onRowDelete(slot.path || "", ev.detail);
-      } else if (rowAction === "archive" || rowAction === "unarchive") {
-        if (!slot.path) return;
-        await startMove({ jobId: state.checkJobId, path: slot.path, to: rowAction === "archive" ? "archive" : "drive" }, slot.dlKey);
-      }
-      return;
-    }
-    const groupHead = target.closest("[data-group-key]");
-    if (groupHead) {
-      const key = groupHead.dataset.groupKey || "";
-      if (!key) return;
-      if (state.collapsed.has(key)) state.collapsed.delete(key);
-      else state.collapsed.add(key);
-      state.pageOffset = 0;
-      await loadResultPage(true);
-    }
-  });
+  dialog.addEventListener("close", () => dialog.remove());
+  return dialog;
 }
 
 /* Choose source…: the listings that hold this very file, found by its hash on
@@ -892,26 +855,17 @@ function bindEvents(root) {
    the file before it writes the info file; the card is then checked again. */
 /* target: { jobId, path } for a checked file, or { name, kind } for a Gallery card. */
 async function openSourceDialog(target, label) {
-  const root = state.rootEl;
-  if (!root || !label || typeof HTMLDialogElement === "undefined") return;
-  const dialog = document.createElement("dialog");
-  dialog.className = "cu-dialog cu-src-dialog";
-  dialog.setAttribute("aria-label", SOURCE_COPY.title);
-  dialog.innerHTML = sourceDialogHtml(label.split(/[\\/]/).pop() || label, escapeHtml);
-  root.appendChild(dialog);
+  if (!label) return;
+  const name = label.split(/[\\/]/).pop() || label;
+  const dialog = addDialog("cu-dialog cu-src-dialog", SOURCE_COPY.title, sourceDialogHtml(name, escapeHtml));
   const note = dialog.querySelector("[data-src-note]");
-  const list = dialog.querySelector("[data-src-list]");
-  const input = dialog.querySelector("[data-src-url]");
   const use = dialog.querySelector("[data-src-use]");
-  dialog.addEventListener("click", (event) => {
-    if (event.target === dialog) dialog.close();
-  });
-  dialog.addEventListener("close", () => dialog.remove());
   dialog.querySelector("form").addEventListener("submit", async (event) => {
     if (event.submitter?.value !== "use") return;
     event.preventDefault();
+    const pasted = dialog.querySelector("[data-src-url]").value;
     const picked = dialog.querySelector('input[name="cu-src"]:checked');
-    const url = chosenSourceUrl(input.value, picked?.value);
+    const url = chosenSourceUrl(pasted, picked?.value);
     if (!url) {
       note.textContent = SOURCE_COPY.pick;
       return;
@@ -933,9 +887,8 @@ async function openSourceDialog(target, label) {
   dialog.showModal();
   use.disabled = true;
   try {
-    const found = await postJson("/warp-studio/updater/sources/find", target);
-    const matches = found?.matches || [];
-    list.innerHTML = sourceRowsHtml(matches, escapeHtml);
+    const { matches = [] } = await postJson("/warp-studio/updater/sources/find", target);
+    dialog.querySelector("[data-src-list]").innerHTML = sourceRowsHtml(matches, escapeHtml);
     note.textContent = matches.length ? SOURCE_COPY.found : SOURCE_COPY.none;
   } catch (error) {
     note.textContent = error?.message || String(error);
@@ -1033,24 +986,11 @@ async function showInUpdates(modelId) {
 /* Check for Updates while the saved results are fresh asks first, in a box over
    the page: true to check again. Escape or a click beside it keeps the results. */
 function confirmFreshCheck() {
-  const root = state.rootEl;
-  if (!root || typeof HTMLDialogElement === "undefined") return Promise.resolve(true);
-  const dialog = document.createElement("dialog");
-  dialog.className = "cu-dialog";
-  dialog.setAttribute("aria-label", "Check again?");
-  dialog.innerHTML = freshCheckDialogHtml(timeAgo(state.cachedAt), escapeHtml);
-  // Inside the panel's root, so the box takes the panel's colours.
-  root.appendChild(dialog);
+  const dialog = addDialog("cu-dialog", "Check again?", freshCheckDialogHtml(timeAgo(state.cachedAt), escapeHtml));
   return new Promise((resolve) => {
-    dialog.addEventListener("click", (event) => {
-      if (event.target === dialog) dialog.close("keep");
-    });
-    dialog.addEventListener("close", () => {
-      dialog.remove();
-      resolve(dialog.returnValue === "check");
-    });
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "check"));
     dialog.showModal();
-    dialog.querySelector('[value="check"]')?.focus();
+    dialog.querySelector('[value="check"]').focus();
   });
 }
 
@@ -1169,62 +1109,73 @@ function onToolbarQuery(tab, value) {
   renderToolbars();
 }
 
-function typeOptions() {
-  const selected = state.filterTypes || [];
-  return state.facets.modelTypes.map((value) => ({ value, label: capitalize(value), checked: selected.includes(value) }));
+/* The Filter menu's lists of ticks: what each lists, what is ticked, and taking new ticks. */
+const TICK_LISTS = {
+  types: {
+    title: "Types",
+    all: () => state.facets.modelTypes,
+    label: capitalize,
+    ticked: () => state.filterTypes || [],
+    take: (ticked) => { state.filterTypes = ticked; },
+  },
+  bases: {
+    title: "Bases",
+    all: () => state.facets.baseModels,
+    label: (base) => base,
+    ticked: () => state.filterBases || [],
+    take: (ticked) => { state.filterBases = ticked; },
+  },
+  // The Gallery's categories: those its models have, and "", No category.
+  categories: {
+    title: "Categories",
+    all: () => state.galleryFacets.categories,
+    label: (category) => (category ? CATEGORY_LABELS[category] : NO_CATEGORY),
+    ticked: () => state.filterCategories ?? state.galleryFacets.categories,
+    // Ticking every one is the same as no filter.
+    take: (ticked) => {
+      const all = state.galleryFacets.categories;
+      state.filterCategories = all.every((value) => ticked.includes(value)) ? null : ticked;
+    },
+  },
+};
+
+function tickSection(key) {
+  const { title, all, label, ticked } = TICK_LISTS[key];
+  const on = ticked();
+  const options = all().map((value) => ({ value, label: label(value), checked: on.includes(value) }));
+  return { kind: "checks", key, title, options, actions: true };
 }
 
-function baseOptions() {
-  const selected = state.filterBases || [];
-  return state.facets.baseModels.map((value) => ({ value, label: value, checked: selected.includes(value) }));
-}
-
-/* The Gallery's categories: those its models have, and No category. A value of "" is No category. */
-function categoryOptions() {
-  const selected = state.filterCategories;
-  return state.galleryFacets.categories.map((value) => ({
-    value,
-    label: value ? CATEGORY_LABELS[value] : NO_CATEGORY,
-    checked: selected === null || selected.includes(value),
-  }));
-}
-
-/* A change to the Gallery's categories; ticking every one is the same as no filter. */
-function setCategories(selected) {
-  const all = state.galleryFacets.categories;
-  state.filterCategories = all.every((value) => selected.includes(value)) ? null : selected;
-}
-
-function menuSections(tab, name) {
-  if (name === "filter") {
-    const types = { kind: "checks", key: "types", title: "Types", options: typeOptions(), actions: true };
-    const bases = { kind: "checks", key: "bases", title: "Bases", options: baseOptions(), actions: true };
-    if (tab === "gallery") {
-      const sections = [bases];
-      if (state.galleryFacets.categories.length > 0) {
-        sections.push({ kind: "checks", key: "categories", title: "Categories", options: categoryOptions(), actions: true });
-      }
-      if (downloadableCount() > 0) {
-        sections.push({ kind: "toggle", key: "includeDownloadable", label: "Include downloadable", checked: state.includeDownloadable });
-      }
-      return sections;
+function filterSections(tab) {
+  if (tab === "gallery") {
+    const sections = [tickSection("bases")];
+    if (state.galleryFacets.categories.length > 0) sections.push(tickSection("categories"));
+    if (downloadableCount() > 0) {
+      sections.push({ kind: "toggle", key: "includeDownloadable", label: "Include downloadable", checked: state.includeDownloadable });
     }
-    if (tab === "rename") return [types, bases];
-    return [types, bases, { kind: "toggle", key: "showHidden", label: "Show hidden", checked: state.showHidden }];
+    return sections;
   }
+  const sections = [tickSection("types"), tickSection("bases")];
+  if (tab === "updates") sections.push({ kind: "toggle", key: "showHidden", label: "Show hidden", checked: state.showHidden });
+  return sections;
+}
+
+function sortSections(tab) {
+  const choice = (key, title, options, value) => ({ kind: "choice", key, title, options, value });
   if (tab === "gallery") {
     return [
-      { kind: "choice", key: "groupBy", title: "Group by", options: GALLERY_GROUPS, value: state.galleryArrange.groupBy },
-      { kind: "choice", key: "sort", title: "Sort", options: GALLERY_SORTS, value: state.galleryArrange.sort },
+      choice("groupBy", "Group by", GALLERY_GROUPS, state.galleryArrange.groupBy),
+      choice("sort", "Sort", GALLERY_SORTS, state.galleryArrange.sort),
     ];
   }
-  const sections = [{ kind: "choice", key: "groupBy", title: "Group", options: GROUP_OPTIONS, value: state.groupBy }];
+  const sections = [choice("groupBy", "Group", GROUP_OPTIONS, state.groupBy)];
   if (state.groupBy !== "none") {
     // The same grouping twice means nothing, so the first choice is not offered again.
-    sections.push({ kind: "choice", key: "thenBy", title: "Then", options: GROUP_OPTIONS.filter((o) => o.value !== state.groupBy), value: state.thenBy });
+    sections.push(choice("thenBy", "Then", GROUP_OPTIONS.filter((o) => o.value !== state.groupBy), state.thenBy));
   }
-  sections.push({ kind: "choice", key: "sort", title: "Sort", options: SORT_OPTIONS, value: state.sortOrder });
-  sections.push({ kind: "choice", key: "pageSize", title: "Per page", options: PAGE_SIZES.map((v) => ({ value: String(v), label: String(v) })), value: String(state.pageSize) });
+  sections.push(choice("sort", "Sort", SORT_OPTIONS, state.sortOrder));
+  const sizes = PAGE_SIZES.map((size) => ({ value: String(size), label: String(size) }));
+  sections.push(choice("pageSize", "Per page", sizes, String(state.pageSize)));
   return sections;
 }
 
@@ -1280,7 +1231,9 @@ function infoPopoverHtml() {
 function fillToolbarMenu(tab, name) {
   const slot = state.toolbarEls[tab]?.querySelector(`[data-tb-menu="${name}"]`);
   if (!slot) return;
-  const html = name === "info" ? infoPopoverHtml() : menuHtml(menuSections(tab, name), escapeHtml);
+  const html = name === "info"
+    ? infoPopoverHtml()
+    : menuHtml(name === "filter" ? filterSections(tab) : sortSections(tab), escapeHtml);
   // Radio names differ on every call; they say nothing about the content.
   const signature = html.replace(/ name="[^"]*"/g, "");
   if (slot.dataset.sig === signature) return;
@@ -1306,70 +1259,61 @@ function refreshOpenMenus() {
 
 /* A change in a Filter or Sort menu. */
 async function onToolbarChange(tab, input) {
-  const key = input.dataset.key || "";
-  const value = input.dataset.value ?? "";
-  if (key === "categories") {
-    const selected = new Set(state.filterCategories ?? state.galleryFacets.categories);
-    if (input.checked) selected.add(value);
-    else selected.delete(value);
-    setCategories([...selected]);
-    await onFiltersChanged();
-  } else if (key === "types" || key === "bases") {
-    const selection = key === "types" ? "filterTypes" : "filterBases";
-    const selected = new Set(state[selection] || []);
-    if (input.checked) selected.add(value);
-    else selected.delete(value);
-    state[selection] = [...selected];
+  const { key, value } = input.dataset;
+  const list = TICK_LISTS[key];
+  if (list) {
+    const ticked = new Set(list.ticked());
+    if (input.checked) ticked.add(value);
+    else ticked.delete(value);
+    list.take([...ticked]);
     await onFiltersChanged();
   } else if (key === "showHidden") {
-    state.showHidden = Boolean(input.checked);
-    state.pageOffset = 0;
-    renderToolbars();
-    await loadResultPage(true);
+    state.showHidden = input.checked;
+    await restartList();
   } else if (key === "includeDownloadable") {
-    state.includeDownloadable = Boolean(input.checked);
+    state.includeDownloadable = input.checked;
     renderToolbars();
     state.galleryView?.rerender();
   } else if (tab === "gallery") {
-    if (key !== "groupBy" && key !== "sort") return;
     state.galleryArrange = { ...state.galleryArrange, [key]: value };
     writeGalleryArrange(state.galleryArrange);
     renderToolbars();
     state.galleryView?.render();
-  } else if (key === "pageSize") {
-    const next = Number(value || PAGE_SIZES[0]);
-    state.pageSize = PAGE_SIZES.includes(next) ? next : PAGE_SIZES[0];
-    state.pageOffset = 0;
-    renderToolbars();
-    await loadResultPage(true);
-  } else if (key === "sort" || key === "groupBy" || key === "thenBy") {
-    if (key === "sort") {
-      state.sortOrder = value;
-    } else if (key === "groupBy") {
-      state.groupBy = value;
-      if (state.thenBy === state.groupBy) state.thenBy = "none";
-    } else {
-      state.thenBy = value;
-    }
-    state.pageOffset = 0;
-    state.collapsed.clear();
-    renderArrange();
-    await loadResultPage(true);
+  } else {
+    arrangeList(key, value);
+    await restartList();
   }
 }
 
-/* Select all / Deselect all in the Types or Bases menu. */
-async function onToolbarSelectAll(button) {
-  const all = button.dataset.tbAll !== undefined;
-  const key = all ? button.dataset.tbAll : button.dataset.tbNone;
-  if (key === "categories") {
-    setCategories(all ? [...state.galleryFacets.categories] : []);
-    await onFiltersChanged();
+/* The Sort menu of Updates and Issues. A new order opens every band again. */
+function arrangeList(key, value) {
+  if (key === "pageSize") {
+    state.pageSize = Number(value);
     return;
   }
-  const selection = key === "types" ? "filterTypes" : "filterBases";
-  const facet = key === "types" ? "modelTypes" : "baseModels";
-  state[selection] = all ? [...(state.facets[facet] || [])] : [];
+  if (key === "sort") {
+    state.sortOrder = value;
+  } else if (key === "thenBy") {
+    state.thenBy = value;
+  } else {
+    state.groupBy = value;
+    if (state.thenBy === value) state.thenBy = "none";
+  }
+  state.collapsed.clear();
+}
+
+/* The list was arranged another way: it starts over at its first page. */
+async function restartList() {
+  state.pageOffset = 0;
+  renderToolbars();
+  await loadResultPage(true);
+}
+
+/* Select all / Deselect all in a list of ticks. */
+async function onToolbarSelectAll(button) {
+  const { tbAll, tbNone } = button.dataset;
+  const list = TICK_LISTS[tbAll ?? tbNone];
+  list.take(tbAll === undefined ? [] : [...list.all()]);
   await onFiltersChanged();
 }
 
@@ -1397,26 +1341,18 @@ async function startJobNow(endpoint, type, { includeArchive = false } = {}) {
     setStatus("A job is already running.", "error");
     return;
   }
-  const modelTypes = selectedTypes();
+  const modelTypes = [...state.scopeTypes];
   if (!modelTypes.length) {
     setStatus("Select at least one model type in the \u2699 settings.", "error");
     return;
   }
-  const forceRehash = state.forceRehash;
-  const payload = {
-    modelTypes,
-    refetchMetadata: state.refetchMetadata,
-    forceRehash,
-  };
-
+  const payload = { modelTypes, refetchMetadata: state.refetchMetadata, forceRehash: state.forceRehash };
   if (includeArchive) payload.includeArchive = true;
 
-  if (type === "check-updates" && !includeArchive && !state.forceNextRecheck && !state.cacheFilesChanged && !forceRehash && state.cachedAt
-      && coversSameScope(modelTypes)) {
-    const ttl = Number(getSetting(SETTINGS.cacheTtlMinutes, 240)) * 60 * 1000;
-    const age = Date.now() - new Date(state.cachedAt).getTime();
-    if (ttl > 0 && age < ttl && state.cachedJobId && !(await confirmFreshCheck())) {
-      // Fresh results, and the box said keep them: show them without a check.
+  const check = type === "check-updates";
+  if (check && !includeArchive && savedResultsAreFresh(modelTypes)) {
+    if (!(await confirmFreshCheck())) {
+      // The box said keep them: show them without a check.
       state.checkJobId = state.cachedJobId;
       state.pageOffset = 0;
       await loadResultPage(true);
@@ -1432,60 +1368,43 @@ async function startJobNow(endpoint, type, { includeArchive = false } = {}) {
   state.checkFlashUntil = 0;
 
   try {
-    const data = await postJson(endpoint, payload);
-    state.currentJobId = data.jobId;
-    state.currentJobType = type;
-    state.currentJobStatus = "queued";
-    state.currentPhase = "";
-    state.currentSummary = null;
-    state.currentProgress = 0;
-    state.currentTotal = 0;
-    state.currentItemCount = 0;
-    state.lastStatus = "";
-    state.lastItemCount = -1;
-    resetEta();
-    if (type === "check-updates") {
-      state.checkJobId = data.jobId;
-      state.cachedJobId = data.jobId;
+    const { jobId } = await postJson(endpoint, payload);
+    if (check) {
+      state.checkJobId = jobId;
+      state.cachedJobId = jobId;
       state.checkSummary = null;
       state.freshPaths.clear();
       state.pageOffset = 0;
-      state.resultItems = [];
-      state.resultTotal = 0;
-      state.resultOffset = 0;
       // The filter options stay until the new check brings its own: without options the ticks are lost.
+      clearResults();
     }
+    bindJob(jobId, type, check ? "Scanning files and checking updates\u2026" : "Scanning files and refreshing metadata\u2026");
     renderResults();
-    updateProgress(0, 0, true);
-    updateControlButtons();
-    setStatus(type === "check-updates" ? "Scanning files and checking updates\u2026" : "Scanning files and refreshing metadata\u2026");
-    pollJob(data.jobId);
-    if (type === "check-updates") {
-      // The job is seeded with the previous results \u2014 show them right away.
-      await loadResultPage(true);
-    }
+    // The job is seeded with the previous results \u2014 show them right away.
+    if (check) await loadResultPage(true);
   } catch (error) {
     setStatus(`Failed to start job: ${error.message}`, "error");
   }
 }
 
-/* Saved results answer a check only for the model types that check covered:
-   narrowing or widening Model Scope asks for a new one. */
-function coversSameScope(modelTypes) {
-  const lastTypes = Array.isArray(state.checkSummary?.modelTypes) ? state.checkSummary.modelTypes : MODEL_TYPES;
-  return lastTypes.length === modelTypes.length && modelTypes.every((type) => lastTypes.includes(type));
+/* Saved results answer a check while they are young enough and nothing changed since, and
+   only for the model types that check covered: narrowing or widening Model Scope asks for
+   a new one. */
+function savedResultsAreFresh(modelTypes) {
+  if (!state.cachedAt || !state.cachedJobId) return false;
+  if (state.forceNextRecheck || state.cacheFilesChanged || state.forceRehash) return false;
+  const checked = Array.isArray(state.checkSummary?.modelTypes) ? state.checkSummary.modelTypes : MODEL_TYPES;
+  if (checked.length !== modelTypes.length || !modelTypes.every((type) => checked.includes(type))) return false;
+  const ttl = Number(getSetting(SETTINGS.cacheTtlMinutes, 240)) * 60 * 1000;
+  return ttl > 0 && Date.now() - new Date(state.cachedAt).getTime() < ttl;
 }
 
 async function togglePauseResume() {
   if (!state.currentJobId) return;
+  const action = state.currentJobStatus === "paused" ? "resume" : "pause";
   try {
-    if (state.currentJobStatus === "paused") {
-      await postJson(`/warp-studio/updater/jobs/${state.currentJobId}/resume`, {});
-      setStatus("Job resumed.");
-    } else {
-      await postJson(`/warp-studio/updater/jobs/${state.currentJobId}/pause`, {});
-      setStatus("Job paused.");
-    }
+    await postJson(`/warp-studio/updater/jobs/${state.currentJobId}/${action}`, {});
+    setStatus(`Job ${action}d.`);
   } catch (error) {
     setStatus(`Failed to pause/resume: ${error.message}`, "error");
   }
@@ -1503,203 +1422,215 @@ async function stopCurrentJob() {
   }
 }
 
+/* Follows a job until it ends. A job bound later takes the timer over. */
 function pollJob(jobId) {
   if (state.pollTimer) clearInterval(state.pollTimer);
-  // Download records seen as done, so the list reloads once per finished download.
-  let seenDone = null;
-  let consecutiveFailures = 0;
-  let retryAt = 0;
+  // seenDone: the downloads seen as done, so the list reloads once per finished download.
+  const poll = { jobId, failures: 0, retryAt: 0, seenDone: null };
   // A slow tick must not overlap the next one: two ticks can both see the
   // job finish and run the completion path twice.
   let tickInFlight = false;
   state.pollTimer = setInterval(async () => {
-    if (tickInFlight || Date.now() < retryAt) return;
+    if (tickInFlight || Date.now() < poll.retryAt) return;
     tickInFlight = true;
     try {
-      const job = await getJson(`/warp-studio/updater/jobs/${jobId}`);
-      // A new job was bound while this tick waited: it owns the state now.
-      if (state.currentJobId !== jobId) return;
-      if (consecutiveFailures) clearError(); // the "Reconnecting" notice is over
-      consecutiveFailures = 0;
-      const status = job.status || "running";
-      const progress = Number(job.progress || 0);
-      const total = Number(job.total || 0);
-      const itemCount = Number(job.itemCount || 0);
-
-      state.currentJobStatus = status;
-      // The naming phase counts releases, not files: its own rate, so a fresh estimate.
-      // A check never goes back to its files after naming; it only finishes, so the
-      // button keeps counting the releases until the job ends.
-      const phase = String(job.phase || "") || (state.currentPhase === "naming" ? "naming" : "");
-      if (phase !== state.currentPhase) resetEta();
-      state.currentPhase = phase;
-      state.currentSummary = job.summary || null;
-      state.currentMessage = String(job.message || "");
-      if (Array.isArray(job.summary?.sidecarWarnings)) {
-        state.sidecarWarnings = job.summary.sidecarWarnings;
-        renderSidecarWarnings();
-      }
-      state.currentProgress = progress;
-      state.currentTotal = total;
-      state.currentItemCount = itemCount;
-      sampleEta(progress, total, status);
-      updateProgress(progress, total, true);
-      renderProgressCounts();
-      updateControlButtons();
-
-      const statusChanged = status !== state.lastStatus;
-      const countChanged = itemCount !== state.lastItemCount;
-
-      if (state.currentJobType === "check-updates") {
-        if (job.summary && Object.keys(job.summary).length > 0) state.checkSummary = job.summary;
-        takeArchiveResult(job.summary);
-        if (countChanged) {
-          for (const item of state.resultItems) {
-            const path = (item.localVersions || [])[0]?.modelPath || "";
-            if (path && item.isProvisional) state.freshPaths.add(String(path).toLowerCase());
-          }
-        }
-        // A quiet, in-place reload, and only when something changed. A re-checked
-        // card keeps the count, so an unchanged count still refreshes now and then.
-        const onPage1 = state.pageOffset === 0;
-        const running = status === "running" || status === "queued" || status === "paused";
-        const stale = Date.now() - (state.lastQuietReloadAt || 0) >= QUIET_RELOAD_MS;
-        if ((statusChanged || countChanged || (running && onPage1 && stale)) && isTabVisible()) {
-          state.lastQuietReloadAt = Date.now();
-          await loadResultPage(false, { quiet: true });
-        }
-      }
-
-      if (state.currentJobType === "scan" && job.summary && Object.keys(job.summary).length > 0) {
-        state.scanSummary = job.summary;
-        state.scanHint = "Run Check for Updates to see available updates.";
-        renderScanReport();
-      }
-
-      state.lastStatus = status;
-      state.lastItemCount = itemCount;
-
-      const renameJob = RENAME_JOB_TYPES.includes(state.currentJobType);
-      const scanJob = state.currentJobType === "scan";
-      const downloadJob = state.currentJobType === MODEL_DOWNLOAD_JOB;
-      const finished = ["completed", "failed", "cancelled"].includes(status);
-      if (downloadJob && !finished) {
-        // Each tick paints the cards in place; the list reloads only when a download finished.
-        await loadDownloads();
-        paintDownloads();
-        const done = new Set([...state.downloads.values()].filter((r) => r.state === "done").map((r) => r.id));
-        const newlyDone = seenDone !== null && [...done].some((id) => !seenDone.has(id));
-        seenDone = done;
-        if (newlyDone) await refreshAfterAction();
-      }
-      if (renameJob && !finished && state.renameView) state.renameView.onJob(job, false);
-
-      if (finished) {
-        clearInterval(state.pollTimer);
-        state.pollTimer = null;
-        if (state.currentJobType === "check-updates") {
-          // The finished job is the source of truth for the list, whatever
-          // the view was bound to while it ran.
-          state.checkJobId = jobId;
-          state.cachedJobId = jobId;
-          // A stopped or failed check holds partial results: the next click
-          // must run a check instead of serving them as the cache.
-          if (status !== "completed") state.forceNextRecheck = true;
-          if (job.summary && Object.keys(job.summary).length > 0) state.checkSummary = job.summary;
-          takeArchiveResult(job.summary);
-          // A completed check forgets the finished moves: their rows show the files as they are now.
-          await loadDownloads().catch(() => {});
-          await loadResultPage(true);
-          loadModelStats();
-        }
-        if (state.currentJobType === "scan") {
-          if (job.summary && Object.keys(job.summary).length > 0) state.scanSummary = job.summary;
-          // Cached check results predate the pictures this scan found: the next click runs a check.
-          if (job.summary?.previewsFound > 0) state.forceNextRecheck = true;
-          state.scanHint = "Run Check for Updates to see available updates.";
-          renderScanReport();
-          renderResults();
-        }
-        if (status === "failed") {
-          const msg = Array.isArray(job.errors) && job.errors.length ? job.errors[0] : "Unknown error";
-          setStatus(`Failed: ${msg}`, "error");
-        } else if (status === "cancelled") {
-          setStatus("Job cancelled");
-        } else if (renameJob) {
-          setStatus("Done");
-        } else if (downloadJob) {
-          setStatus(finishedText(job.summary));
-        } else if (state.currentJobType === "check-updates") {
-          state.cachedAt = new Date().toISOString();
-          state.cacheFilesChanged = null;
-          renderCacheInfo();
-          // An archive that could not be checked is said here too, not only in the info popover.
-          for (const [text, level] of checkDoneStatus(job.summary)) setStatus(text, level);
-        } else {
-          setStatus("Scan complete");
-        }
-        if (state.currentJobType === "check-updates" && status !== "failed") {
-          // Its result shows on its button for a few seconds; an error stays in the pill.
-          state.checkFlashText = status === "cancelled" ? "Check stopped" : checkDoneStatus(job.summary)[0][0];
-          state.checkFlashUntil = Date.now() + STATUS_FLASH_MS;
-          setTimeout(paintStatus, STATUS_FLASH_MS + 50);
-        }
-        resetEta();
-        updateProgress(progress, total, false);
-        clearCurrentJob();
-        updateControlButtons();
-        // After the job is cleared, so the view sees no active job while it reloads.
-        if (renameJob && state.renameView) await state.renameView.onJob(job, true);
-        // A rename or a scan can change the library: the gallery reads it again, once it has loaded.
-        if ((renameJob || scanJob) && state.galleryLoaded) state.galleryView?.refresh();
-        if (downloadJob) {
-          await loadDownloads().catch(() => {});
-          paintDownloads();
-          await refreshAfterAction();
-        }
-      }
+      await pollOnce(poll);
     } catch (error) {
-      if (state.currentJobId && state.currentJobId !== jobId) return; // as above: a new job owns the state
-      if (isLostJobError(error)) {
-        // A 404 for the job means the server came back without it.
-        await recoverFromLostJob();
-        return;
-      }
-      consecutiveFailures++;
-      if (consecutiveFailures < 5) {
-        setStatus(`Reconnecting... (Attempt ${consecutiveFailures}/5)`, "error");
-        return;
-      }
-      if (state.rootEl?.isConnected) {
-        // The job may well be running: this same timer keeps asking, less often.
-        retryAt = Date.now() + RETRY_MS;
-        setStatus(`Lost contact with the server (${error.message}). Trying again every ${RETRY_MS / 1000} seconds.`, "error");
-        return;
-      }
-      // The panel is closed: stop asking.
-      clearInterval(state.pollTimer);
-      state.pollTimer = null;
-      clearCurrentJob();
-      // Forget the result ids too, so reopening the tab asks the server for its running
-      // job and the last check instead of a job a restarted server never had.
-      state.checkJobId = null;
-      state.cachedJobId = null;
-      resetEta();
-      updateProgress(0, 0, false);
-      updateControlButtons();
-      clearError();
+      await onPollFailed(poll, error);
     } finally {
       tickInFlight = false;
     }
   }, POLL_MS);
 }
 
+const isFinished = (status) => ["completed", "failed", "cancelled"].includes(status);
+const hasEntries = (summary) => Boolean(summary) && Object.keys(summary).length > 0;
+
+async function pollOnce(poll) {
+  const job = await getJson(`/warp-studio/updater/jobs/${poll.jobId}`);
+  // A new job was bound while this tick waited: it owns the state now.
+  if (state.currentJobId !== poll.jobId) return;
+  if (poll.failures) clearError(); // the "Reconnecting" notice is over
+  poll.failures = 0;
+  const status = job.status || "running";
+  showJobProgress(job, status);
+
+  if (state.currentJobType === "check-updates") await followCheck(job, status);
+  if (state.currentJobType === "scan" && hasEntries(job.summary)) {
+    state.scanSummary = job.summary;
+    renderScanReport();
+  }
+  state.lastStatus = status;
+  state.lastItemCount = Number(job.itemCount || 0);
+
+  const type = state.currentJobType;
+  if (isFinished(status)) await finishJob(poll.jobId, job, status, type);
+  else if (type === MODEL_DOWNLOAD_JOB) await followDownloads(poll);
+  else if (RENAME_JOB_TYPES.includes(type)) state.renameView?.onJob(job, false);
+}
+
+function showJobProgress(job, status) {
+  // The naming phase counts releases, not files: its own rate, so a fresh estimate.
+  // A check never goes back to its files after naming; it only finishes, so the
+  // button keeps counting the releases until the job ends.
+  const phase = String(job.phase || "") || (state.currentPhase === "naming" ? "naming" : "");
+  if (phase !== state.currentPhase) resetEta();
+  state.currentPhase = phase;
+  state.currentJobStatus = status;
+  state.currentSummary = job.summary || null;
+  state.currentMessage = String(job.message || "");
+  state.currentProgress = Number(job.progress || 0);
+  state.currentTotal = Number(job.total || 0);
+  state.currentItemCount = Number(job.itemCount || 0);
+  if (Array.isArray(job.summary?.sidecarWarnings)) {
+    state.sidecarWarnings = job.summary.sidecarWarnings;
+    renderSidecarWarnings();
+  }
+  sampleEta(state.currentProgress, state.currentTotal, status);
+  updateProgress(state.currentProgress, state.currentTotal, true);
+  renderProgressCounts();
+  updateControlButtons();
+}
+
+async function followCheck(job, status) {
+  if (hasEntries(job.summary)) state.checkSummary = job.summary;
+  takeArchiveResult(job.summary);
+  const countChanged = state.currentItemCount !== state.lastItemCount;
+  if (countChanged) {
+    for (const item of state.resultItems) {
+      const path = firstPath(item);
+      if (path && item.isProvisional) state.freshPaths.add(path.toLowerCase());
+    }
+  }
+  // A quiet, in-place reload, and only when something changed. A re-checked
+  // card keeps the count, so an unchanged count still refreshes now and then.
+  const stale = !isFinished(status) && state.pageOffset === 0 && Date.now() - state.lastQuietReloadAt >= QUIET_RELOAD_MS;
+  if ((status !== state.lastStatus || countChanged || stale) && isTabVisible()) {
+    state.lastQuietReloadAt = Date.now();
+    await loadResultPage(false, { quiet: true });
+  }
+}
+
+/* Each tick paints the cards in place; the list reloads only when a download finished. */
+async function followDownloads(poll) {
+  await loadDownloads();
+  paintDownloads();
+  const before = poll.seenDone;
+  poll.seenDone = doneDownloads();
+  if (before && [...poll.seenDone].some((id) => !before.has(id))) await refreshAfterAction();
+}
+
+async function finishJob(jobId, job, status, type) {
+  clearInterval(state.pollTimer);
+  state.pollTimer = null;
+  if (type === "check-updates") {
+    await finishCheck(jobId, status);
+  } else if (type === "scan") {
+    // Cached check results predate the pictures this scan found: the next click runs a check.
+    if (job.summary?.previewsFound > 0) state.forceNextRecheck = true;
+    renderResults();
+  }
+  // Not from `type`: a finished check whose list found the server restarted was dropped meanwhile.
+  const checked = state.currentJobType === "check-updates";
+  tellJobEnd(job, status, type, checked);
+  if (checked && status !== "failed") {
+    // Its result shows on its button for a few seconds; an error stays in the pill.
+    state.checkFlashText = status === "cancelled" ? "Check stopped" : checkDoneStatus(job.summary)[0][0];
+    state.checkFlashUntil = Date.now() + STATUS_FLASH_MS;
+    setTimeout(paintStatus, STATUS_FLASH_MS + 50);
+  }
+  resetEta();
+  updateProgress(job.progress, job.total, false);
+  clearCurrentJob();
+  updateControlButtons();
+
+  const renamed = RENAME_JOB_TYPES.includes(type);
+  // After the job is cleared, so the view sees no active job while it reloads.
+  if (renamed) await state.renameView?.onJob(job, true);
+  // A rename or a scan can change the library: the gallery reads it again, once it has loaded.
+  if ((renamed || type === "scan") && state.galleryLoaded) state.galleryView?.refresh();
+  if (type === MODEL_DOWNLOAD_JOB) {
+    await loadDownloads().catch(() => {});
+    paintDownloads();
+    await refreshAfterAction();
+  }
+}
+
+async function finishCheck(jobId, status) {
+  // The finished job is the source of truth for the list, whatever
+  // the view was bound to while it ran.
+  state.checkJobId = jobId;
+  state.cachedJobId = jobId;
+  // A stopped or failed check holds partial results: the next click
+  // must run a check instead of serving them as the cache.
+  if (status !== "completed") state.forceNextRecheck = true;
+  // A completed check forgets the finished moves: their rows show the files as they are now.
+  await loadDownloads().catch(() => {});
+  await loadResultPage(true);
+  loadModelStats();
+}
+
+/* The status line's last word on a job. */
+function tellJobEnd(job, status, type, checked) {
+  if (status === "failed") {
+    setStatus(`Failed: ${job.errors?.[0] ?? "Unknown error"}`, "error");
+  } else if (status === "cancelled") {
+    setStatus("Job cancelled");
+  } else if (RENAME_JOB_TYPES.includes(type)) {
+    setStatus("Done");
+  } else if (type === MODEL_DOWNLOAD_JOB) {
+    setStatus(finishedText(job.summary));
+  } else if (checked) {
+    state.cachedAt = new Date().toISOString();
+    state.cacheFilesChanged = null;
+    renderCacheInfo();
+    // An archive that could not be checked is said here too, not only in the info popover.
+    for (const [text, level] of checkDoneStatus(job.summary)) setStatus(text, level);
+  } else {
+    setStatus("Scan complete");
+  }
+}
+
+async function onPollFailed(poll, error) {
+  if (state.currentJobId && state.currentJobId !== poll.jobId) return; // a new job owns the state now
+  if (isLostJobError(error)) {
+    // A 404 for the job means the server came back without it.
+    await recoverFromLostJob();
+    return;
+  }
+  poll.failures++;
+  if (poll.failures < 5) {
+    setStatus(`Reconnecting... (Attempt ${poll.failures}/5)`, "error");
+    return;
+  }
+  if (state.rootEl?.isConnected) {
+    // The job may well be running: this same timer keeps asking, less often.
+    poll.retryAt = Date.now() + RETRY_MS;
+    setStatus(`Lost contact with the server (${error.message}). Trying again every ${RETRY_MS / 1000} seconds.`, "error");
+    return;
+  }
+  // The panel is closed: stop asking.
+  clearInterval(state.pollTimer);
+  state.pollTimer = null;
+  clearCurrentJob();
+  // Forget the result ids too, so reopening the tab asks the server for its running
+  // job and the last check instead of a job a restarted server never had.
+  state.checkJobId = null;
+  state.cachedJobId = null;
+  resetEta();
+  updateProgress(0, 0, false);
+  updateControlButtons();
+  clearError();
+}
+
+// Updates and Issues list the check's results; the other two views have no result pages.
+const showsResults = () => state.resultMode === "updates" || state.resultMode === "issues";
+
 /* `find`: a model id, for the page its card is on. True once a page is drawn. */
 async function loadResultPage(force, { quiet = false, find = "" } = {}) {
   const requestSeq = ++state.resultRequestSeq;
-  // The Rename and Gallery views have no result pages; switching back loads
-  // them. The Updates and Issues counts (and their filter options) still load.
-  if (state.resultMode === "rename" || state.resultMode === "gallery") {
+  // Switching back to the results loads them. Their counts (and their filter options) still load.
+  if (!showsResults()) {
     await loadModeCounts();
     return;
   }
@@ -1708,10 +1639,8 @@ async function loadResultPage(force, { quiet = false, find = "" } = {}) {
     return;
   }
   if (!isTabVisible() && !force) return;
-  if ((state.facets.modelTypes.length && Array.isArray(state.filterTypes) && state.filterTypes.length === 0) || (state.facets.baseModels.length && Array.isArray(state.filterBases) && state.filterBases.length === 0)) {
-    state.resultItems = [];
-    state.resultTotal = 0;
-    state.resultOffset = 0;
+  if (nothingTicked()) {
+    clearResults();
     renderResults();
     return true;
   }
@@ -1719,36 +1648,10 @@ async function loadResultPage(force, { quiet = false, find = "" } = {}) {
   if (!quiet) setLoading("results", true);
   const jobId = state.checkJobId;
   try {
-    const query = new URLSearchParams({
-      offset: String(state.pageOffset),
-      limit: String(state.pageSize),
-      mode: state.resultMode,
-      sort: state.sortOrder || "name",
-      showHidden: state.showHidden ? "1" : "0",
-      groupBy: state.groupBy || "none",
-      thenBy: state.thenBy || "none",
-      mature: state.matureMode || "show",
-    });
     const filters = filterParams();
-    for (const [key, value] of filters) query.append(key, value);
-    for (const key of state.collapsed) query.append("collapsed", key);
-    if (find) query.append("find", find);
-    const data = await getJson(`/warp-studio/updater/jobs/${jobId}/items?${query.toString()}`);
+    const data = await getJson(`/warp-studio/updater/jobs/${jobId}/items?${resultQuery(filters, find)}`);
     if (requestSeq !== state.resultRequestSeq) return;
-    state.resultItems = Array.isArray(data.items) ? data.items : [];
-    state.resultTotal = Number(data.totalItems || 0);
-    state.resultOffset = Number(data.offset || 0);
-    state.pageOffset = state.resultOffset;
-    state.groups = Array.isArray(data.groups) ? data.groups : [];
-    state.startsMidPrimary = Boolean(data.startsMidPrimary);
-    state.startsMidSecondary = Boolean(data.startsMidSecondary);
-    state.matureHidden = Number(data.matureHidden || 0);
-    if (data.modeCounts) state.modeCounts = data.modeCounts;
-    if (data.facets) {
-      state.checkFacets = data.facets;
-      applyFacets(mergedFacets());
-      renderFilters();
-    }
+    takeResultPage(data);
     // When every selected type or base drops out of the options (say, the
     // last model with it was hidden), the selection falls back to all of
     // them. This page was fetched under the old filter and comes back empty,
@@ -1758,7 +1661,7 @@ async function loadResultPage(force, { quiet = false, find = "" } = {}) {
       return await loadResultPage(true, { quiet, find });
     }
     if (state.resultTotal > 0 && state.resultOffset >= state.resultTotal) {
-      state.pageOffset = Math.max(0, Math.floor((state.resultTotal - 1) / state.pageSize) * state.pageSize);
+      state.pageOffset = Math.floor((state.resultTotal - 1) / state.pageSize) * state.pageSize;
       return await loadResultPage(true, { quiet, find });
     }
     renderResults();
@@ -1774,6 +1677,54 @@ async function loadResultPage(force, { quiet = false, find = "" } = {}) {
   } finally {
     if (!quiet) setLoading("results", false);
   }
+}
+
+function resultQuery(filters, find) {
+  const query = new URLSearchParams({
+    offset: String(state.pageOffset),
+    limit: String(state.pageSize),
+    mode: state.resultMode,
+    sort: state.sortOrder,
+    showHidden: state.showHidden ? "1" : "0",
+    groupBy: state.groupBy,
+    thenBy: state.thenBy,
+    mature: state.matureMode,
+  });
+  for (const [key, value] of filters) query.append(key, value);
+  for (const key of state.collapsed) query.append("collapsed", key);
+  if (find) query.append("find", find);
+  return query;
+}
+
+function takeResultPage(data) {
+  state.resultItems = data.items;
+  state.resultTotal = data.totalItems;
+  state.resultOffset = data.offset;
+  state.pageOffset = data.offset;
+  state.groups = data.groups;
+  state.startsMidPrimary = data.startsMidPrimary;
+  state.startsMidSecondary = data.startsMidSecondary;
+  state.matureHidden = data.matureHidden;
+  takeCounts(data);
+}
+
+/* The tabs' counts and the filter options, which come with every page. */
+function takeCounts({ modeCounts, facets }) {
+  state.modeCounts = modeCounts;
+  state.checkFacets = facets;
+  refreshFacets();
+}
+
+function clearResults() {
+  state.resultItems = [];
+  state.resultTotal = 0;
+  state.resultOffset = 0;
+}
+
+/* Every type or every base unticked: there is nothing to list. */
+function nothingTicked() {
+  const none = (selection, options) => options.length > 0 && selection?.length === 0;
+  return none(state.filterTypes, state.facets.modelTypes) || none(state.filterBases, state.facets.baseModels);
 }
 
 function summaryLine(s) {
@@ -1860,16 +1811,13 @@ function renderSidecarWarnings() {
 }
 
 function renderScanReport() {
-  if (!state.scanReportEl) return;
-  if (!state.scanSummary) {
-    state.scanReportEl.innerHTML = "";
-    state.scanReportEl.classList.remove("is-visible");
-    return;
-  }
+  if (!state.scanReportEl || !state.scanSummary) return;
   state.scanReportEl.classList.add("is-visible");
-  const s = state.scanSummary;
-  state.scanReportEl.innerHTML = `<div class="cu-small"><strong>Last Scan</strong> \u00b7 ${scanCounts(s)}<br>${escapeHtml(state.scanHint || "")}</div>`;
+  state.scanReportEl.innerHTML = `<div class="cu-small"><strong>Last Scan</strong> \u00b7 ${scanCounts(state.scanSummary)}<br>Run Check for Updates to see available updates.</div>`;
 }
+
+/* The file a model's card stands for first, "" without one. */
+const firstPath = (item) => String(item.localVersions?.[0]?.modelPath || "");
 
 function buildResultCard(item, cardIndex) {
   const card = document.createElement("article");
@@ -1878,7 +1826,7 @@ function buildResultCard(item, cardIndex) {
   if (item.nsfw && state.matureMode === "blur") card.dataset.mature = "blur";
   // Not re-checked yet by the running check: dimmed until it is.
   if (item.isProvisional) card.classList.add("is-provisional");
-  const path = String((item.localVersions || [])[0]?.modelPath || "").toLowerCase();
+  const path = firstPath(item).toLowerCase();
   // Settle only once the card is final; a card still waiting for its
   // re-check stays in the set until it is.
   if (path && !item.isProvisional && state.freshPaths.has(path)) {
@@ -1889,36 +1837,22 @@ function buildResultCard(item, cardIndex) {
   card.dataset.cardKey = key;
   const mode = state.resultMode;
   const rows = cardRows(item, { mode, showHidden: state.showHidden });
-  const selectedKey = pickRowKey(rows, state.cardSelection.get(key), mode);
   card.innerHTML = updatesCardHtml(item, rows, {
+    ...slotUi(),
     mode,
-    selectedKey,
-    drive: archiveDriveLabel(state.savedArchiveFolder),
-    archiveOffline: archiveOffline(),
-    listing: state.fileListing,
-    formatDate: shortDate,
+    selectedKey: state.cardSelection.get(key),
     copyTitle: copyPathTitle,
     records: state.downloads,
-    asking: rowAsking,
-    canTrash: state.canTrash,
-    archiveSet: Boolean(state.savedArchiveFolder),
-    now: Date.now(),
+    asking: rowAsking, // a Delete being asked keeps its question through a redraw
   }, escapeHtml);
   for (const el of card.querySelectorAll(".cu-copy-path")) {
-    el.addEventListener("click", (e) => copyOrReveal(e.currentTarget, e.currentTarget.dataset.path || "", state.checkJobId));
+    el.addEventListener("click", () => copyOrReveal(el, el.dataset.path, state.checkJobId));
   }
   card.querySelector("[data-u-pic]")?.addEventListener("click", () => openPreview(item));
   // Each picture falls back to its file's local preview, then to the empty look.
   const selected = card.querySelector('.cu-u-row[aria-current="true"]');
   if (selected) showCardPicture(card, selected, fetchLocalPreview);
-  for (const row of card.querySelectorAll(".cu-u-row")) {
-    showRowThumb(row, fetchLocalPreview);
-  }
-  // A Delete being asked keeps its question through a redraw.
-  for (const acts of card.querySelectorAll(".cu-u-acts")) {
-    const slot = parseSlot(acts);
-    if (slot?.kind === "file" && rowAsking.has(slot.path)) paintRowSlot(acts);
-  }
+  for (const row of card.querySelectorAll(".cu-u-row")) showRowThumb(row, fetchLocalPreview);
   return card;
 }
 
@@ -1939,39 +1873,39 @@ function closeCardMenu() {
   document.removeEventListener("keydown", onCardMenuKey, true);
 }
 
-function onCardMenuOutside(ev) {
-  const at = ev.target;
-  if (!cardMenu || (at instanceof Node && (cardMenu.menu.contains(at) || cardMenu.button.contains(at)))) return;
+/* The menu has done its job: focus goes back to its button. */
+function leaveCardMenu() {
+  const { button } = cardMenu ?? {};
   closeCardMenu();
+  button?.focus({ preventScroll: true });
+}
+
+function onCardMenuOutside(ev) {
+  if (!cardMenu.menu.contains(ev.target) && !cardMenu.button.contains(ev.target)) closeCardMenu();
 }
 
 function onCardMenuKey(ev) {
-  if (ev.key !== "Escape" || !cardMenu) return;
-  const { button } = cardMenu;
-  closeCardMenu();
-  button.focus({ preventScroll: true });
+  if (ev.key === "Escape") leaveCardMenu();
 }
 
 function toggleCardMenu(button) {
   const same = cardMenu?.button === button;
   closeCardMenu();
   if (same) return;
-  const face = button.closest(".cu-u-face");
   const card = button.closest(".cu-u-card");
-  const row = card?.querySelector('.cu-u-row[aria-current="true"]');
-  if (!face) return;
+  const row = card.querySelector('.cu-u-row[aria-current="true"]');
   const menu = document.createElement("div");
   menu.className = "cu-g-vmenu";
   menu.setAttribute("role", "group");
   menu.innerHTML = openMenuHtml(
     {
       filePath: row?.querySelector(".cu-copy-path")?.dataset.path || "",
-      ownPath: card?.querySelector(".cu-copy-path")?.dataset.path || "",
+      ownPath: card.querySelector(".cu-copy-path")?.dataset.path || "",
       civitaiUrl: civitaiVersionUrl(button.dataset.modelUrl || "", row?.dataset.versionId || ""),
     },
     escapeHtml
   );
-  face.append(menu);
+  button.closest(".cu-u-face").append(menu);
   button.setAttribute("aria-expanded", "true");
   cardMenu = { button, menu };
   // Tabbing out of the menu closes it, as a click elsewhere does.
@@ -2009,21 +1943,23 @@ async function revealCardFile(path) {
 
 /* Show a row's version on its card: the row is marked, and the picture and the pill
    follow it. Only those change, so nothing on the card moves. */
-function selectRow(card, row) {
-  if (!card || !row || row.getAttribute("aria-current") === "true") return;
+function selectRow(row) {
+  if (row.getAttribute("aria-current") === "true") return;
+  const card = row.closest(".cu-u-card");
   // The open menu was for the version shown until now.
   if (cardMenu && card.contains(cardMenu.button)) closeCardMenu();
-  for (const other of card.querySelectorAll('.cu-u-row[aria-current]')) other.removeAttribute("aria-current");
+  card.querySelector(".cu-u-row[aria-current]")?.removeAttribute("aria-current");
   row.setAttribute("aria-current", "true");
   showCardPicture(card, row, fetchLocalPreview);
-  setLine(card.querySelector("[data-u-pill]"), row.dataset.pill || "");
-  if (card.dataset.cardKey && row.dataset.uRow) state.cardSelection.set(card.dataset.cardKey, row.dataset.uRow);
+  const pill = card.querySelector("[data-u-pill]");
+  setText(pill, row.dataset.pill);
+  pill.title = row.dataset.pill;
+  state.cardSelection.set(card.dataset.cardKey, row.dataset.uRow);
 }
 
-function setLine(el, text) {
-  if (!el) return;
+// Written only when it changed, so nothing is announced or laid out again.
+function setText(el, text) {
   if (el.textContent !== text) el.textContent = text;
-  el.title = text;
 }
 
 // Delete on a card's version row, as in the Gallery: the first click asks, the ask
@@ -2032,50 +1968,44 @@ function setLine(el, text) {
 const rowAsking = new Map(); // modelPath -> "confirming" | "deleting"
 const rowAskTimers = new Map();
 
-function parseSlot(acts) {
-  try {
-    return JSON.parse(acts?.dataset.slot || "null");
-  } catch {
-    return null;
-  }
-}
+const parseSlot = (acts) => JSON.parse(acts.dataset.slot);
 
-// What a row's slot is drawn with besides its record.
-function rowSlotUi(slot) {
+// What the action slots of every row are drawn with, besides their record.
+function slotUi() {
   return {
     listing: state.fileListing,
     canTrash: state.canTrash,
     archiveSet: Boolean(state.savedArchiveFolder),
     archiveOffline: archiveOffline(),
     drive: archiveDriveLabel(state.savedArchiveFolder),
-    asking: slot?.kind === "file" ? rowAsking.get(slot.path) || "" : "",
     now: Date.now(),
     formatDate: shortDate,
   };
 }
+
+const slotsOnPage = () => [...(state.resultsEl?.querySelectorAll(".cu-u-acts[data-dl-key]") ?? [])];
 
 /* Repaint one row's two action cells from its slot and record, and the row's own state.
    Written only when the markup changed; focus stays in the same cell. */
 const slotScratch = document.createElement("template");
 function paintRowSlot(acts) {
   const slot = parseSlot(acts);
-  if (!slot) return;
-  const record = slot.dlKey ? state.downloads.get(slot.dlKey) : undefined;
-  const ui = rowSlotUi(slot);
-  const html = rowActionsHtml(slot, record, ui, escapeHtml);
-  // Delete's question takes the row's status line (the card's CSS), so the row knows it too.
   const row = acts.closest(".cu-u-row");
+  const record = state.downloads.get(slot.dlKey);
+  const ui = { ...slotUi(), asking: (slot.kind === "file" && rowAsking.get(slot.path)) || "" };
+  // Delete's question takes the row's status line (the card's CSS), so the row knows it too.
   const asking = shownAsking(slot, ui.asking, ui);
-  if (row && row.dataset.asking !== asking) row.dataset.asking = asking;
+  if (row.dataset.asking !== asking) row.dataset.asking = asking;
   // Compared as the page serialises it, so an unchanged slot is never rewritten.
-  slotScratch.innerHTML = html;
-  if (acts.innerHTML !== slotScratch.innerHTML) {
+  slotScratch.innerHTML = rowActionsHtml(slot, record, ui, escapeHtml);
+  const html = slotScratch.innerHTML;
+  if (acts.innerHTML !== html) {
     const active = document.activeElement;
-    const cell = active && acts.contains(active) ? [...acts.children].indexOf(active.closest(".cu-u-cell")) : -1;
+    const cell = acts.contains(active) ? [...acts.children].indexOf(active.closest(".cu-u-cell")) : -1;
     acts.innerHTML = html;
-    if (cell >= 0) (acts.children[cell]?.querySelector("button") || acts.closest(".cu-u-row"))?.focus({ preventScroll: true });
+    if (cell >= 0) (acts.children[cell]?.querySelector("button") || row).focus({ preventScroll: true });
   }
-  paintRowDownload(acts.closest(".cu-u-row"), rowDownloadView(record));
+  paintRowDownload(row, rowDownloadView(record));
 }
 
 function setRowAsking(path, ask) {
@@ -2083,9 +2013,9 @@ function setRowAsking(path, ask) {
   rowAskTimers.delete(path);
   if (ask) rowAsking.set(path, ask);
   else rowAsking.delete(path);
-  for (const acts of state.resultsEl?.querySelectorAll(".cu-u-acts[data-dl-key]") || []) {
+  for (const acts of slotsOnPage()) {
     const slot = parseSlot(acts);
-    if (slot?.kind === "file" && slot.path === path) paintRowSlot(acts);
+    if (slot.kind === "file" && slot.path === path) paintRowSlot(acts);
   }
 }
 
@@ -2139,8 +2069,7 @@ function resultsSignature() {
     state.groupBy, state.thenBy, state.sortOrder, state.matureMode,
     state.showHidden, state.matureHidden,
     [...state.collapsed].sort(),
-    (state.groups || []).map((g) => [g.key, g.models, g.releases,
-      (g.subgroups || []).map((sub) => [sub.key, sub.models, sub.releases])]),
+    state.groups.map((g) => [g.key, g.models, g.releases, g.subgroups.map((sub) => [sub.key, sub.models, sub.releases])]),
     state.resultItems.map(cardSignature),
   ]);
 }
@@ -2156,8 +2085,8 @@ function cardSignature(item) {
 // A card's identity across reloads. A model Civitai never matched has no id, and a helper
 // file shares the id of the model whose listing it is in: the first file stands in.
 function cardKey(item) {
-  const firstPath = item.modelId && !item.helperFile ? "" : String((item.localVersions || [])[0]?.modelPath || "");
-  return `c:${item.modelId ?? ""}|${item.groupPathKey || ""}|${firstPath}`;
+  const path = item.modelId && !item.helperFile ? "" : firstPath(item);
+  return `c:${item.modelId ?? ""}|${item.groupPathKey}|${path}`;
 }
 
 function resultsPageKey() {
@@ -2201,107 +2130,84 @@ function renderResults() {
   state.resultsEl.classList.toggle("cu-quiet", samePage);
 
   syncLocalPreviewCache();
-  if (!state.checkJobId) {
+  const empty = emptyListText();
+  if (empty) {
     state.renderedEntries = null;
-    state.resultsEl.innerHTML = "";
-    appendEmpty("Run Check for Updates to see results.");
-    renderPagination();
-    return;
+    state.resultsEl.innerHTML = `<div class="cu-empty">${escapeHtml(empty)}</div>`;
+  } else {
+    applyResultEntries(resultEntries(), samePage);
   }
-  if (!state.resultItems.length) {
-    const noTypeSelection = Array.isArray(state.filterTypes) && state.facets.modelTypes.length && state.filterTypes.length === 0;
-    const noBaseSelection = Array.isArray(state.filterBases) && state.facets.baseModels.length && state.filterBases.length === 0;
-    if (noTypeSelection || noBaseSelection) {
-      state.renderedEntries = null;
-      state.resultsEl.innerHTML = "";
-      appendEmpty("No filter options selected.");
-      renderPagination();
-      return;
+  renderPagination();
+}
+
+/* What the list says when it has nothing to show, "" when it has. */
+function emptyListText() {
+  if (!state.checkJobId) return "Run Check for Updates to see results.";
+  if (state.resultItems.length) return "";
+  if (nothingTicked()) return "No filter options selected.";
+  // With every band collapsed there are no cards, but the headers are
+  // still the only way to expand them again.
+  if (hasCollapsedBand()) return "";
+  if (state.resultTotal > 0) return "No items on this page.";
+  return state.resultMode === "issues" ? "No issues: every model was matched and checked." : "No updates found.";
+}
+
+/* The list as entries: a key, a signature and a way to build the element.
+   Only entries that are new or changed are built (see applyResultEntries). */
+function resultEntries() {
+  const entries = [];
+  let cards = 0;
+  const addCards = (items) => {
+    for (const item of items) {
+      const index = (cards += 1);
+      entries.push({ key: cardKey(item), sig: cardSignature(item), build: () => buildResultCard(item, index) });
     }
-    // With every band collapsed there are no cards, but the headers are
-    // still the only way to expand them again.
-    if (!hasCollapsedBand()) {
-      const none = state.resultMode === "issues" ? "No issues: every model was matched and checked." : "No updates found.";
-      state.renderedEntries = null;
-      state.resultsEl.innerHTML = "";
-      appendEmpty(state.resultTotal === 0 ? none : "No items on this page.");
-      renderPagination();
-      return;
-    }
-  }
+  };
+  const addBand = (level, band, collapsed, continued) => entries.push({
+    key: `${level}:${band.key}`,
+    sig: JSON.stringify([band.label, band.models, band.releases, collapsed, continued]),
+    build: () => renderBandHead(level === "g" ? "cu-group" : "cu-subgroup", band, collapsed, continued),
+  });
+
+  if (state.groupBy === "none") addCards(state.resultItems);
   // Bands are rendered from the outline rather than from the items, so a
   // collapsed band keeps its header - and with it, the way back.
-  const byPrimary = new Map();
-  for (const item of state.resultItems) {
-    const primaryKey = item.groupPrimaryKey || "";
-    const pathKey = item.groupPathKey || "";
-    if (!byPrimary.has(primaryKey)) byPrimary.set(primaryKey, new Map());
-    const buckets = byPrimary.get(primaryKey);
-    if (!buckets.has(pathKey)) buckets.set(pathKey, []);
-    buckets.get(pathKey).push(item);
-  }
+  else addBands(addBand, addCards);
 
-  // The list as entries: a key, a signature and a way to build the element.
-  // Only entries that are new or changed are built (see applyResultEntries).
-  const entries = [];
-  let cardIndex = 0;
-  const appendCard = (item) => {
-    cardIndex += 1;
-    const index = cardIndex;
-    entries.push({ key: cardKey(item), sig: cardSignature(item), build: () => buildResultCard(item, index) });
-  };
+  const notice = state.matureMode === "hide" ? matureNotice(state.matureHidden) : "";
+  if (notice) entries.push({ key: "note", sig: notice, build: () => renderMatureNotice(notice) });
+  return entries;
+}
 
-  if (state.groupBy === "none") {
-    for (const item of state.resultItems) appendCard(item);
-  } else {
-    let firstBand = true;
-    for (const group of state.groups || []) {
-      const collapsed = state.collapsed.has(group.key);
-      const buckets = byPrimary.get(group.key);
-      const hasCards = Boolean(buckets && buckets.size);
-      const hasCollapsedSub = (group.subgroups || []).some((sub) => state.collapsed.has(sub.key));
-      // A band whose cards all sit on another page is not on this one, unless
-      // it holds a collapsed header that must stay reachable.
-      if (!hasCards && !collapsed && !hasCollapsedSub) continue;
+function addBands(addBand, addCards) {
+  const isCollapsed = (band) => state.collapsed.has(band.key);
+  const cardsOf = (band) => state.resultItems.filter((item) => item.groupPathKey === band.key);
+  let firstBand = true;
+  for (const group of state.groups) {
+    const collapsed = isCollapsed(group);
+    const hasCards = state.resultItems.some((item) => item.groupPrimaryKey === group.key);
+    // A band whose cards all sit on another page is not on this one, unless
+    // it holds a collapsed header that must stay reachable.
+    if (!hasCards && !collapsed && !group.subgroups.some(isCollapsed)) continue;
 
-      const continued = firstBand && hasCards && state.startsMidPrimary;
-      entries.push({
-        key: `g:${group.key}`,
-        sig: JSON.stringify([group.label, group.models, group.releases, collapsed, continued]),
-        build: () => renderGroupHead(group, collapsed, continued),
-      });
-      firstBand = false;
-      if (collapsed) continue;
+    addBand("g", group, collapsed, firstBand && hasCards && state.startsMidPrimary);
+    firstBand = false;
+    if (collapsed) continue;
+    if (state.thenBy === "none") {
+      addCards(cardsOf(group));
+      continue;
+    }
 
-      if (state.thenBy === "none") {
-        for (const item of (buckets && buckets.get(group.key)) || []) appendCard(item);
-        continue;
-      }
-
-      let firstSub = true;
-      for (const sub of group.subgroups || []) {
-        const subCollapsed = state.collapsed.has(sub.key);
-        const list = (buckets && buckets.get(sub.key)) || [];
-        if (!list.length && !subCollapsed) continue;
-        const subContinued = firstSub && list.length > 0 && state.startsMidSecondary;
-        entries.push({
-          key: `s:${sub.key}`,
-          sig: JSON.stringify([sub.label, sub.models, sub.releases, subCollapsed, subContinued]),
-          build: () => renderSubgroupHead(sub, subCollapsed, subContinued),
-        });
-        firstSub = false;
-        if (subCollapsed) continue;
-        for (const item of list) appendCard(item);
-      }
+    let firstSub = true;
+    for (const sub of group.subgroups) {
+      const subCollapsed = isCollapsed(sub);
+      const items = cardsOf(sub);
+      if (!items.length && !subCollapsed) continue;
+      addBand("s", sub, subCollapsed, firstSub && items.length > 0 && state.startsMidSecondary);
+      firstSub = false;
+      if (!subCollapsed) addCards(items);
     }
   }
-
-  const notice = matureNoticeText();
-  if (notice) {
-    entries.push({ key: "note", sig: notice, build: () => renderMatureNotice(notice) });
-  }
-  applyResultEntries(entries, samePage);
-  renderPagination();
 }
 
 /* Replaces an element and, if keyboard focus was on it or inside it, puts focus
@@ -2373,8 +2279,8 @@ function applyResultEntries(entries, inPlace) {
 
 function hasCollapsedBand() {
   if (state.groupBy === "none") return false;
-  return (state.groups || []).some((group) => state.collapsed.has(group.key)
-    || (group.subgroups || []).some((sub) => state.collapsed.has(sub.key)));
+  return state.groups.some((group) => state.collapsed.has(group.key)
+    || group.subgroups.some((sub) => state.collapsed.has(sub.key)));
 }
 
 /* Rename is always there; Updates and Issues need a check to list anything.
@@ -2383,24 +2289,19 @@ function renderViewSwitch() {
   if (!state.viewSwitchEl) return;
   // Issues has no tab without a check; fall back to the tab that stays.
   if (!state.checkJobId && state.resultMode === "issues") state.resultMode = "updates";
-  const counts = state.modeCounts || {};
   // An icon and the count; the tab's name is its tooltip and its accessible name.
-  const tab = (mode, label, hint, withCount = true) => {
-    const selected = state.resultMode === mode ? "true" : "false";
-    return `<button class="cu-view-tab" type="button" role="tab" data-view="${mode}" aria-selected="${selected}" aria-label="${label}" title="${label}: ${hint}">`
-      + `<i class="pi ${VIEW_ICONS[mode]}" aria-hidden="true"></i>${withCount ? `<span class="cu-view-count">${Number(counts[mode] || 0)}</span>` : ""}</button>`;
-  };
-  const galleryCount = state.galleryView?.count?.();
-  counts.gallery = galleryCount;
-  const galleryTab = tab("gallery", "Gallery", "Your LoRAs, ready to add to a prompt", galleryCount != null);
-  const checkTabs = state.checkJobId
-    ? tab("updates", "Updates", "Models with a newer release") + tab("issues", "Issues", "Models Civitai could not match or check")
-    : tab("updates", "Updates", "Run Check for Updates to list newer releases", false);
-  // Rename counts the models with a new name to apply, under the same filters.
-  const renameCount = state.renameView?.count?.();
-  counts.rename = renameCount;
-  const html = galleryTab + checkTabs
-    + tab("rename", "Rename", "Rename your model files after their Civitai releases", renameCount != null);
+  const tab = (mode, label, hint, count) =>
+    `<button class="cu-view-tab" type="button" role="tab" data-view="${mode}" aria-selected="${state.resultMode === mode}" aria-label="${label}" title="${label}: ${hint}">`
+      + `<i class="pi ${VIEW_ICONS[mode]}" aria-hidden="true"></i>${count == null ? "" : `<span class="cu-view-count">${count}</span>`}</button>`;
+  const { updates, issues } = state.modeCounts;
+  const html = [
+    tab("gallery", "Gallery", "Your LoRAs, ready to add to a prompt", state.galleryView?.count()),
+    ...(state.checkJobId
+      ? [tab("updates", "Updates", "Models with a newer release", updates), tab("issues", "Issues", "Models Civitai could not match or check", issues)]
+      : [tab("updates", "Updates", "Run Check for Updates to list newer releases")]),
+    // Rename counts the models with a new name to apply, under the same filters.
+    tab("rename", "Rename", "Rename your model files after their Civitai releases", state.renameView?.count()),
+  ].join("");
   // Drawn only when it changed, and focus goes back to the tab that had it.
   const el = state.viewSwitchEl;
   if (el.dataset.sig === html) return;
@@ -2418,18 +2319,16 @@ function applyResultMode() {
   const scroller = state.rootEl?.isConnected ? findScroller(state.rootEl, getComputedStyle) : null;
   if (scroller && state.shownMode) state.scrollMemory.save(state.shownMode, scroller.scrollTop);
   state.shownMode = mode;
-  const rename = mode === "rename";
-  const gallery = mode === "gallery";
-  if (state.galleryTabEl) state.galleryTabEl.style.display = gallery ? "" : "none";
-  if (state.renameTabEl) state.renameTabEl.style.display = rename ? "" : "none";
-  if (state.updatesPaneEl) state.updatesPaneEl.style.display = rename || gallery ? "none" : "";
+  state.galleryTabEl.style.display = mode === "gallery" ? "" : "none";
+  state.renameTabEl.style.display = mode === "rename" ? "" : "none";
+  state.updatesPaneEl.style.display = showsResults() ? "" : "none";
   // A menu left open in a tab that is no longer shown would reappear with it.
   for (const wiring of Object.values(state.toolbarWiring)) wiring.close();
   renderViewSwitch();
   // A running check shows on its button here, in the pill elsewhere.
   paintStatus();
-  if (rename && state.renameView) state.renameView.refresh();
-  if (gallery) showGallery();
+  if (mode === "rename") state.renameView.refresh();
+  if (mode === "gallery") showGallery();
   restoreScroll(mode);
 }
 
@@ -2447,8 +2346,7 @@ function restoreScroll(mode) {
 async function loadModelStats() {
   try {
     const data = await getJson("/warp-studio/updater/model-stats");
-    const next = new Map(Object.entries(data?.stats || {}));
-    state.modelStats = next;
+    state.modelStats = new Map(Object.entries(data?.stats || {}));
     // Every card shows the numbers, and the categories come with them.
     if (state.galleryLoaded) state.galleryView?.rerender();
   } catch {
@@ -2458,7 +2356,6 @@ async function loadModelStats() {
 
 function showGallery() {
   const view = state.galleryView;
-  if (!view) return;
   if (!state.galleryLoaded) {
     state.galleryLoaded = true;
     loadModelStats();
@@ -2493,7 +2390,6 @@ function openedGallery(request) {
     ?? (request?.nodeId == null ? null : promptNodesOf(app).find((n) => String(n.id) === String(request.nodeId)));
   if (node) noteUsed(node);
   const view = state.galleryView;
-  if (!view) return;
   view.updateTarget().then(() => {
     if (state.galleryView === view) view.render(); // opened on purpose: bands follow the target
   }).catch(() => {});
@@ -2584,6 +2480,9 @@ async function loadDownloads() {
   return data.jobId || null;
 }
 
+const doneDownloads = () =>
+  new Set([...state.downloads.values()].filter((r) => r.state === "done").map((r) => r.id));
+
 /* While a request waits behind another job or downloads, the records are read
    every second: a waiting card then shows what it waits for, and the job bar
    binds to the download job when it starts. A bound download job's own poll
@@ -2591,7 +2490,7 @@ async function loadDownloads() {
 function watchDownloads() {
   const busy = [...state.downloads.values()].some((r) => r.state === "waiting" || r.state === "downloading");
   if (!busy) {
-    if (state.downloadWatch) clearInterval(state.downloadWatch);
+    clearInterval(state.downloadWatch);
     state.downloadWatch = null;
     return;
   }
@@ -2602,12 +2501,12 @@ function watchDownloads() {
     if (state.currentJobType === MODEL_DOWNLOAD_JOB && state.pollTimer) return;
     inFlight = true;
     try {
-      const wasDone = new Set([...state.downloads.values()].filter((r) => r.state === "done").map((r) => r.id));
+      const wasDone = doneDownloads();
       const jobId = await loadDownloads();
       paintDownloads();
       if (jobId && !state.currentJobId) {
         attachToRunningJob({ jobId, type: MODEL_DOWNLOAD_JOB, status: "running" });
-      } else if ([...state.downloads.values()].some((r) => r.state === "done" && !wasDone.has(r.id))) {
+      } else if ([...doneDownloads()].some((id) => !wasDone.has(id))) {
         await refreshAfterAction();
       }
     } catch {
@@ -2621,8 +2520,8 @@ function watchDownloads() {
 // Paint each card row's action slot in place: only what changed is written, so nothing jumps.
 // /downloads may answer after the cards were drawn, so the Recycle Bin is asked each time.
 function paintDownloads() {
-  for (const acts of state.resultsEl?.querySelectorAll(".cu-u-acts[data-dl-key]") || []) paintRowSlot(acts);
-  state.galleryView?.paintDownloads?.();
+  slotsOnPage().forEach(paintRowSlot);
+  state.galleryView?.paintDownloads();
   state.newModelBox?.paint();
   tellNewModels();
 }
@@ -2630,17 +2529,14 @@ function paintDownloads() {
 // The row's own state and, for a failure or a warning, the reason in place of the
 // version name. Attributes and text only, so the row never changes size.
 function paintRowDownload(row, view) {
-  if (!row) return;
   if (row.dataset.dlState !== view.state) row.dataset.dlState = view.state;
   const warned = view.warning ? "1" : "0";
   if (row.dataset.dlWarn !== warned) row.dataset.dlWarn = warned;
   const fail = row.querySelector(".cu-u-fail");
-  if (fail) {
-    const text = view.failure || view.warning;
-    if (fail.textContent !== text) fail.textContent = text;
-    if (text) fail.title = text;
-    else fail.removeAttribute("title");
-  }
+  const text = view.failure || view.warning;
+  setText(fail, text);
+  if (text) fail.title = text;
+  else fail.removeAttribute("title");
 }
 
 // The server's answer to a queued request: its record, and the job that does it.
@@ -2685,7 +2581,7 @@ async function onReleaseDownload(acts, slot) {
   if (state.fileListing.has(slot.dlKey)) return;
   state.fileListing.add(slot.dlKey);
   paintSlotsOf(slot.dlKey);
-  let listing = null;
+  let listing;
   try {
     const query = new URLSearchParams({
       jobId: state.checkJobId || "",
@@ -2694,11 +2590,10 @@ async function onReleaseDownload(acts, slot) {
     });
     listing = await getJson(`/warp-studio/updater/release-files?${query}`);
   } catch {
-    listing = null;
-  } finally {
-    state.fileListing.delete(slot.dlKey);
-    paintSlotsOf(slot.dlKey);
+    // as from a server without the list
   }
+  state.fileListing.delete(slot.dlKey);
+  paintSlotsOf(slot.dlKey);
   const files = Array.isArray(listing?.files) ? listing.files : [];
   if (files.length <= 1) {
     await startDownload(payload, slot.dlKey);
@@ -2707,19 +2602,14 @@ async function onReleaseDownload(acts, slot) {
   // The row may have been redrawn meanwhile: its slot is found again by its key. A row gone
   // from the page (another page, a new check) or hidden (another tab, the panel closed) picks
   // nothing: Download asks again.
-  const now = acts.isConnected
-    ? acts
-    : state.resultsEl?.querySelector(`.cu-u-acts[data-dl-key="${CSS.escape(slot.dlKey)}"]`);
+  const now = acts.isConnected ? acts : slotsOnPage().find((el) => el.dataset.dlKey === slot.dlKey);
   if (!now?.getClientRects().length) return;
-  openFileMenu(now.querySelector('[data-dl-action="download"]') || now, listing, (fileId) =>
-    startDownload({ ...payload, fileId }, slot.dlKey), escapeHtml,
-  );
+  const button = now.querySelector('[data-dl-action="download"]') || now;
+  openFileMenu(button, listing, (fileId) => startDownload({ ...payload, fileId }, slot.dlKey), escapeHtml);
 }
 
 function paintSlotsOf(dlKey) {
-  for (const acts of state.resultsEl?.querySelectorAll(".cu-u-acts[data-dl-key]") || []) {
-    if (acts.dataset.dlKey === dlKey) paintRowSlot(acts);
-  }
+  slotsOnPage().filter((acts) => acts.dataset.dlKey === dlKey).forEach(paintRowSlot);
 }
 
 // Archive and Unarchive: payload = { jobId, path, to: "archive" | "drive" }.
@@ -2760,7 +2650,7 @@ async function refreshAfterAction() {
 function setNamingModels(list, weak) {
   state.weakNamingModels = Array.isArray(weak) ? weak.map(String) : [];
   const names = Array.isArray(list) ? list.map(String) : [];
-  const current = String(getSetting(SETTINGS.namingModel, "") || "");
+  const current = namingModelSetting();
   if (current && !names.includes(current)) names.push(current);
   state.namingModels = names;
 }
@@ -2786,36 +2676,19 @@ function countLabel(models, releases) {
   return `${models} ${modelWord} \u00b7 <b>${releases} new</b>`;
 }
 
-function renderGroupHead(group, collapsed, continued) {
+/* A band's head (`name` is cu-group) or that of a band inside one (cu-subgroup). */
+function renderBandHead(name, band, collapsed, continued) {
   const wrap = document.createElement("div");
-  wrap.className = "cu-group-head-wrap";
+  wrap.className = `${name}-head-wrap`;
   wrap.innerHTML = `
-    <button class="cu-group-head" data-group-key="${escapeHtml(group.key)}"
-            data-collapsed="${collapsed ? "true" : "false"}" aria-expanded="${collapsed ? "false" : "true"}">
+    <button class="${name}-head" data-group-key="${escapeHtml(band.key)}"
+            data-collapsed="${collapsed}" aria-expanded="${!collapsed}">
       <span class="cu-group-caret" aria-hidden="true">\u25be</span>
-      <span class="cu-group-name">${escapeHtml(group.label || "Ungrouped")}</span>
+      <span class="${name}-name">${escapeHtml(band.label)}</span>
       ${continued ? '<span class="cu-group-cont">cont.</span>' : ""}
-      <span class="cu-group-count">${countLabel(group.models, group.releases)}</span>
+      <span class="${name}-count">${countLabel(band.models, band.releases)}</span>
     </button>`;
   return wrap;
-}
-
-function renderSubgroupHead(sub, collapsed, continued) {
-  const wrap = document.createElement("div");
-  wrap.className = "cu-subgroup-head-wrap";
-  wrap.innerHTML = `
-    <button class="cu-subgroup-head" data-group-key="${escapeHtml(sub.key)}"
-            data-collapsed="${collapsed ? "true" : "false"}" aria-expanded="${collapsed ? "false" : "true"}">
-      <span class="cu-group-caret" aria-hidden="true">\u25be</span>
-      <span class="cu-subgroup-name">${escapeHtml(sub.label || "Unknown")}</span>
-      ${continued ? '<span class="cu-group-cont">cont.</span>' : ""}
-      <span class="cu-subgroup-count">${countLabel(sub.models, sub.releases)}</span>
-    </button>`;
-  return wrap;
-}
-
-function matureNoticeText() {
-  return state.matureMode === "hide" ? matureNotice(state.matureHidden) : "";
 }
 
 function renderMatureNotice(text) {
@@ -2823,11 +2696,6 @@ function renderMatureNotice(text) {
   note.className = "cu-mature-note";
   note.textContent = text;
   return note;
-}
-
-/* Group, Then, Sort and Per page live in the Sort menu; this brings the toolbar's label up to date. */
-function renderArrange() {
-  renderToolbars();
 }
 
 function onMatureModeChanged() {
@@ -2855,9 +2723,7 @@ function setLoading(kind, on) {
    spelling shows those LoRAs too, so a gallery base the others already name is not
    listed twice. */
 function mergedFacets() {
-  const check = state.checkFacets || {};
-  const rename = state.renameFacets || {};
-  const gallery = state.galleryFacets || {};
+  const { checkFacets: check, renameFacets: rename, galleryFacets: gallery } = state;
   const union = (...lists) => [...new Set(lists.flatMap((list) => list || []))].sort();
   const others = union(check.baseModels, rename.baseModels);
   return {
@@ -2867,28 +2733,28 @@ function mergedFacets() {
 }
 
 function onGalleryFacets(facets) {
-  state.galleryFacets = {
-    modelTypes: Array.isArray(facets?.modelTypes) ? facets.modelTypes : [],
-    baseModels: Array.isArray(facets?.baseModels) ? facets.baseModels : [],
-    baseSpellings: facets?.baseSpellings && typeof facets.baseSpellings === "object" ? facets.baseSpellings : {},
-    categories: Array.isArray(facets?.categories) ? facets.categories : [],
-  };
-  applyFacets(mergedFacets());
-  renderFilters();
+  state.galleryFacets = facets;
+  refreshFacets();
 }
 
 function onRenameFacets(facets) {
-  state.renameFacets = {
-    modelTypes: Array.isArray(facets?.modelTypes) ? facets.modelTypes : [],
-    baseModels: Array.isArray(facets?.baseModels) ? facets.baseModels : [],
-  };
-  applyFacets(mergedFacets());
+  state.renameFacets = facets;
+  refreshFacets();
+}
+
+/* A view brought new filter options: the menus offer them, and what is ticked follows. */
+function refreshFacets() {
+  const before = state.facets;
+  const next = mergedFacets();
+  carryAllSelectionForward("filterTypes", before.modelTypes, next.modelTypes);
+  carryAllSelectionForward("filterBases", before.baseModels, next.baseModels);
+  state.facets = next;
   renderFilters();
 }
 
 /* The Rename and Gallery views' filter: null for a menu that shows everything. */
 function sharedFilter() {
-  const pick = (selection, options) => (selection === null || selectsAll(selection, options) ? null : [...(selection || [])]);
+  const pick = (selection, options) => (selection === null || selectsAll(selection, options) ? null : [...selection]);
   return { types: pick(state.filterTypes, state.facets.modelTypes), bases: pick(state.filterBases, state.facets.baseModels) };
 }
 
@@ -2898,8 +2764,8 @@ async function onFiltersChanged({ find = "" } = {}) {
   // The Rename list (and so its tab count) follows the filters even while hidden.
   state.renameView?.render();
   if (state.galleryLoaded) state.galleryView?.render();
-  if (state.resultMode === "rename" || state.resultMode === "gallery") await loadModeCounts();
-  else await loadResultPage(true, { find });
+  if (showsResults()) await loadResultPage(true, { find });
+  else await loadModeCounts();
 }
 
 /* The Updates and Issues counts under the filters, while Rename is shown. */
@@ -2910,18 +2776,13 @@ async function loadModeCounts() {
   const seq = ++modeCountsSeq;
   const query = new URLSearchParams({
     offset: "0", limit: "1", mode: "updates",
-    showHidden: state.showHidden ? "1" : "0", mature: state.matureMode || "show",
+    showHidden: state.showHidden ? "1" : "0", mature: state.matureMode,
   });
   for (const [key, value] of filterParams()) query.append(key, value);
   try {
-    const data = await getJson(`/warp-studio/updater/jobs/${state.checkJobId}/items?${query.toString()}`);
+    const data = await getJson(`/warp-studio/updater/jobs/${state.checkJobId}/items?${query}`);
     if (seq !== modeCountsSeq) return;
-    if (data.modeCounts) state.modeCounts = data.modeCounts;
-    if (data.facets) {
-      state.checkFacets = data.facets;
-      applyFacets(mergedFacets());
-      renderFilters();
-    }
+    takeCounts(data);
   } catch {
     // the counts stay as they were
   }
@@ -2934,24 +2795,9 @@ function renderFilters() {
   renderToolbars();
 }
 
-function applyFacets(nextFacets) {
-  const previous = state.facets || { modelTypes: [], baseModels: [] };
-  const normalized = {
-    modelTypes: Array.isArray(nextFacets?.modelTypes) ? nextFacets.modelTypes : [],
-    baseModels: Array.isArray(nextFacets?.baseModels) ? nextFacets.baseModels : [],
-  };
-
-  carryAllSelectionForward("filterTypes", previous.modelTypes || [], normalized.modelTypes);
-  carryAllSelectionForward("filterBases", previous.baseModels || [], normalized.baseModels);
-  state.facets = normalized;
-}
-
+/* A menu with everything ticked keeps everything ticked when its options change. */
 function carryAllSelectionForward(selectionKey, previousOptions, nextOptions) {
-  if (state[selectionKey] === null || !previousOptions.length || !nextOptions.length) return;
-
-  const selected = state[selectionKey] || [];
-  const hadAllPreviousOptions = previousOptions.every((value) => selected.includes(value));
-  if (hadAllPreviousOptions) {
+  if (nextOptions.length && selectsAll(state[selectionKey], previousOptions)) {
     state[selectionKey] = [...nextOptions];
   }
 }
@@ -2974,18 +2820,16 @@ function selectsAll(selection, options) {
 }
 
 function syncFacetSelection(selectionKey, facetKey) {
-  const available = state.facets[facetKey] || [];
-  const current = state[selectionKey] || [];
+  const available = state.facets[facetKey];
+  const current = state[selectionKey];
   if (!available.length) {
     state[selectionKey] = null;
-    return;
-  }
-  if (state[selectionKey] === null) {
+  } else if (current === null) {
     state[selectionKey] = [...available];
-    return;
+  } else {
+    const kept = current.filter((value) => available.includes(value));
+    state[selectionKey] = current.length > 0 && kept.length === 0 ? [...available] : kept;
   }
-  const next = current.filter((value) => available.includes(value));
-  state[selectionKey] = current.length > 0 && next.length === 0 ? [...available] : next;
 }
 
 async function toggleArchivedUpdate(modelId, versionId, restore) {
@@ -2999,44 +2843,26 @@ async function toggleArchivedUpdate(modelId, versionId, restore) {
 }
 
 function renderPagination() {
-  if (!state.pageInfoEl || !state.prevEl || !state.nextEl) return;
-  const total = Math.max(0, state.resultTotal);
-  const size = Math.max(1, state.pageSize);
-  const page = total === 0 ? 1 : Math.floor(state.resultOffset / size) + 1;
-  const pages = Math.max(1, Math.ceil(total / size));
-  state.pageInfoEl.textContent = `${page} / ${pages}`;
-  state.prevEl.disabled = state.resultOffset <= 0;
-  state.nextEl.disabled = state.resultOffset + size >= total;
-}
-
-function appendEmpty(text) {
-  const el = document.createElement("div");
-  el.className = "cu-empty";
-  el.textContent = text;
-  state.resultsEl.appendChild(el);
+  const { resultTotal: total, resultOffset: offset, pageSize: size } = state;
+  state.pageInfoEl.textContent = `${Math.floor(offset / size) + 1} / ${Math.max(1, Math.ceil(total / size))}`;
+  state.prevEl.disabled = offset <= 0;
+  state.nextEl.disabled = offset + size >= total;
 }
 
 function renderRoots() {
-  if (!state.rootsSummaryEl || !state.rootsDetailsEl || !state.rootEl) return;
-  const counts = MODEL_TYPES.map((t) => `${t}: ${(state.roots[t] || []).length}`);
-  state.rootsSummaryEl.textContent = counts.join(" \u00b7 ");
-  const toggle = state.rootEl.querySelector("#cu-roots-toggle");
-  if (toggle) toggle.textContent = state.rootsExpanded ? "Hide" : "Show";
+  const roots = (type) => state.roots[type] || [];
+  state.rootsSummaryEl.textContent = MODEL_TYPES.map((type) => `${type}: ${roots(type).length}`).join(" \u00b7 ");
+  state.rootEl.querySelector("#cu-roots-toggle").textContent = state.rootsExpanded ? "Hide" : "Show";
   state.rootsDetailsEl.style.display = state.rootsExpanded ? "block" : "none";
-  state.rootsDetailsEl.innerHTML = "";
-  for (const type of MODEL_TYPES) {
-    const row = document.createElement("div");
-    row.className = "cu-root-row";
-    const items = state.roots[type] || [];
-    row.innerHTML = `<span class="cu-root-type">${type}</span><span>${escapeHtml(items.length ? items.join("\n") : "(none)").replaceAll("\n", "<br>")}</span>`;
-    state.rootsDetailsEl.appendChild(row);
-  }
+  state.rootsDetailsEl.innerHTML = MODEL_TYPES.map((type) => {
+    const paths = roots(type).map((path) => escapeHtml(path)).join("<br>") || "(none)";
+    return `<div class="cu-root-row"><span class="cu-root-type">${type}</span><span>${paths}</span></div>`;
+  }).join("");
 }
 
 function updateControlButtons() {
-  if (!state.pauseEl || !state.stopEl || !state.jobControlsEl) return;
-  const active = Boolean(state.currentJobId);
-  const paused = active && state.currentJobStatus === "paused";
+  if (!state.pauseEl) return;
+  const paused = state.currentJobStatus === "paused";
   const label = paused ? "Resume" : "Pause";
   const glyph = paused ? "pi-play" : "pi-pause";
   if (!state.pauseEl.querySelector(`.${glyph}`)) {
@@ -3048,10 +2874,6 @@ function updateControlButtons() {
   state.pauseEl.style.display =
     state.currentJobType === "naming-model-download" || state.currentJobType === MODEL_DOWNLOAD_JOB ? "none" : "";
   paintStatus();
-}
-
-function selectedTypes() {
-  return [...state.scopeTypes];
 }
 
 function resetEta() {
@@ -3097,7 +2919,7 @@ function etaSecondsRemaining(current, total) {
 }
 
 function formatEta(seconds) {
-  if (seconds === null) return "";
+  if (seconds === null) return "estimating\u2026";
   const s = Math.round(seconds);
   if (s < 10) return "finishing up";
   if (s < 60) return `~${s}s left`;
@@ -3109,35 +2931,28 @@ function formatEta(seconds) {
 }
 
 function updateProgress(current, total, visible) {
-  if (!state.progressFillEl || !state.progressTextEl) return;
+  if (!state.progressFillEl) return;
   if (state.progressOn && !visible) {
     // The job's result stays out for a few seconds, then the pill goes.
     state.flashUntil = Date.now() + STATUS_FLASH_MS;
     clearTimeout(state.flashTimer);
     state.flashTimer = setTimeout(paintStatus, STATUS_FLASH_MS + 50);
   }
-  state.progressOn = Boolean(visible);
+  state.progressOn = visible;
   paintStatus();
   const safeTotal = Math.max(0, Number(total || 0));
   const safeCurrent = Math.max(0, Number(current || 0));
   const pct = safeTotal > 0 ? Math.min(100, Math.round((safeCurrent / safeTotal) * 100)) : 0;
   state.progressFillEl.style.strokeDashoffset = String(RING_LENGTH * (1 - pct / 100));
-  state.progressWrapEl?.classList.toggle("is-spin", Boolean(visible) && safeTotal <= 0);
+  state.progressWrapEl.classList.toggle("is-spin", visible && safeTotal <= 0);
   state.progressTextEl.textContent = safeTotal > 0 ? `${pct}%` : "";
+  state.progressEtaEl.textContent = visible && safeTotal > 0 ? etaText(safeCurrent, safeTotal) : "";
+}
 
-  if (!state.progressEtaEl) return;
-  if (!visible || safeTotal <= 0) {
-    state.progressEtaEl.textContent = "";
-  } else if (state.currentJobStatus === "paused") {
-    state.progressEtaEl.textContent = "paused";
-  } else {
-    if (state.currentJobType === MODEL_DOWNLOAD_JOB) {
-      state.progressEtaEl.textContent = "";
-      return;
-    }
-    const remaining = etaSecondsRemaining(safeCurrent, safeTotal);
-    state.progressEtaEl.textContent = remaining === null ? "estimating\u2026" : formatEta(remaining);
-  }
+function etaText(current, total) {
+  if (state.currentJobStatus === "paused") return "paused";
+  if (state.currentJobType === MODEL_DOWNLOAD_JOB) return "";
+  return formatEta(etaSecondsRemaining(current, total));
 }
 
 /* The floating status pill: a running job's text and progress; when it ends, its
@@ -3150,38 +2965,31 @@ function setStatus(message, level = "info") {
 }
 
 function paintStatus() {
+  if (!state.rootEl) return;
   // A check shows on its button, when the button is on screen (Updates and Issues).
   const checkJob = (state.currentJobId ? state.currentJobType : state.lastJobType) === "check-updates";
-  const buttonInView = state.resultMode === "updates" || state.resultMode === "issues";
   const view = statusRowView({
     running: state.progressOn,
     jobText: state.jobText,
     errorText: state.errorText,
-    flash: Date.now() < (state.flashUntil || 0),
-    onButton: checkJob && buttonInView,
+    flash: Date.now() < state.flashUntil,
+    onButton: checkJob && showsResults(),
   });
   paintCheckButton();
-  const setText = (el, text) => {
-    if (el && el.textContent !== text) el.textContent = text;
-  };
-  if (state.jobTextEl) {
-    setText(state.jobTextEl, view.text);
-    state.jobTextEl.title = view.text;
-    state.jobTextEl.classList.toggle("is-error", view.level === "error");
-  }
+  setText(state.jobTextEl, view.text);
+  state.jobTextEl.title = view.text;
+  state.jobTextEl.classList.toggle("is-error", view.level === "error");
   // Screen readers get the error from the alert region, which takes no room.
   setText(state.statusEl, state.errorText);
-  state.jobBarEl?.classList.toggle("is-hidden", !view.visible);
+  state.jobBarEl.classList.toggle("is-hidden", !view.visible);
   // Parts come and go inside the floating pill only: the list never moves.
-  const show = (el, on) => {
-    if (el) el.classList.toggle("is-off", !on);
-  };
+  const show = (el, on) => el.classList.toggle("is-off", !on);
   show(state.progressWrapEl, view.progress);
   show(state.progressTextEl, view.progress);
   show(state.progressEtaEl, view.progress);
   show(state.jobControlsEl, view.controls);
-  show(state.rootEl?.querySelector("#cu-dismiss"), view.dismiss);
-  if (state.jobControlsEl) state.jobControlsEl.inert = !view.controls;
+  show(state.rootEl.querySelector("#cu-dismiss"), view.dismiss);
+  state.jobControlsEl.inert = !view.controls;
 }
 
 function clearError() {
@@ -3235,8 +3043,8 @@ async function hydrateSettingsFromBackend() {
 
 function scheduleSettingsSync(immediate = false) {
   if (state.suspendSettingsSync) return;
-  if (state.settingsSyncTimer) clearTimeout(state.settingsSyncTimer);
-  state.settingsSyncTimer = setTimeout(() => syncSettingsToBackend(), immediate ? 0 : 300);
+  clearTimeout(state.settingsSyncTimer);
+  state.settingsSyncTimer = setTimeout(syncSettingsToBackend, immediate ? 0 : 300);
 }
 
 /* One save at a time: a request that arrives mid-save runs once more when it settles,
@@ -3313,21 +3121,14 @@ function onSettingsSaved(payload, data) {
 }
 
 function capitalize(str) {
-  if (!str) return "";
   return str.charAt(0).toUpperCase() + str.slice(1);
 }
 
 function shortDate(isoString) {
   if (!isoString) return "";
-  try {
-    const d = new Date(isoString);
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
-  } catch {
-    return "";
-  }
+  const date = new Date(isoString);
+  const two = (number) => String(number).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
 }
 
 function timeAgo(isoString) {
@@ -3444,16 +3245,12 @@ async function postJson(path, payload, signal) {
   return response.json();
 }
 
-function revokeLocalPreviews(urls) {
-  for (const url of urls) URL.revokeObjectURL(url);
-  urls.clear();
-}
-
 // The shared previews belong to one job's results: drop them when it changes
 // (or the results are cleared), so a poll's re-render reuses them instead.
 function syncLocalPreviewCache() {
   if (state.localPreviewJobId === state.checkJobId) return;
-  revokeLocalPreviews(state.localPreviewUrls);
+  for (const url of state.localPreviewUrls) URL.revokeObjectURL(url);
+  state.localPreviewUrls.clear();
   state.localPreviewCache.clear();
   state.localPreviewJobId = state.checkJobId;
 }
