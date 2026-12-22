@@ -33,7 +33,7 @@ const stringOr = (v, fallback) => (typeof v === "string" ? v : fallback);
 const numberOrNull = (v) => (Number.isFinite(v) ? v : null);
 const stampOf = (v) => (Number.isFinite(v) || isId(v) ? v : 0);
 const idOrNull = (v) => (isId(v) ? v : null);
-const LORA_SCOPES = ["off", "list", "all"];
+export const LORA_SCOPES = ["off", "list", "all"];
 
 function normalizeImages(raw) {
   if (!Array.isArray(raw)) return [];
@@ -437,6 +437,10 @@ export function systemPromptOf(chat, version) {
   return key ? (chat.systemPrompts?.[key] ?? null) : null;
 }
 
+export function versionOf(chat, id) {
+  return chat.versions.find((v) => v.id === id) ?? null;
+}
+
 /** Has anything been made from this version? */
 export function hasFollowUps(chat, id) {
   return chat.versions.some((v) => v.baseId === id);
@@ -448,7 +452,7 @@ export function hasFollowUps(chat, id) {
  * itself. It has not been sent anywhere yet. Null when that version is gone.
  */
 export function replaceVersion(chat, id, { now, text, ...fields }) {
-  const version = chat.versions.find((v) => v.id === id);
+  const version = versionOf(chat, id);
   if (!version) return null;
   Object.assign(version, { text, ...writtenFields(fields), sentAt: null });
   chat.systemPrompts = usedSystemPrompts(chat.systemPrompts, chat.versions);
@@ -651,7 +655,7 @@ function gist(version) {
 export function startOptions(chat, targetLabel, base = null) {
   const value = startValue(chat, base);
   const newest = chat.versions.at(-1);
-  const version = chat.versions.find((v) => v.id === value) ?? newest;
+  const version = versionOf(chat, value) ?? newest;
   return [
     ...(version
       ? [
@@ -676,7 +680,7 @@ export function startValue(chat, base) {
 /** How a version says where it came from. */
 export function originLabel(chat, version) {
   if (version.kind === KIND_NODE) return `from ${version.source || "the node"}`;
-  const base = chat.versions.find((v) => v.id === version.baseId);
+  const base = versionOf(chat, version.baseId);
   if (version.kind === KIND_HAND) {
     if (!base) return "edited by hand";
     return `hand edit of v${base.n}${version.editedIn === "node" ? ", in the node" : ""}`;
