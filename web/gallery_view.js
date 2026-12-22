@@ -149,7 +149,7 @@ export function cardHtml(model, ui, escapeHtml) {
     `<div class="cu-g-card" data-g-key="${esc(model.card)}"${marked}${blurred}${model.missing ? " data-missing" : ""}>` +
     `<div class="cu-g-pick" title="${esc(model.stem)}">` +
     `<span class="cu-g-thumb">${thumb}</span>` +
-    `<span class="cu-g-pills"><span class="cu-g-pill">${esc(`${model.typeLabel} | ${model.base}${more}`)}</span></span>` +
+    `<span class="cu-g-pills"><span class="cu-g-pill"><span class="cu-g-ptype">${esc(model.typeLabel)} | </span>${esc(model.base)}${more}</span></span>` +
     `<span class="cu-g-info">` +
     `<span class="cu-g-by">${avatarHtml(model, esc)}<span class="cu-g-creator">${esc(model.creator)}</span>${badge}</span>` +
     `<span class="cu-g-title">${esc(model.title)}${suffix}</span>` +

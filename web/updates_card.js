@@ -735,8 +735,8 @@ export const UPDATES_CARD_CSS = `
       --cu-seam: #2e2e36;
       --cu-seam-strong: #40404b;
       --cu-bone: #eceae4;
-      --cu-ash: #96939c;
-      --cu-dust: #6a6772;
+      --cu-ash: #a9a6b0;
+      --cu-dust: #8b8894;
       --cu-moss: #93b578;
       --cu-mono: "IBM Plex Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
       --cu-body: "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -822,7 +822,7 @@ export const UPDATES_CARD_CSS = `
       background: rgba(19, 19, 22, 0.72);
       color: var(--cu-red-soft);
       font-family: var(--cu-mono);
-      font-size: 9.5px;
+      font-size: 10px;
       line-height: 22px;
       white-space: nowrap;
       overflow: hidden;
@@ -870,7 +870,7 @@ export const UPDATES_CARD_CSS = `
       white-space: nowrap;
       text-overflow: ellipsis;
       font-family: var(--cu-mono);
-      font-size: 9px;
+      font-size: 10px;
       line-height: 13px;
       color: var(--cu-dust);
     }
@@ -915,7 +915,7 @@ export const UPDATES_CARD_CSS = `
       white-space: nowrap;
       text-overflow: ellipsis;
       font-family: var(--cu-mono);
-      font-size: 9px;
+      font-size: 10px;
       line-height: 13px;
       color: var(--cu-red);
     }
@@ -1093,5 +1093,32 @@ export const UPDATES_CARD_CSS = `
     .cu-item[data-mature="blur"] .cu-u-tn video {
       filter: blur(10px) saturate(0.6);
       transform: scale(1.06);
+    }
+
+    /* A narrow sidebar keeps the names and the buttons: no thumbnail per row, no date. */
+    @container cu-root (max-width: 380px) {
+      .cu-item.cu-u-card {
+        grid-template-columns: 38% minmax(0, 1fr);
+        column-gap: 6px;
+      }
+
+      .cu-u-row {
+        grid-template-columns: 8px minmax(0, 1fr) 52px;
+      }
+
+      .cu-u-tw {
+        width: 7px;
+        height: 7px;
+      }
+
+      .cu-u-tw .cu-u-dot {
+        right: 0;
+        bottom: 0;
+      }
+
+      .cu-u-tn,
+      .cu-u-date {
+        display: none;
+      }
     }
 `;

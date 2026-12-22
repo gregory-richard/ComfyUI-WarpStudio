@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { canEditName, cardIdOf, flagInfo, folderMoveText, folderMoves, foundLink, isFound, keepUnticked, listsFlags, modelCards, perFileUnticked, reasonText, sectionOf, tagChoiceText, tagPayload } from "../../web/rename_core.js";
+import { baseCodeEntries, canEditName, cardIdOf, flagInfo, folderMoveText, folderMoves, foundLink, isFound, keepUnticked, listsFlags, modelCards, perFileUnticked, reasonText, sectionOf, tagChoiceText, tagPayload } from "../../web/rename_core.js";
 import { namingModelChoices, recoverMarkup } from "../../web/rename_view.js";
 
 const row = (key, folder, oldStem, newStem) => ({
@@ -77,10 +77,22 @@ test("folderMoves counts the files Apply moves: the ticked ones", () => {
     { from: "L\\zit", to: "L\\z-image-turbo", files: 3, moving: 1 },
     { from: "L\\pony", to: "L\\pony-v6", files: 1, moving: 1 },
   ]);
-  assert.equal(folderMoveText(moves[0]), "L\\zit \u2192 L\\z-image-turbo \u00b7 1 of 3 files");
-  assert.equal(folderMoveText(moves[1]), "L\\pony \u2192 L\\pony-v6 \u00b7 1 file");
+  assert.equal(folderMoveText(moves[0]), "zit \u2192 z-image-turbo \u00b7 1 of 3 files");
+  assert.equal(folderMoveText(moves[1]), "pony \u2192 pony-v6 \u00b7 1 file");
   assert.equal(folderMoveText({ from: "x", to: "y", files: 137, moving: 120 }), "x \u2192 y \u00b7 120 of 137 files");
   assert.equal(folderMoveText({ from: "x", to: "y", files: 2, moving: 0 }), "x \u2192 y \u00b7 0 of 2 files");
+});
+
+test("folderMoveText names only the folders that differ, at least one of each path", () => {
+  const text = (from, to) => folderMoveText({ from, to, files: 1, moving: 1 });
+  assert.equal(text("E:\\models\\loras\\zit\\style", "E:\\models\\loras\\z-image\\style"), "zit\\style \u2192 z-image\\style \u00b7 1 file");
+  assert.equal(text("/models/loras", "/models/loras/pony"), "loras \u2192 loras/pony \u00b7 1 file");
+  assert.equal(text("D:\\loras\\zit", "E:\\loras\\zit"), "D:\\loras\\zit \u2192 E:\\loras\\zit \u00b7 1 file");
+});
+
+test("a base without a tag has an empty code, not the word null", () => {
+  const entries = baseCodeEntries({ "Brand New 1": null, Pony: "pony" }, []);
+  assert.deepEqual(entries.map((entry) => entry.code), ["", "pony"]);
 });
 
 test("folderMoves breaks a tie by keeping the first-seen pair first", () => {

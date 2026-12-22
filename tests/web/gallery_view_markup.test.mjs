@@ -339,19 +339,19 @@ test("cardHtml draws the pill with the type, the base and the other bases", () =
     ui(),
     escapeHtml
   );
-  assert.match(html, /<span class="cu-g-pill">Checkpoint \| Pony \+3<\/span>/);
+  assert.match(html, /<span class="cu-g-pill"><span class="cu-g-ptype">Checkpoint \| <\/span>Pony \+3<\/span>/);
   const plain = cardHtml(
     model({ typeLabel: "LoRA", base: "Pony", moreBases: 0 }),
     ui(),
     escapeHtml
   );
-  assert.match(plain, /<span class="cu-g-pill">LoRA \| Pony<\/span>/);
+  assert.match(plain, /<span class="cu-g-pill"><span class="cu-g-ptype">LoRA \| <\/span>Pony<\/span>/);
   const none = cardHtml(
     model({ typeLabel: "LoRA", base: "Pony", moreBases: null }),
     ui(),
     escapeHtml
   );
-  assert.match(none, /<span class="cu-g-pill">LoRA \| Pony<\/span>/);
+  assert.match(none, /<span class="cu-g-pill"><span class="cu-g-ptype">LoRA \| <\/span>Pony<\/span>/);
 });
 
 test("cardHtml draws the creator's picture, or a disc with the initial", () => {

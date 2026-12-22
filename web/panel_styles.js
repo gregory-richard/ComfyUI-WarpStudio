@@ -68,8 +68,8 @@ export const PANEL_CSS = `
       --cu-seam: #2e2e36;
       --cu-seam-strong: #40404b;
       --cu-bone: #eceae4;
-      --cu-ash: #96939c;
-      --cu-dust: #6a6772;
+      --cu-ash: #a9a6b0;
+      --cu-dust: #8b8894;
       --cu-red: #ff4b3e;
       --cu-red-soft: #f2857b;
       --cu-red-dim: rgba(255, 75, 62, 0.12);
@@ -137,7 +137,7 @@ export const PANEL_CSS = `
       margin: 10px 0 5px;
       font-family: var(--cu-mono);
       color: var(--cu-dust);
-      font-size: 9.5px;
+      font-size: 10px;
       font-weight: 500;
       text-transform: uppercase;
       letter-spacing: 0.12em;
@@ -720,7 +720,7 @@ export const PANEL_CSS = `
       margin-top: 4px;
       color: var(--cu-dust);
       font-family: var(--cu-mono);
-      font-size: 9px;
+      font-size: 10px;
       white-space: normal;
       overflow-wrap: anywhere;
     }
@@ -772,7 +772,7 @@ export const PANEL_CSS = `
       border-radius: 50%;
       background: var(--cu-raise);
       color: var(--cu-dust);
-      font-size: 9px;
+      font-size: 10px;
       cursor: help;
       margin-left: 6px;
       vertical-align: middle;
@@ -924,7 +924,7 @@ export const PANEL_CSS = `
 
     .cu-view-count {
       font-family: var(--cu-mono);
-      font-size: 9.5px;
+      font-size: 10px;
       font-variant-numeric: tabular-nums;
       color: var(--cu-dust);
     }
@@ -1135,7 +1135,7 @@ export const PANEL_CSS = `
       margin: 0 0 5px;
       font-family: var(--cu-mono);
       color: var(--cu-dust);
-      font-size: 9.5px;
+      font-size: 10px;
       font-weight: 500;
       text-transform: uppercase;
       letter-spacing: 0.12em;
@@ -1289,7 +1289,7 @@ export const PANEL_CSS = `
       justify-content: center;
       color: var(--cu-dust);
       font-family: var(--cu-mono);
-      font-size: 8.5px;
+      font-size: 10px;
       text-align: center;
     }
 
@@ -1351,7 +1351,7 @@ export const PANEL_CSS = `
     .cu-type-pill {
       display: inline-block;
       font-family: var(--cu-mono);
-      font-size: 8.5px;
+      font-size: 10px;
       font-weight: 500;
       text-transform: uppercase;
       letter-spacing: 0.08em;
@@ -1428,7 +1428,7 @@ export const PANEL_CSS = `
       display: flex;
       align-items: center;
       font-family: var(--cu-mono);
-      font-size: 9px;
+      font-size: 10px;
       font-weight: 500;
       text-transform: uppercase;
       letter-spacing: 0.07em;
@@ -1492,7 +1492,7 @@ export const PANEL_CSS = `
     .cu-issue-msg {
       margin: -3px 0 1px 78px;
       font-family: var(--cu-mono);
-      font-size: 9.5px;
+      font-size: 10px;
       line-height: 1.4;
       color: var(--cu-dust);
       overflow-wrap: anywhere;
@@ -1502,7 +1502,7 @@ export const PANEL_CSS = `
     .cu-ver-base {
       font-family: var(--cu-mono);
       font-variant-numeric: tabular-nums;
-      font-size: 9.5px;
+      font-size: 10px;
       color: var(--cu-dust);
       white-space: nowrap;
       overflow: hidden;
@@ -1552,7 +1552,7 @@ export const PANEL_CSS = `
 
     .cu-buzz {
       font-family: "IBM Plex Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
-      font-size: 8.5px;
+      font-size: 10px;
       font-weight: 500;
       text-transform: uppercase;
       letter-spacing: 0.06em;
@@ -1773,7 +1773,7 @@ export const PANEL_CSS = `
 
     .cu-roots-sum {
       font-family: var(--cu-mono);
-      font-size: 9.5px;
+      font-size: 10px;
       color: var(--cu-dust);
     }
 
@@ -1783,7 +1783,7 @@ export const PANEL_CSS = `
       gap: 4px;
       margin-top: 6px;
       font-family: var(--cu-mono);
-      font-size: 9.5px;
+      font-size: 10px;
       color: var(--cu-ash);
     }
 
@@ -1800,7 +1800,7 @@ export const PANEL_CSS = `
       text-transform: uppercase;
       letter-spacing: 0.08em;
       color: var(--cu-dust);
-      font-size: 9px;
+      font-size: 10px;
     }
 
     /* ---- Group bands ----
@@ -1835,7 +1835,7 @@ export const PANEL_CSS = `
 
     .cu-group-caret {
       flex: 0 0 auto;
-      font-size: 8px;
+      font-size: 10px;
       line-height: 1;
       color: var(--cu-dust);
       transition: transform 140ms ease;
@@ -1858,7 +1858,7 @@ export const PANEL_CSS = `
     .cu-subgroup-count {
       margin-left: auto;
       font-family: var(--cu-mono);
-      font-size: 9.5px;
+      font-size: 10px;
       color: var(--cu-dust);
       white-space: nowrap;
     }
@@ -1871,7 +1871,7 @@ export const PANEL_CSS = `
 
     .cu-group-cont {
       font-family: var(--cu-mono);
-      font-size: 8.5px;
+      font-size: 10px;
       letter-spacing: 0.08em;
       color: var(--cu-dust);
       border: 1px solid var(--cu-seam-strong);
@@ -1888,7 +1888,7 @@ export const PANEL_CSS = `
 
     .cu-subgroup-name {
       font-family: var(--cu-mono);
-      font-size: 9.5px;
+      font-size: 10px;
       letter-spacing: 0.08em;
       color: var(--cu-ash);
     }
@@ -1901,7 +1901,7 @@ export const PANEL_CSS = `
     .cu-mature-note {
       margin-top: 10px;
       font-family: var(--cu-mono);
-      font-size: 9.5px;
+      font-size: 10px;
       color: var(--cu-dust);
     }
 
@@ -1920,7 +1920,7 @@ export const PANEL_CSS = `
       z-index: 1;
       text-align: center;
       font-family: var(--cu-mono);
-      font-size: 7.5px;
+      font-size: 10px;
       letter-spacing: 0.09em;
       color: var(--cu-bone);
       text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
@@ -1949,16 +1949,16 @@ export const PANEL_CSS = `
     .cu-g-card[data-mark="on"] .cu-g-pick { border-color: rgba(147, 181, 120, 0.55); }
     .cu-g-layer { position: absolute; inset: 0 0 auto 0; aspect-ratio: 3 / 4; pointer-events: none; }
     /* The versions pill matches the type pill; its list is the panel's own menu. */
-    .cu-g-vers { position: absolute; right: 6px; top: 34px; pointer-events: auto; display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; height: 22px; padding: 0 8px; border: 0; border-radius: 11px; background: rgba(19, 19, 22, 0.72); color: var(--cu-bone); font-family: var(--cu-mono); font-size: 9.5px; line-height: 1; cursor: pointer; }
+    .cu-g-vers { position: absolute; right: 6px; top: 34px; pointer-events: auto; display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; height: 22px; padding: 0 8px; border: 0; border-radius: 11px; background: rgba(19, 19, 22, 0.72); color: var(--cu-bone); font-family: var(--cu-mono); font-size: 10px; line-height: 1; cursor: pointer; }
     .cu-g-vers .pi { font-size: 9px; color: var(--cu-ash); }
     .cu-g-vers:hover, .cu-g-vers:focus-visible, .cu-g-vers[aria-expanded="true"] { background: rgba(19, 19, 22, 0.92); }
     .cu-g-vmenu { position: absolute; z-index: 3; top: 60px; right: 6px; left: 6px; max-height: calc(100% - 66px); box-sizing: border-box; display: flex; flex-direction: column; padding: 4px; overflow: auto; border: 1px solid var(--cu-seam-strong); border-radius: 6px; background: #202026; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); animation: cu-fade-in 0.12s ease-out; }
     .cu-g-vitem { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 0; border-radius: 4px; background: none; color: var(--cu-bone); font-family: var(--cu-body); font-size: 11px; text-align: left; cursor: pointer; }
     .cu-g-vitem:hover, .cu-g-vitem:focus-visible { background: var(--cu-seam); }
-    .cu-g-vcheck { flex: 0 0 auto; font-size: 9px; color: var(--cu-moss); visibility: hidden; }
+    .cu-g-vcheck { flex: 0 0 auto; font-size: 10px; color: var(--cu-moss); visibility: hidden; }
     .cu-g-vitem[aria-current="true"] .cu-g-vcheck { visibility: visible; }
     .cu-g-vname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .cu-g-vdate { flex: 0 0 auto; font-family: var(--cu-mono); font-size: 9.5px; color: var(--cu-dust); }
+    .cu-g-vdate { flex: 0 0 auto; font-family: var(--cu-mono); font-size: 10px; color: var(--cu-dust); }
     /* The picker: which Prompt + LoRAs node a click goes to, in the version chip's look. */
     .cu-g-dest-wrap { position: relative; display: inline-block; flex: 0 1 auto; min-width: 0; max-width: 100%; vertical-align: top; }
     /* The base filter, beside the picker: pressed, it lists only the workflow's base. */
@@ -1971,7 +1971,7 @@ export const PANEL_CSS = `
     .cu-g-card > .cu-g-vmenu { left: auto; width: max-content; min-width: calc(100% - 12px); }
     .cu-g-dest { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: 100%; height: 22px; padding: 0 9px; border: 1px solid var(--cu-seam); border-radius: 11px; background: var(--cu-raise); color: var(--cu-bone); font-family: var(--cu-mono); font-size: 10px; line-height: 1; cursor: pointer; }
     .cu-g-dest:hover, .cu-g-dest:focus-visible, .cu-g-dest[aria-expanded="true"] { border-color: var(--cu-seam-strong); }
-    .cu-g-dest-lead { flex: 0 0 auto; color: var(--cu-dust); font-size: 9px; letter-spacing: 0.12em; text-transform: uppercase; }
+    .cu-g-dest-lead { flex: 0 0 auto; color: var(--cu-dust); font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; }
     .cu-g-dest-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .cu-g-dest .pi { flex: 0 0 auto; font-size: 8px; color: var(--cu-ash); }
     .cu-g-dmenu { top: calc(100% + 4px); right: auto; left: 0; z-index: 20; width: max-content; min-width: 100%; max-width: min(320px, 90vw); max-height: 280px; }
@@ -2010,7 +2010,7 @@ export const PANEL_CSS = `
     .cu-g-fit {
       flex: 0 0 auto;
       font-family: var(--cu-mono);
-      font-size: 8.5px;
+      font-size: 10px;
       letter-spacing: 0.08em;
       color: var(--cu-moss);
       border: 1px solid rgba(147, 181, 120, 0.35);
@@ -2022,7 +2022,8 @@ export const PANEL_CSS = `
 
     .cu-g-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+      /* Two beside each other even in the narrowest sidebar. */
+      grid-template-columns: repeat(auto-fill, minmax(min(140px, calc(50% - 3px)), 1fr));
       gap: 6px;
       align-items: start;
     }
@@ -2094,7 +2095,7 @@ export const PANEL_CSS = `
       overflow: hidden;
       color: var(--cu-dust);
       font-family: var(--cu-mono);
-      font-size: 9px;
+      font-size: 10px;
       line-height: 1.4;
       text-align: center;
       overflow-wrap: anywhere;
@@ -2123,7 +2124,7 @@ export const PANEL_CSS = `
       background: rgba(19, 19, 22, 0.72);
       color: var(--cu-bone);
       font-family: var(--cu-mono);
-      font-size: 9.5px;
+      font-size: 10px;
       line-height: 22px;
       white-space: nowrap;
       text-overflow: ellipsis;
@@ -2142,7 +2143,7 @@ export const PANEL_CSS = `
       background: rgba(19, 19, 22, 0.8);
       color: var(--cu-moss);
       font-family: var(--cu-mono);
-      font-size: 9px;
+      font-size: 10px;
       line-height: 1;
     }
 
@@ -2170,6 +2171,11 @@ export const PANEL_CSS = `
       gap: 5px;
       height: 20px;
       min-width: 0;
+    }
+
+    /* A model whose creator is unknown has no circle. */
+    span.cu-g-avatar:empty {
+      display: none;
     }
 
     .cu-g-avatar {
@@ -2239,7 +2245,7 @@ export const PANEL_CSS = `
       height: 20px;
       overflow: hidden;
       font-family: var(--cu-mono);
-      font-size: 9.5px;
+      font-size: 10px;
       line-height: 20px;
     }
 
@@ -2255,7 +2261,7 @@ export const PANEL_CSS = `
 
     .cu-g-stat .pi,
     .cu-g-likes .pi {
-      font-size: 9.5px;
+      font-size: 10px;
     }
 
     .cu-g-likes {
@@ -2271,6 +2277,15 @@ export const PANEL_CSS = `
 
     .cu-g-likes:empty {
       visibility: hidden;
+    }
+
+    /* So that the first number too moves out of sight when there is no room, instead of
+       losing its last digits. */
+    .cu-g-stats::before {
+      content: "";
+      width: 0;
+      height: 20px;
+      margin-right: -8px;
     }
 
     /* The number the Gallery is sorted by. */
@@ -2369,7 +2384,7 @@ export const PANEL_CSS = `
       background: rgba(19, 19, 22, 0.88);
       color: var(--cu-bone);
       font-family: var(--cu-mono);
-      font-size: 9.5px;
+      font-size: 10px;
       line-height: 1.4;
       text-align: center;
       overflow-wrap: anywhere;
@@ -2484,16 +2499,26 @@ export const PANEL_CSS = `
 
     /* ---- Very narrow sidebar ----
        The panel's own width decides, not the window's: a viewport query
-       never fired for a sidebar. Below this the thumbnail stacks on top. */
+       never fired for a sidebar. */
 
-    @container (max-width: 280px) {
+    @container cu-root (max-width: 330px) {
       .cu-item {
-        grid-template-columns: 1fr;
+        grid-template-columns: 46px minmax(0, 1fr);
+        gap: 8px;
       }
 
       .cu-thumb {
-        width: 100%;
-        height: 120px;
+        width: 46px;
+        height: 61px;
+      }
+
+      .cu-g-likes {
+        padding: 0 6px;
+      }
+
+      /* No room for both: the base model says more than the type. */
+      .cu-g-ptype {
+        display: none;
       }
     }
 
@@ -2555,7 +2580,7 @@ export const PANEL_CSS = `
     }
 
     .cu-lb-title .cu-creator {
-      color: #6a6772;
+      color: #8b8894;
       font-family: "Segoe UI", system-ui, sans-serif;
       font-size: 11px;
     }
@@ -2563,7 +2588,7 @@ export const PANEL_CSS = `
     .cu-lb-close {
       background: none;
       border: none;
-      color: #6a6772;
+      color: #8b8894;
       font-size: 24px;
       cursor: pointer;
       padding: 0 2px;
@@ -2595,11 +2620,11 @@ export const PANEL_CSS = `
 
     .cu-lb-label {
       font-family: "IBM Plex Mono", Consolas, ui-monospace, monospace;
-      font-size: 8.5px;
+      font-size: 10px;
       font-weight: 500;
       text-transform: uppercase;
       letter-spacing: 0.12em;
-      color: #6a6772;
+      color: #8b8894;
     }
 
     .cu-lb-label[data-role="new"] {
@@ -2608,7 +2633,7 @@ export const PANEL_CSS = `
 
     .cu-lb-vname {
       font-size: 12px;
-      color: #96939c;
+      color: #a9a6b0;
       text-align: center;
       max-width: 400px;
       overflow: hidden;
@@ -2618,8 +2643,8 @@ export const PANEL_CSS = `
 
     .cu-lb-base {
       font-family: "IBM Plex Mono", Consolas, ui-monospace, monospace;
-      font-size: 9.5px;
-      color: #6a6772;
+      font-size: 10px;
+      color: #8b8894;
     }
 
     .cu-lb-card img,
@@ -2647,9 +2672,9 @@ export const PANEL_CSS = `
       border-radius: 5px;
       border: 1px solid #2e2e36;
       background: rgba(0, 0, 0, 0.3);
-      color: #6a6772;
+      color: #8b8894;
       font-family: "IBM Plex Mono", Consolas, ui-monospace, monospace;
-      font-size: 9.5px;
+      font-size: 10px;
     }
 
     /* ---- Updates and Issues cards (updates_card.js) ---- */

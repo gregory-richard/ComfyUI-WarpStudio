@@ -542,10 +542,16 @@ export function folderMoves(rows, selected = null) {
   return [...moves.values()].sort((a, b) => b.files - a.files);
 }
 
-/* "zit → z-image-turbo · 137 files", or "· 120 of 137 files" when Apply moves fewer. */
+/* "zit → z-image-turbo · 137 files", or "· 120 of 137 files" when Apply moves fewer.
+   Only the part of the two paths that differs; the tooltip has them whole. */
 export function folderMoveText({ from, to, files, moving }) {
+  const [old, now] = [from, to].map((path) => path.split(/[\\/]/));
+  const last = Math.min(old.length, now.length) - 1;
+  let same = 0;
+  while (same < last && old[same] === now[same]) same += 1;
+  const sep = from.includes("\\") ? "\\" : "/";
   const some = moving === files ? "" : `${count(moving)} of `;
-  return `${from} → ${to} · ${some}${plural(files, "file")}`;
+  return `${old.slice(same).join(sep)} → ${now.slice(same).join(sep)} · ${some}${plural(files, "file")}`;
 }
 
 /* ---- the rows and the choices made for them ---- */
@@ -665,7 +671,7 @@ export function baseCodeEntries(baseCodes, rows) {
   const entries = new Map(
     Object.entries(baseCodes).map(([base, code]) => [
       base,
-      { base, code: String(code), isNew: false },
+      { base, code: code ?? "", isNew: false },
     ])
   );
   for (const { baseModel: base, parts, flags } of rows) {

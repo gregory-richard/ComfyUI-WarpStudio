@@ -13,6 +13,7 @@ import {
   restoreSelection, rowFacets, selectedKeys, selectionState, setRows, shownRows, tagChoiceText, tagPayload,
 } from "./rename_core.js";
 import { carryOverStorage } from "./storage_migration.js";
+import { typeLabel } from "./updates_card.js";
 
 /* Before any key below is read: keep the choices made under Civitai Updater. */
 try {
@@ -373,7 +374,7 @@ function cardHtml(card, ui) {
   const mature = info.nsfw ? deps.matureMode() : "show";
   const url = mature !== "hide" && isHttps(info.previewUrl) ? info.previewUrl : "";
   const type = info.modelType
-    ? `<span class="cu-type-pill" data-type="${esc(info.modelType)}">${esc(info.modelType.charAt(0).toUpperCase() + info.modelType.slice(1))}</span>`
+    ? `<span class="cu-type-pill" data-type="${esc(info.modelType)}">${esc(typeLabel(info.modelType))}</span>`
     : "<span></span>";
   return `<article class="cu-item cu-rn-card" data-rn-card="${esc(card.id)}"${mature === "blur" ? ' data-mature="blur"' : ""}>
       <div class="cu-thumb"${url ? ` data-rn-action="preview"` : ""}>${previewHtml(url, info.previewType, esc)}</div>
@@ -1307,7 +1308,9 @@ const RENAME_CSS = `
   }
 
   .cu-rn-folder-move {
-    overflow-wrap: anywhere;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .cu-rn-head {
@@ -1382,12 +1385,12 @@ const RENAME_CSS = `
   }
 
   .cu-rn-section-tools .cu-text-btn {
-    font-size: 9.5px;
+    font-size: 10px;
   }
 
   .cu-rn-bases > summary {
     font-family: var(--cu-mono);
-    font-size: 9.5px;
+    font-size: 10px;
     font-weight: 500;
     text-transform: uppercase;
     letter-spacing: 0.12em;
@@ -1543,7 +1546,7 @@ const RENAME_CSS = `
     border-radius: 8px;
     border: 1px solid currentColor;
     background: transparent;
-    font: 700 9.5px/1 var(--cu-mono);
+    font: 700 10px/1 var(--cu-mono);
     color: var(--cu-dust);
     cursor: pointer;
   }
@@ -1645,13 +1648,24 @@ const RENAME_CSS = `
     margin-left: 20px;
   }
 
-  @container (max-width: 430px) {
+  @container cu-root (max-width: 430px) {
     .cu-rn .cu-versions .cu-rn-line {
       grid-template-columns: 14px 80px minmax(0, 1fr);
     }
   }
 
-  @container (max-width: 330px) {
+  /* A narrow sidebar: the names go under their label, across the card. */
+  @container cu-root (max-width: 330px) {
+    .cu-rn .cu-versions .cu-rn-line {
+      grid-template-columns: 14px minmax(0, 1fr);
+      row-gap: 0;
+    }
+
+    .cu-rn .cu-rn-line .cu-ver-main {
+      grid-column: 2;
+      padding-left: 14px;
+    }
+
     .cu-rn .cu-rn-file .cu-issue-msg {
       margin-left: 20px;
     }
@@ -1661,7 +1675,7 @@ const RENAME_CSS = `
     display: inline-flex;
     align-items: center;
     font-family: var(--cu-mono);
-    font-size: 8.5px;
+    font-size: 10px;
     text-transform: uppercase;
     letter-spacing: 0.08em;
     color: var(--cu-ash);
@@ -1716,7 +1730,7 @@ const RENAME_CSS = `
   .cu-rn-field em {
     grid-column: 2;
     font-style: normal;
-    font-size: 9.5px;
+    font-size: 10px;
     color: var(--cu-dust);
   }
 
