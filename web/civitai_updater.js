@@ -2978,12 +2978,15 @@ function paintStatus() {
     onButton: checkJob && showsResults(),
   });
   paintCheckButton();
-  setText(state.jobTextEl, view.text);
-  state.jobTextEl.title = view.text;
-  state.jobTextEl.classList.toggle("is-error", view.level === "error");
   // Screen readers get the error from the alert region, which takes no room.
   setText(state.statusEl, state.errorText);
   state.jobBarEl.classList.toggle("is-hidden", !view.visible);
+  state.jobControlsEl.inert = !view.controls;
+  // On its way out the pill keeps what it says: emptied, it would shrink first.
+  if (!view.visible) return;
+  setText(state.jobTextEl, view.text);
+  state.jobTextEl.title = view.text;
+  state.jobTextEl.classList.toggle("is-error", view.level === "error");
   // Parts come and go inside the floating pill only: the list never moves.
   const show = (el, on) => el.classList.toggle("is-off", !on);
   show(state.progressWrapEl, view.progress);
@@ -2991,7 +2994,6 @@ function paintStatus() {
   show(state.progressEtaEl, view.progress);
   show(state.jobControlsEl, view.controls);
   show(state.rootEl.querySelector("#cu-dismiss"), view.dismiss);
-  state.jobControlsEl.inert = !view.controls;
 }
 
 function clearError() {

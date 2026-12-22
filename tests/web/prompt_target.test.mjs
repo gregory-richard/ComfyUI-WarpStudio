@@ -5,6 +5,7 @@ import {
   OPEN_GALLERY,
   chooseTarget,
   currentTarget,
+  floatFrame,
   galleryTarget,
   reachableTargets,
   addEmbeddingToNode,
@@ -310,4 +311,44 @@ test("chooseTarget makes a node the target without taking another node's selecti
   chooseTarget(app, b);
   assert.deepEqual([...app.canvas.selectedItems], [b]);
   assert.equal(currentTarget(app), b);
+});
+
+// --- where a button floats above a box -------------------------------------------
+
+const frames = (...styles) => {
+  const list = styles.map((style) => ({ style }));
+  list.forEach((frame, i) => (frame.parentElement = list[i + 1] ?? null));
+  return list;
+};
+const styleOf = (frame) => frame.style;
+const open = { overflow: "visible", position: "static" };
+
+test("on the canvas a box's own holder shows what floats above it", () => {
+  const [holder] = frames({ overflow: "visible", position: "absolute" }, open);
+  assert.equal(floatFrame(holder, styleOf), holder);
+});
+
+test("in Nodes 2.0 the holder clips, so the positioned row around it is taken", () => {
+  const [holder, , row] = frames(
+    { overflow: "hidden", position: "relative" },
+    open,
+    { overflow: "visible", position: "relative" },
+    { overflow: "visible", position: "absolute" }
+  );
+  assert.equal(floatFrame(holder, styleOf), row);
+});
+
+test("a row that clips as well is passed by", () => {
+  const [holder, , , node] = frames(
+    { overflow: "hidden", position: "relative" },
+    { overflow: "clip", position: "relative" },
+    open,
+    { overflow: "visible", position: "absolute" }
+  );
+  assert.equal(floatFrame(holder, styleOf), node);
+});
+
+test("with nothing better around it the holder stays", () => {
+  const [holder] = frames({ overflow: "hidden", position: "relative" }, open);
+  assert.equal(floatFrame(holder, styleOf), holder);
 });

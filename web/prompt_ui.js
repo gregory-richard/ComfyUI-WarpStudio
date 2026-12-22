@@ -47,6 +47,7 @@ import {
   LIST_WIDGET,
   PROMPT_CHANGED,
   TEXT_WIDGET,
+  floatFrame,
   noteUsed,
   textareaOf,
 } from "./prompt_target.js";
@@ -317,7 +318,11 @@ function attachStrip({ node, prompt, strip }) {
   // middle of the last row of slots, so it never sits over the text and
   // takes no room from it.
   const bar = writeBarFor(node);
-  if (bar.parentElement !== holder) holder.appendChild(bar);
+  if (!bar.isConnected || !bar.parentElement.contains(holder)) {
+    const frame = floatFrame(holder);
+    bar.classList.toggle("is-around", frame !== holder);
+    frame.appendChild(bar);
+  }
   const want = `${STRIP_H}px`;
   if (prompt.el.style.paddingBottom !== want) {
     prompt.el.style.paddingBottom = want;

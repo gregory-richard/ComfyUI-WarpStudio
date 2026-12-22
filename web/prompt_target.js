@@ -131,6 +131,21 @@ export function textareaOf(app, node, widget) {
   return root?.querySelectorAll("textarea")[shown.indexOf(widget)] ?? null;
 }
 
+/** The element something can float above a box in, given the box's holder.
+ *
+ * The canvas renderer's holder shows what sticks out of it. The one of Nodes
+ * 2.0 clips it, so there it is the nearest positioned frame around that doesn't.
+ */
+export function floatFrame(holder, styleOf = getComputedStyle) {
+  const shows = (frame) => styleOf(frame).overflow === "visible";
+  if (shows(holder)) return holder;
+  let frame = holder.parentElement;
+  while (frame && !(shows(frame) && styleOf(frame).position !== "static")) {
+    frame = frame.parentElement;
+  }
+  return frame ?? holder;
+}
+
 /** The text of the list a click lands in: the node's hook, else its first list. */
 function listText(node) {
   if (typeof node?._warppipeListText === "function") return node._warppipeListText();
