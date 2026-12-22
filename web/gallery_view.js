@@ -6,12 +6,10 @@
 // app comes in through the options rather than an import, so the markup
 // builders below can be tested in node.
 import {
-  CATEGORY_LABELS,
-  NO_CATEGORY,
   arrange,
+  bandOf,
   cardKeyOf,
   cardModel,
-  categoryOf,
   filterEntries,
   foldedIn,
   formatCount,
@@ -84,12 +82,6 @@ export const COPY = {
   pickLoader: "Select a Load Diffusion Model or Load Checkpoint node",
 };
 
-/* How a model sits in its node: on, or parked (switched off with //). */
-export const MARKS = {
-  on: { label: "In the prompt" },
-  parked: { label: "Parked in the prompt" },
-};
-
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const escaper = (escapeHtml) => (value) => escapeHtml(value == null ? "" : String(value));
 
@@ -98,7 +90,31 @@ export function safeUrl(url) {
   return typeof url === "string" && /^https?:\/\//i.test(url) ? url : null;
 }
 
-/** One card, from cardModel's raw text and ui = { mark, versions, versionLabel, sort }.
+const initialOf = (creator) => Array.from(creator || "")[0]?.toUpperCase() ?? "";
+
+/* The creator's picture, or a disc with the initial. */
+function avatarHtml({ creatorImage, creator }, esc) {
+  return /^https:\/\//i.test(creatorImage || "")
+    ? `<img class="cu-g-avatar" src="${esc(creatorImage)}" alt="" loading="lazy" decoding="async">`
+    : `<span class="cu-g-avatar">${esc(initialOf(creator))}</span>`;
+}
+
+/* The Civitai numbers of a card's last row; the one the cards are sorted by is brighter. */
+function numbersHtml(stats, sort, esc) {
+  if (!stats) return `<span class="cu-g-stats"></span><span class="cu-g-likes"></span>`;
+  const number = (key, className, icon, noun) =>
+    `<span class="${className}${sort === key ? " cu-g-hot" : ""}" title="${esc(`${stats[key]} ${noun}`)}">` +
+    `<i class="pi pi-${icon}" aria-hidden="true"></i>${esc(formatCount(stats[key]))}</span>`;
+  return (
+    `<span class="cu-g-stats">` +
+    number("downloads", "cu-g-stat", "download", "downloads") +
+    number("comments", "cu-g-stat", "comment", "comments") +
+    number("tipped", "cu-g-stat", "bolt", "Buzz tipped") +
+    `</span>${number("likes", "cu-g-likes", "thumbs-up", "likes")}`
+  );
+}
+
+/** One card, from cardModel's raw text and ui = { mark, versions, versionLabel, sort, blur }.
  *
  * The whole card is the picture; the pill, the creator, the title and the numbers
  * lie over it, so every card is as tall as the next whatever it has to say. A
@@ -107,7 +123,7 @@ export function safeUrl(url) {
  */
 export function cardHtml(model, ui, escapeHtml) {
   const esc = escaper(escapeHtml);
-  const { mark = null, versions = 1, versionLabel = "", sort = "", blur = false } = ui || {};
+  const { mark = null, versions = 1, versionLabel = "", sort = "", blur = false } = ui;
   const thumb = model.thumbnail
     ? `<img src="${esc(model.thumbnail)}" alt="" loading="lazy" decoding="async">`
     : `<span class="cu-g-noimg">${esc(model.stem)}</span>`;
@@ -116,26 +132,9 @@ export function cardHtml(model, ui, escapeHtml) {
       ? `<span class="cu-g-badge" title="${esc(plural(model.triggers, "trigger word"))}">⊕ ${esc(model.triggers)}</span>`
       : "";
   const more = model.moreBases > 0 ? ` +${model.moreBases}` : "";
-  const pill = `<span class="cu-g-pill">${esc(`${model.typeLabel || ""} | ${model.base || ""}${more}`)}</span>`;
-  const picture = /^https:\/\//i.test(model.creatorImage || "")
-    ? `<img class="cu-g-avatar" src="${esc(model.creatorImage)}" alt="" loading="lazy" decoding="async">`
-    : `<span class="cu-g-avatar">${esc(Array.from(model.creator || "")[0]?.toUpperCase() ?? "")}</span>`;
   const suffix = model.versionSuffix
     ? `<span class="cu-g-ver"> · ${esc(model.versionSuffix)}</span>`
     : "";
-  const stat = (key, icon, noun, shown) => {
-    const hot = sort === key ? " cu-g-hot" : "";
-    const value = model.stats[key];
-    return `<span class="cu-g-stat${hot}" title="${esc(`${value} ${noun}`)}"><i class="pi pi-${icon}" aria-hidden="true"></i>${esc(formatCount(shown))}</span>`;
-  };
-  const stats = model.stats
-    ? stat("downloads", "download", "downloads", model.stats.downloads) +
-      stat("comments", "comment", "comments", model.stats.comments) +
-      stat("tipped", "bolt", "Buzz tipped", model.stats.tipped)
-    : "";
-  const likes = model.stats
-    ? `<span class="cu-g-likes${sort === "likes" ? " cu-g-hot" : ""}" title="${esc(`${model.stats.likes} likes`)}"><i class="pi pi-thumbs-up" aria-hidden="true"></i>${esc(formatCount(model.stats.likes))}</span>`
-    : `<span class="cu-g-likes"></span>`;
   const url = safeUrl(model.url);
   const link = url
     ? `<a class="cu-g-open" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="Open on Civitai" aria-label="${esc(`Open ${model.title} on Civitai`)}">↗</a>`
@@ -144,17 +143,17 @@ export function cardHtml(model, ui, escapeHtml) {
     versions > 1
       ? `<button type="button" class="cu-g-vers" data-g-vers aria-haspopup="true" aria-expanded="false" aria-label="${esc(`${versions} versions, showing ${versionLabel}`)}" title="${esc(`${versions} versions`)}"><i class="pi pi-clone" aria-hidden="true"></i><span>${esc(versions)}</span></button>`
       : "";
-  const marked = MARKS[mark] ? ` data-mark="${esc(mark)}"` : "";
+  const marked = mark ? ` data-mark="${esc(mark)}"` : "";
   const blurred = blur ? ' data-mature="blur"' : "";
   return (
     `<div class="cu-g-card" data-g-key="${esc(model.card)}"${marked}${blurred}${model.missing ? " data-missing" : ""}>` +
     `<div class="cu-g-pick" title="${esc(model.stem)}">` +
     `<span class="cu-g-thumb">${thumb}</span>` +
-    `<span class="cu-g-pills">${pill}</span>` +
+    `<span class="cu-g-pills"><span class="cu-g-pill">${esc(`${model.typeLabel} | ${model.base}${more}`)}</span></span>` +
     `<span class="cu-g-info">` +
-    `<span class="cu-g-by">${picture}<span class="cu-g-creator">${esc(model.creator)}</span>${badge}</span>` +
+    `<span class="cu-g-by">${avatarHtml(model, esc)}<span class="cu-g-creator">${esc(model.creator)}</span>${badge}</span>` +
     `<span class="cu-g-title">${esc(model.title)}${suffix}</span>` +
-    `<span class="cu-g-foot"><span class="cu-g-stats">${stats}</span>${likes}</span>` +
+    `<span class="cu-g-foot">${numbersHtml(model.stats, sort, esc)}</span>` +
     `</span>` +
     `</div>${link}<span class="cu-g-layer">${chip}</span>` +
     // Empty slots, siblings of the face, painted in place: Add, then the actions.
@@ -196,16 +195,21 @@ export function onlyBaseHtml(base, pressed, escapeHtml) {
   );
 }
 
+/* One line of an open list; the current one is checked. */
+const menuItem = (attr, current, inner) =>
+  `<button type="button" class="cu-g-vitem" ${attr}${current ? ' aria-current="true"' : ""}>` +
+  `<i class="pi pi-check cu-g-vcheck" aria-hidden="true"></i>${inner}</button>`;
+
 /** The list a version chip opens: items are { id, label, date, current }. */
 export function versionMenuHtml(items, escapeHtml) {
   const esc = escaper(escapeHtml);
   return items
-    .map(
-      (item) =>
-        `<button type="button" class="cu-g-vitem" data-g-ver="${esc(item.id)}"${item.current ? ' aria-current="true"' : ""}>` +
-        `<i class="pi pi-check cu-g-vcheck" aria-hidden="true"></i>` +
-        `<span class="cu-g-vname">${esc(item.label)}</span>` +
-        `<span class="cu-g-vdate">${esc(item.date)}</span></button>`
+    .map(({ id, label, date, current }) =>
+      menuItem(
+        `data-g-ver="${esc(id)}"`,
+        current,
+        `<span class="cu-g-vname">${esc(label)}</span><span class="cu-g-vdate">${esc(date)}</span>`
+      )
     )
     .join("");
 }
@@ -240,7 +244,7 @@ export function bandHtml(
 /** The switch at the top: one button for each type that has files. */
 export function typeSwitchHtml(types, current, escapeHtml) {
   const esc = escaper(escapeHtml);
-  const shown = TYPES.filter((type) => (types || []).includes(type));
+  const shown = TYPES.filter((type) => types.includes(type));
   if (!shown.length) return "";
   return (
     `<div class="cu-g-types" role="group" aria-label="Type">` +
@@ -283,11 +287,12 @@ export function destinationHtml(targets, current, escapeHtml) {
 export function destinationMenuHtml(targets, current, escapeHtml) {
   const esc = escaper(escapeHtml);
   return targets
-    .map(
-      (target, i) =>
-        `<button type="button" class="cu-g-vitem" data-g-dest="${i}"${i === current ? ' aria-current="true"' : ""}>` +
-        `<i class="pi pi-check cu-g-vcheck" aria-hidden="true"></i>` +
-        `<span class="cu-g-vname" title="${esc(target.label)}">${esc(target.label)}</span></button>`
+    .map(({ label }, i) =>
+      menuItem(
+        `data-g-dest="${i}"`,
+        i === current,
+        `<span class="cu-g-vname" title="${esc(label)}">${esc(label)}</span>`
+      )
     )
     .join("");
 }
@@ -330,33 +335,123 @@ let onSelection = null;
 let mounted = null;
 
 function hookSelection(app) {
-  const canvas = app?.canvas;
-  if (!canvas || typeof canvas !== "object" || hooked.has(canvas)) return;
+  const canvas = app.canvas;
+  if (!canvas || hooked.has(canvas)) return;
   hooked.add(canvas);
   const previous = canvas.onSelectionChange;
   canvas.onSelectionChange = function (...args) {
-    const result = typeof previous === "function" ? previous.apply(this, args) : undefined;
+    const result = previous?.apply(this, args);
     onSelection?.();
     return result;
   };
 }
 
-const graphOf = (app) => app?.canvas?.graph ?? app?.graph ?? null;
+const graphOf = (app) => app.canvas?.graph ?? app.graph ?? null;
+
+const LOADER_KINDS = ["checkpoints", "diffusion_models"];
+const loaderCount = (app) =>
+  LOADER_KINDS.reduce((sum, kind) => sum + loaderNodesOf(app, kind).length, 0);
+
+/* ---------------------------------------------------------------- page */
+
+function fragment(html) {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  return template.content;
+}
+
+function scrollerOf(el) {
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    if (/(auto|scroll)/.test(getComputedStyle(node).overflowY)) return node;
+  }
+  return document.scrollingElement;
+}
+
+/* The one open list: a card's versions, or the picker's nodes. It closes on a click
+   outside its host, and on Escape, which gives its button the focus back. */
+function popupList() {
+  let open = null; // { host, menu, button }
+
+  function close() {
+    if (!open) return;
+    open.menu.remove();
+    open.button.setAttribute("aria-expanded", "false");
+    open = null;
+    document.removeEventListener("click", onOutside, true);
+    document.removeEventListener("keydown", onEscape, true);
+  }
+
+  function onOutside(ev) {
+    if (!open.host.contains(ev.target)) close();
+  }
+
+  function onEscape(ev) {
+    if (ev.key !== "Escape") return;
+    const { button } = open;
+    close();
+    button.focus({ preventScroll: true });
+  }
+
+  /* Its button was pressed: opens the list and returns it, or closes it when it was open. */
+  function toggle(host, button, className, html) {
+    const wasOpen = open?.host === host;
+    close();
+    if (wasOpen) return null;
+    const menu = document.createElement("div");
+    menu.className = className;
+    menu.setAttribute("role", "group");
+    menu.innerHTML = html;
+    host.append(menu);
+    button.setAttribute("aria-expanded", "true");
+    open = { host, menu, button };
+    document.addEventListener("click", onOutside, true);
+    document.addEventListener("keydown", onEscape, true);
+    (menu.querySelector("[aria-current]") || menu.firstElementChild).focus({ preventScroll: true });
+    return menu;
+  }
+
+  return { close, toggle };
+}
+
+/* The version list may reach over the cards beside it, toward the side with more room,
+   so a long name shows whole; never past the gallery's edge. */
+function reachOut(menu, card, gallery) {
+  const box = gallery.getBoundingClientRect();
+  const at = card.getBoundingClientRect();
+  const toRight = box.right - at.left - 12;
+  const toLeft = at.right - box.left - 12;
+  if (toRight >= toLeft) {
+    menu.style.left = "6px";
+    menu.style.right = "auto";
+  }
+  const room = Math.max(toRight, toLeft);
+  if (room > 0) menu.style.maxWidth = `${Math.floor(room)}px`;
+}
+
+/* A picture that fails to load gives its place to what a card without one shows:
+   the creator's initial, or the file's stem. */
+function replacePicture(img, model) {
+  const avatar = img.classList.contains("cu-g-avatar");
+  const blank = document.createElement("span");
+  blank.className = avatar ? "cu-g-avatar" : "cu-g-noimg";
+  blank.textContent = avatar ? initialOf(model?.creator) : (model?.stem ?? "");
+  img.replaceWith(blank);
+}
 
 /* ---------------------------------------------------------------- the view */
 
 /* options: { escapeHtml, app, filter() -> { bases }, query() -> string,
      categories() -> the ticked category keys ("" is No category), or null for all,
      arrange() -> { groupBy, sort }, stats() -> Map of model id to the check's numbers (see model_stats),
-     includeDownloadable() -> boolean,
+     includeDownloadable() -> boolean, matureMode() -> "show" | "blur" | "hide",
      onFacets(facets), onCount(), downloads() -> Map, canTrash() -> boolean,
-     onDownload(name), onStop(requestId), onDelete(name, kind) -> Promise<"" | error> }
-   Every option is optional; a missing one means its plain default.
+     onDownload(name), onStop(requestId), onDelete(name, kind) -> Promise<"" | error>,
+     onSource(name, kind) }
    Returns { refresh, render, rerender, setQuery, count, downloadableCount, type,
      updateTarget, paintDownloads }. */
 export function renderGalleryView(el, options) {
-  const esc = escaper(options.escapeHtml);
-  const app = options.app;
+  const { app, escapeHtml } = options;
+  const esc = escaper(escapeHtml);
   const token = {};
   mounted = token;
   el.classList.add("cu-g");
@@ -374,7 +469,6 @@ export function renderGalleryView(el, options) {
   let absentError = "";
   let isMature = matureTest([]);
   let error = "";
-  let query = "";
   let shown = 0;
   let loading = null;
   let generation = 0;
@@ -396,34 +490,31 @@ export function renderGalleryView(el, options) {
   const cards = new Map(); // card key -> { html, el, model, stack, mark, ... }
   const chosen = new Map(); // stack key -> the id of the version the card shows
   let bandStacks = new Map(); // base -> its stacks, as last drawn
-  let openMenu = null; // { card, menu, chip }
+  const popup = popupList();
 
   /* ---- what is listed ---- */
 
   function listOf(which) {
     if (!lib) return [];
-    if (which !== "loras") return lib[which] || [];
-    if (!absent || !options.includeDownloadable?.()) return lib.loras;
+    if (which !== "loras" || !absent || !options.includeDownloadable()) return lib[which];
     const have = new Set(lib.loras.map((entry) => entry.id));
     return [...lib.loras, ...absent.filter((entry) => !have.has(entry.id))];
   }
 
   // The Mature content setting: "hide" takes a mature model out of every list and count here.
-  const matureMode = () => String(options.matureMode?.() || "show");
-  const allowed = (entries) =>
-    matureMode() === "hide" ? entries.filter((entry) => !isMature(entry)) : entries;
+  const hiding = () => options.matureMode() === "hide";
+  const allowed = (entries) => (hiding() ? entries.filter((entry) => !isMature(entry)) : entries);
   const listed = () => allowed(listOf(type));
   // Counted as cards, so the versions of one model are one.
-  const hiddenModels = () =>
-    matureMode() === "hide" ? stackEntries(listOf(type).filter(isMature)).length : 0;
-  const availableTypes = () => TYPES.filter((t) => lib && lib[t].length > 0);
+  const hiddenModels = () => (hiding() ? stackEntries(listOf(type).filter(isMature)).length : 0);
+  const availableTypes = () => TYPES.filter((t) => lib?.[t].length > 0);
 
   function pickType() {
     const have = availableTypes();
-    if (!have.includes(type)) type = have.includes("loras") ? "loras" : have[0] || "loras";
+    if (!have.includes(type)) type = have[0] || "loras";
   }
 
-  const facets = () => options.onFacets?.(galleryFacets(listed(), options.stats?.()));
+  const facets = () => options.onFacets(galleryFacets(listed(), options.stats()));
 
   /* ---- the version a stack shows ---- */
 
@@ -436,7 +527,7 @@ export function renderGalleryView(el, options) {
 
   // The Prompt + LoRAs nodes on screen, in the picker's order and by their group's name.
   const destinations = () =>
-    reachableTargets(listTargets(app?.rootGraph ?? app?.graph), promptNodesOf(app));
+    reachableTargets(listTargets(app.rootGraph ?? app.graph), promptNodesOf(app));
 
   function stateIn(node, member) {
     if (type === "loras") return markIn(node, stemOf(member.id));
@@ -445,16 +536,10 @@ export function renderGalleryView(el, options) {
   }
 
   /* The strongest state of any version in the stack: on, then parked, then none. */
-  function markOf(hit, nodeOf) {
-    const node = nodeOf(hit.model.kind);
+  function markOf(stack, node) {
     if (!node) return null;
-    let best = null;
-    for (const member of hit.stack.members) {
-      const state = stateIn(node, member);
-      if (state === "on") return "on";
-      if (state === "parked") best = "parked";
-    }
-    return best;
+    const states = stack.members.map((member) => stateIn(node, member));
+    return ["on", "parked"].find((state) => states.includes(state)) ?? null;
   }
 
   /* What the Add button calls the node a click goes to, or why there is none. */
@@ -467,30 +552,24 @@ export function renderGalleryView(el, options) {
       const fallback = kind === "checkpoints" ? "Load Checkpoint" : "Load Diffusion Model";
       return { node: node.title || fallback };
     }
-    const any =
-      loaderNodesOf(app, "checkpoints").length + loaderNodesOf(app, "diffusion_models").length;
-    return { node: "", why: any ? COPY.pickLoader : COPY.noLoader };
+    return { node: "", why: loaderCount(app) ? COPY.pickLoader : COPY.noLoader };
   }
 
+  /* A card's mark and its Add button. */
   function paintOne(hit, nodeOf) {
-    const mark = markOf(hit, nodeOf);
+    const { kind, missing } = hit.model;
+    const node = nodeOf(kind);
+    const mark = markOf(hit.stack, node);
     if (mark !== hit.mark) {
       hit.mark = mark;
       if (mark) hit.el.dataset.mark = mark;
       else delete hit.el.dataset.mark;
     }
     // A card that is not on this drive has nothing to add; Download is its button.
-    const slot = hit.el.querySelector("[data-g-add]");
-    if (!slot) return;
-    const html = hit.el.hasAttribute("data-missing")
-      ? ""
-      : addButtonHtml(
-          { type, mark, ...nodeName(nodeOf(hit.model.kind), hit.model.kind) },
-          options.escapeHtml
-        );
+    const html = missing ? "" : addButtonHtml({ type, mark, ...nodeName(node, kind) }, escapeHtml);
     if (html !== hit.add) {
       hit.add = html;
-      slot.innerHTML = html;
+      hit.el.querySelector("[data-g-add]").innerHTML = html;
     }
   }
 
@@ -510,34 +589,26 @@ export function renderGalleryView(el, options) {
   }
 
   function drawNote() {
-    let html = "";
-    if (lib) {
-      let has;
-      let count;
-      if (type === "models") {
-        has = Boolean(currentLoader(app, "checkpoints") || currentLoader(app, "diffusion_models"));
-        count =
-          loaderNodesOf(app, "checkpoints").length + loaderNodesOf(app, "diffusion_models").length;
-      } else {
-        has = Boolean(target);
-        count = promptNodesOf(app).length;
-        dests = destinations();
-      }
-      // The picker and the base filter share the line; with neither, the note says why.
-      let parts = "";
-      if (type !== "models" && dests.length) {
-        const at = dests.findIndex((d) => d.node === target);
-        parts += destinationHtml(dests, at, options.escapeHtml);
-      }
-      if (type !== "models" && connected && fitting.size > 0) {
-        parts += onlyBaseHtml(connected.name, onlyBase, options.escapeHtml);
-      }
-      html = parts || targetHtml(type, has, count, options.escapeHtml);
+    const html = lib ? noteHtml() : "";
+    if (html === noteShown) return;
+    noteEl.innerHTML = html;
+    noteShown = html;
+  }
+
+  /* The picker and the base filter share the line; with neither, the note says why. */
+  function noteHtml() {
+    if (type === "models") {
+      const has = LOADER_KINDS.some((kind) => currentLoader(app, kind));
+      return targetHtml(type, has, loaderCount(app), escapeHtml);
     }
-    if (html !== noteShown) {
-      noteEl.innerHTML = html;
-      noteShown = html;
-    }
+    dests = destinations();
+    const at = dests.findIndex((d) => d.node === target);
+    const picker = dests.length ? destinationHtml(dests, at, escapeHtml) : "";
+    const only =
+      connected && fitting.size > 0 ? onlyBaseHtml(connected.name, onlyBase, escapeHtml) : "";
+    return (
+      picker + only || targetHtml(type, Boolean(target), promptNodesOf(app).length, escapeHtml)
+    );
   }
 
   const fitTitle = () => (connected ? `Made for ${describeBase(connected)}` : "");
@@ -550,26 +621,18 @@ export function renderGalleryView(el, options) {
     target = type === "models" ? null : galleryTarget(app, destinations());
     drawNote();
     paintTargets();
-    let base = null;
-    if (target && lib) {
-      try {
-        base = await connectedBase(target);
-      } catch {
-        base = null;
-      }
-    }
+    const base = target && lib ? await connectedBase(target).catch(() => null) : null;
     if (seq !== targetSeq) return { redraw: false, baseChanged: false }; // a newer call has the answer
-    // A model decides the workflow, so there is no band that fits it.
-    const next =
-      lib && type !== "models" ? new Set(fittingFamilies(listed(), base).keys()) : new Set();
-    const before = fitTitle();
-    const baseChanged =
-      (base ? describeBase(base) : "") !== (connected ? describeBase(connected) : "");
-    const same = next.size === fitting.size && [...next].every((name) => fitting.has(name));
+    const before = { title: fitTitle(), fitting };
     connected = base;
-    fitting = next;
+    // A model decides the workflow, so there is no band that fits it.
+    fitting = new Set(lib && type !== "models" ? fittingFamilies(listed(), base).keys() : []);
     drawNote(); // the base filter names the base just found
-    return { redraw: !same || fitTitle() !== before, baseChanged };
+    const baseChanged = fitTitle() !== before.title;
+    const sameFit =
+      fitting.size === before.fitting.size &&
+      [...fitting].every((name) => before.fitting.has(name));
+    return { redraw: baseChanged || !sameFit, baseChanged };
   }
 
   /* Only the fit marks: the bands keep their order until the next render, so
@@ -596,6 +659,8 @@ export function renderGalleryView(el, options) {
     return { baseChanged };
   }
 
+  const targetFailed = (err) => console.warn("[Warp Studio] Gallery target:", err);
+
   /* For callers that do not wait: the canvas hook, a click, the workflow watch.
      A changed base reorders the bands, but never on a click: the cards under
      the cursor stay put. */
@@ -604,21 +669,20 @@ export function renderGalleryView(el, options) {
       .then(({ baseChanged }) => {
         if (reorder && baseChanged) render();
       })
-      .catch((err) => console.warn("[Warp Studio] Gallery target:", err));
+      .catch(targetFailed);
+  }
+
+  /* After a deliberate change of what is listed: draw it now, then reorder the
+     bands if the set that fits this workflow turned out different. */
+  function settle() {
+    retarget()
+      .then(({ redraw }) => {
+        if (redraw) render();
+      })
+      .catch(targetFailed);
   }
 
   /* ---- loading ---- */
-
-  async function loadAbsent() {
-    try {
-      absent = await missingLoras();
-      absentError = "";
-    } catch (err) {
-      absent = null;
-      absentError = `${COPY.missingFailed} ${err?.message || err}`;
-    }
-    isMature = matureTest(everyEntry());
-  }
 
   const everyEntry = () => [
     ...(lib ? [...lib.loras, ...lib.models, ...lib.embeddings] : []),
@@ -632,99 +696,96 @@ export function renderGalleryView(el, options) {
     // A forced refresh (after a delete) never takes an in-flight load: its list may predate the change.
     if (loading && !force) return loading;
     const seq = ++generation;
-    const run = (async () => {
-      try {
-        if (lib) forget();
-        const [lorasList, modelsList, embeddingsList] = await Promise.all([
-          loras(),
-          // An older server has no models index, and that is no reason for the rest to fail.
-          models().catch(() => []),
-          embeddings().catch(() => []),
-        ]);
-        if (seq !== generation) return; // a newer load has the answer
-        lib = { loras: lorasList, models: modelsList, embeddings: embeddingsList };
-        isMature = matureTest(everyEntry());
-        error = "";
-        pickType();
-        const keys = new Set(everyEntry().map(cardKeyOf));
-        for (const key of cards.keys()) if (!keys.has(key)) cards.delete(key);
-        facets();
-      } catch (err) {
-        // A failed reload keeps the gallery that works; only a first load shows the error.
-        if (!lib) error = err?.message || String(err);
-        else console.warn("[Warp Studio] Could not reload the gallery:", err);
-      }
-      await retarget();
-      if (seq !== generation) return;
-      render();
-      // The missing list is the slow one; it fills in behind the first paint.
-      loadAbsent()
-        .then(() => {
-          if (seq !== generation) return;
-          options.onCount?.();
-          if (options.includeDownloadable?.() && type === "loras") {
-            facets();
-            return updateTarget().then(() => render());
-          }
-        })
-        .catch((err) => console.warn("[Warp Studio] Gallery:", err));
-    })().finally(() => {
+    const run = load(() => seq !== generation).finally(() => {
       if (loading === run) loading = null;
     });
     loading = run;
     return run;
   }
 
-  /* ---- rendering ---- */
-
-  function fragment(html) {
-    const template = document.createElement("template");
-    template.innerHTML = html;
-    return template.content;
+  /* `outdated` says a newer load has started: that one has the answer. */
+  async function load(outdated) {
+    try {
+      if (lib) forget();
+      const [lorasList, modelsList, embeddingsList] = await Promise.all([
+        loras(),
+        // An older server has no models index, and that is no reason for the rest to fail.
+        models().catch(() => []),
+        embeddings().catch(() => []),
+      ]);
+      if (outdated()) return;
+      lib = { loras: lorasList, models: modelsList, embeddings: embeddingsList };
+      isMature = matureTest(everyEntry());
+      error = "";
+      pickType();
+      const keys = new Set(everyEntry().map(cardKeyOf));
+      for (const key of cards.keys()) if (!keys.has(key)) cards.delete(key);
+      facets();
+    } catch (err) {
+      // A failed reload keeps the gallery that works; only a first load shows the error.
+      if (!lib) error = err?.message || String(err);
+      else console.warn("[Warp Studio] Could not reload the gallery:", err);
+    }
+    await retarget();
+    if (outdated()) return;
+    render();
+    // The missing list is the slow one; it fills in behind the first paint.
+    loadAbsent(outdated).catch((err) => console.warn("[Warp Studio] Gallery:", err));
   }
 
-  function scroller() {
-    for (let node = el.parentElement; node; node = node.parentElement) {
-      if (/(auto|scroll)/.test(getComputedStyle(node).overflowY)) return node;
+  async function loadAbsent(outdated) {
+    try {
+      absent = await missingLoras();
+      absentError = "";
+    } catch (err) {
+      absent = null;
+      absentError = `${COPY.missingFailed} ${err?.message || err}`;
     }
-    return document.scrollingElement;
+    isMature = matureTest(everyEntry());
+    if (outdated()) return;
+    options.onCount();
+    if (!options.includeDownloadable() || type !== "loras") return;
+    facets();
+    await updateTarget();
+    render();
   }
 
   /* ---- downloads and delete, painted in place ---- */
 
   // All of these go by the card's key.
   const painted = new Map(); // key -> the download state last painted, for "just downloaded"
-  const justDone = new Set();
+  const justDone = new Map(); // key -> the timer that ends its "Downloaded"
   const asking = new Map(); // key -> "confirming" | "deleting"
   const askTimers = new Map();
-  const doneTimers = new Set();
   const notes = new Map(); // key -> why a delete failed
 
-  function paintCard(hit) {
-    const key = hit.model.card;
-    const record = options.downloads?.().get(galleryKey(hit.model.key));
-    const state = slotState(record);
+  /* A download that ended since the last paint says so for a moment. */
+  function noteDone(key, state) {
     const before = painted.get(key);
-    if (state === "done" && (before === "waiting" || before === "downloading")) {
-      justDone.add(key);
-      const timer = setTimeout(() => {
-        doneTimers.delete(timer);
-        justDone.delete(key);
-        paintDownloads();
-      }, DONE_FOR);
-      doneTimers.add(timer);
-    }
     painted.set(key, state);
-    const ask = asking.get(key);
+    if (state !== "done" || (before !== "waiting" && before !== "downloading")) return;
+    clearTimeout(justDone.get(key));
+    const lapse = () => {
+      justDone.delete(key);
+      paintDownloads();
+    };
+    justDone.set(key, setTimeout(lapse, DONE_FOR));
+  }
+
+  /* A card's actions and its state line. */
+  function paintCard(hit) {
+    const { card: key, key: name } = hit.model;
+    const record = options.downloads().get(galleryKey(name));
+    const state = slotState(record);
+    noteDone(key, state);
+    const confirming = asking.get(key) === "confirming";
+    const deleting = asking.get(key) === "deleting";
+    const canTrash = options.canTrash();
     const html = galleryActionHtml(
       hit.model,
       record,
-      {
-        canTrash: Boolean(options.canTrash?.()),
-        confirming: ask === "confirming",
-        deleting: ask === "deleting",
-      },
-      options.escapeHtml
+      { canTrash, confirming, deleting },
+      escapeHtml
     );
     if (html !== hit.act) {
       hit.act = html;
@@ -735,11 +796,10 @@ export function renderGalleryView(el, options) {
       // Delete asks first: from the keyboard, the same key answers it.
       if (held) box.querySelector(`[data-g-action="${held}"]`)?.focus({ preventScroll: true });
     }
-    const confirming = ask === "confirming";
     // Delete's question is said in words over the picture, in red, until it lapses.
-    const text =
-      notes.get(key) || galleryStateText(record, { justDone: justDone.has(key), confirming });
-    const bad = Boolean(notes.get(key)) || state === "error" || confirming;
+    const failure = notes.get(key);
+    const text = failure || galleryStateText(record, { justDone: justDone.has(key), confirming });
+    const bad = Boolean(failure) || state === "error" || confirming;
     if (text !== hit.text || bad !== hit.bad) {
       hit.text = text;
       hit.bad = bad;
@@ -761,350 +821,281 @@ export function renderGalleryView(el, options) {
     if (hit) paintCard(hit);
   }
 
-  async function onAction(button, hit) {
-    const { card: key, key: name, kind } = hit.model;
-    const action = button.dataset.gAction;
-    if (action === "download") {
-      await options.onDownload?.(name);
-    } else if (action === "stop") {
-      await options.onStop?.(button.dataset.requestId || "");
-    } else if (action === "source") {
-      await options.onSource?.(name, kind);
-    } else if (action === "delete") {
-      const ask = asking.get(key);
-      if (ask === "deleting") return;
-      if (ask !== "confirming") {
-        notes.delete(key);
-        setAsking(key, "confirming");
-        askTimers.set(
-          key,
-          setTimeout(() => setAsking(key, null), CONFIRM_FOR)
-        );
-        return;
-      }
-      setAsking(key, "deleting");
-      const failure = await options.onDelete?.(name, kind);
-      if (failure) notes.set(key, failure);
-      // Success: the refresh has run and removed the card. Never repaint Delete under the
-      // cursor in between; only an error, or a card the server kept, turns it back.
-      if (failure || cards.has(key)) setAsking(key, null);
-      else asking.delete(key);
+  /* The first press only asks, for a few seconds; the second one deletes. */
+  async function onDelete({ card: key, key: name, kind }) {
+    const ask = asking.get(key);
+    if (ask === "deleting") return;
+    if (ask !== "confirming") {
+      notes.delete(key);
+      setAsking(key, "confirming");
+      const lapse = () => setAsking(key, null);
+      askTimers.set(key, setTimeout(lapse, CONFIRM_FOR));
+      return;
     }
+    setAsking(key, "deleting");
+    const failure = await options.onDelete(name, kind);
+    if (failure) notes.set(key, failure);
+    // Success: the refresh has run and removed the card. Never repaint Delete under the
+    // cursor in between; only an error, or a card the server kept, turns it back.
+    if (failure || cards.has(key)) setAsking(key, null);
+    else asking.delete(key);
     paintDownloads();
   }
 
-  /* One card for each stack, showing the version the stack is set to. A card is
-     rebuilt only when what it draws changed; its mark is painted separately. */
-  function cardsFor(stacks) {
-    const nodeOf = nodeResolver();
-    const { sort = "name" } = options.arrange?.() || {};
-    const stats = options.stats?.();
-    const wanted = stacks.map((stack) => {
-      const member = shownOf(stack);
-      const model = cardModel(
-        member,
-        member.model_id ? stats?.get?.(String(member.model_id)) : null
-      );
-      const ui = {
-        mark: null,
-        versions: stack.members.length,
-        versionLabel: versionLabel(member),
-        sort,
-        blur: matureMode() === "blur" && isMature(member),
-      };
-      return { stack, model, html: cardHtml(model, ui, options.escapeHtml) };
-    });
-    const fresh = [];
-    for (const item of wanted) {
-      const hit = cards.get(item.model.card);
-      if (hit && hit.html === item.html) {
-        hit.model = item.model;
-        hit.stack = item.stack;
-        paintOne(hit, nodeOf); // it may have sat out of the page while the prompt changed
-      } else fresh.push(item);
-    }
-    if (fresh.length) {
-      // One parse for every new card, not one per card.
-      const built = [...fragment(fresh.map((item) => item.html).join("")).children];
-      fresh.forEach(({ stack, model, html }, i) => {
-        const hit = {
-          html,
-          el: built[i],
-          model,
-          stack,
-          mark: null,
-          add: null,
-          act: null,
-          text: null,
-        };
-        cards.set(model.card, hit);
-        paintCard(hit);
-        paintOne(hit, nodeOf);
-      });
-    }
-    return wanted.map((item) => cards.get(item.model.card).el);
+  async function onAction({ dataset }, model) {
+    if (dataset.gAction === "delete") return onDelete(model);
+    if (dataset.gAction === "download") await options.onDownload(model.key);
+    else if (dataset.gAction === "stop") await options.onStop(dataset.requestId);
+    else if (dataset.gAction === "source") await options.onSource(model.key, model.kind);
+    paintDownloads();
   }
 
-  /* The bands that exist whatever the filters hide: bases, or categories by label. */
-  const foldedNow = (all, groupBy) => {
-    const stats = options.stats?.();
-    const name = (entry) => {
-      if (groupBy !== "category") return groupOf(entry);
-      const key = categoryOf({ members: [entry] }, stats);
-      return key ? CATEGORY_LABELS[key] : NO_CATEGORY;
+  /* ---- rendering ---- */
+
+  /* What a stack's card draws; its mark is painted separately. */
+  function cardOf(stack) {
+    const member = shownOf(stack);
+    const numbers = member.model_id ? options.stats().get(String(member.model_id)) : null;
+    const model = cardModel(member, numbers);
+    const ui = {
+      versions: stack.members.length,
+      versionLabel: versionLabel(member),
+      sort: options.arrange().sort,
+      blur: options.matureMode() === "blur" && isMature(member),
     };
-    return foldedIn(readFolded(type), new Set(all.map(name)));
-  };
+    return { stack, model, html: cardHtml(model, ui, escapeHtml) };
+  }
+
+  /* One card for each stack, showing the version the stack is set to. A card is
+     rebuilt only when what it draws changed. */
+  function cardsFor(stacks) {
+    const nodeOf = nodeResolver();
+    const wanted = stacks.map(cardOf);
+    const fresh = wanted.filter((item) => cards.get(item.model.card)?.html !== item.html);
+    // One parse for every new card, not one per card.
+    const built = [...fragment(fresh.map((item) => item.html).join("")).children];
+    fresh.forEach((item, i) => {
+      const hit = { ...item, el: built[i], mark: null, add: null, act: null, text: null };
+      cards.set(item.model.card, hit);
+      paintCard(hit);
+    });
+    return wanted.map(({ stack, model }) => {
+      const hit = Object.assign(cards.get(model.card), { stack, model });
+      paintOne(hit, nodeOf); // it may have sat out of the page while the prompt changed
+      return hit.el;
+    });
+  }
 
   function render() {
-    closeMenu();
-    const box = el.isConnected ? scroller() : null;
-    const top = box ? box.scrollTop : 0;
-    let content;
+    popup.close();
+    const box = el.isConnected ? scrollerOf(el) : null;
+    const top = box?.scrollTop;
     bandStacks = new Map();
+    shown = 0;
     drawTypes();
     drawNote();
-    if (!lib) {
-      shown = 0;
-      content = error
-        ? fragment(`<div class="cu-g-error">${esc(`Could not load the gallery: ${error}`)}</div>`)
-        : fragment(
-            `<div class="cu-loading-note"><span class="cu-spinner" aria-hidden="true"></span>${esc(COPY.loading)}</div>`
-          );
-    } else {
-      const inType = listOf(type);
-      const all = allowed(inType);
-      const filter = options.filter?.() || {};
-      const visible = filterEntries(all, {
-        query: typeof options.query === "function" ? options.query() || "" : query,
-        bases: filter.bases ?? null,
-        categories: options.categories?.() ?? null,
-        stats: options.stats?.(),
-      });
-      // A file that is not on this drive has no sibling versions: it stands alone.
-      const stacks = [
-        ...stackEntries(visible.filter((entry) => !entry.missing)),
-        ...visible
-          .filter((entry) => entry.missing)
-          .map((entry) => ({ key: `file:${cardKeyOf(entry)}`, members: [entry] })),
-      ];
-      const kept = filtering()
-        ? stacks.filter((stack) => fitting.has(groupOf(stack.members[0])))
-        : stacks;
-      shown = kept.length;
-      if (!kept.length) {
-        content = fragment(
+    bandsEl.replaceChildren(lib ? listContent() : waitingContent());
+    if (box && box.scrollTop !== top) box.scrollTop = top;
+    options.onCount();
+  }
+
+  function waitingContent() {
+    return error
+      ? fragment(`<div class="cu-g-error">${esc(`Could not load the gallery: ${error}`)}</div>`)
+      : fragment(
+          `<div class="cu-loading-note"><span class="cu-spinner" aria-hidden="true"></span>${esc(COPY.loading)}</div>`
+        );
+  }
+
+  /* The bands, or why there are none, between the notes about what is left out. */
+  function listContent() {
+    const inType = listOf(type);
+    const all = allowed(inType);
+    const stacks = stacksOf(all);
+    shown = stacks.length;
+    const content = shown
+      ? bandsContent(stacks, all)
+      : fragment(
           `<div class="cu-empty">${esc(inType.length ? COPY.empty : COPY.none[type])}</div>`
         );
-      } else {
-        const { groupBy = "base", sort = "name" } = options.arrange?.() || {};
-        const folded = groupBy === "none" ? new Set() : foldedNow(all, groupBy);
-        const bands = arrange(kept, { groupBy, sort, fitting, stats: options.stats?.() });
-        const title = fitTitle();
-        content = fragment(
-          bands
-            .map((band) =>
-              bandHtml(
-                { base: band.base, entries: band.stacks },
-                {
-                  fits: band.fits,
-                  quiet: fitting.size > 0 && !band.fits,
-                  folded: folded.has(band.base),
-                  fitTitle: title,
-                  noun: NOUN[type],
-                },
-                options.escapeHtml
-              )
-            )
-            .join("")
-        );
-        const grids = content.querySelectorAll(".cu-g-grid");
-        bands.forEach((band, i) => {
-          bandStacks.set(band.base, band.stacks);
-          // A folded band draws no cards at all.
-          if (!folded.has(band.base)) grids[i].append(...cardsFor(band.stacks));
-        });
-      }
-    }
     const hidden = matureNotice(hiddenModels());
     if (hidden) content.append(fragment(`<div class="cu-mature-note">${esc(hidden)}</div>`));
-    if (lib && absentError && type === "loras" && options.includeDownloadable?.()) {
+    if (absentError && type === "loras" && options.includeDownloadable()) {
       content.prepend(fragment(`<div class="cu-g-error">${esc(absentError)}</div>`));
     }
-    bandsEl.replaceChildren(content);
-    if (box && box.scrollTop !== top) box.scrollTop = top;
-    options.onCount?.();
+    return content;
+  }
+
+  /* The entries the search and the filters leave, as stacks. */
+  function stacksOf(entries) {
+    const visible = filterEntries(entries, {
+      query: options.query(),
+      bases: options.filter().bases,
+      categories: options.categories(),
+      stats: options.stats(),
+    });
+    const stacks = [
+      ...stackEntries(visible.filter((entry) => !entry.missing)),
+      // A file that is not on this drive has no sibling versions: it stands alone.
+      ...visible
+        .filter((entry) => entry.missing)
+        .map((entry) => ({ key: `file:${cardKeyOf(entry)}`, members: [entry] })),
+    ];
+    return filtering() ? stacks.filter((stack) => fitting.has(groupOf(stack.members[0]))) : stacks;
+  }
+
+  function bandsContent(stacks, all) {
+    const { groupBy, sort } = options.arrange();
+    const stats = options.stats();
+    const bands = arrange(stacks, { groupBy, sort, fitting, stats });
+    // Folds go by the bands that exist whatever the filters hide.
+    const names = all.map((entry) => bandOf({ members: [entry] }, groupBy, stats));
+    const folded = foldedIn(groupBy === "none" ? [] : readFolded(type), names);
+    const look = (band) => ({
+      fits: band.fits,
+      quiet: fitting.size > 0 && !band.fits,
+      folded: folded.has(band.base),
+      fitTitle: fitTitle(),
+      noun: NOUN[type],
+    });
+    const content = fragment(
+      bands
+        .map((band) => bandHtml({ base: band.base, entries: band.stacks }, look(band), escapeHtml))
+        .join("")
+    );
+    const grids = content.querySelectorAll(".cu-g-grid");
+    bands.forEach((band, i) => {
+      bandStacks.set(band.base, band.stacks);
+      // A folded band draws no cards at all.
+      if (!folded.has(band.base)) grids[i].append(...cardsFor(band.stacks));
+    });
+    return content;
   }
 
   /* The type switch, drawn only when it changed so a focused button keeps focus.
      One type alone needs no switch. */
   function drawTypes() {
     const have = availableTypes();
-    const html = have.length > 1 ? typeSwitchHtml(have, type, options.escapeHtml) : "";
-    if (html !== typesShown) {
-      typesEl.innerHTML = html;
-      typesShown = html;
-    }
+    const html = have.length > 1 ? typeSwitchHtml(have, type, escapeHtml) : "";
+    if (html === typesShown) return;
+    typesEl.innerHTML = html;
+    typesShown = html;
   }
 
-  /* ---- version lists ---- */
-
-  function closeMenu() {
-    if (!openMenu) return;
-    openMenu.menu.remove();
-    openMenu.chip?.setAttribute("aria-expanded", "false");
-    openMenu = null;
-    document.removeEventListener("click", onOutside, true);
-    document.removeEventListener("keydown", onEscape, true);
-  }
-
-  function onOutside(ev) {
-    if (openMenu && !openMenu.card.contains(ev.target)) closeMenu();
-  }
-
-  function onEscape(ev) {
-    if (ev.key !== "Escape" || !openMenu) return;
-    const chip = openMenu.chip;
-    closeMenu();
-    chip?.focus({ preventScroll: true });
-  }
+  /* ---- clicks ---- */
 
   function openVersions(card, hit, chip) {
-    const same = openMenu?.card === card;
-    closeMenu();
-    if (same) return;
     const items = hit.stack.members.map((member) => ({
       id: member.id,
       label: versionLabel(member),
       date: typeof member.published === "string" ? member.published.slice(0, 10) : "",
       current: member.id === hit.model.key,
     }));
-    const menu = document.createElement("div");
-    menu.className = "cu-g-vmenu";
-    menu.setAttribute("role", "group");
-    menu.innerHTML = versionMenuHtml(items, options.escapeHtml);
-    card.append(menu);
-    // The list may reach over the cards beside it, toward the side with more room,
-    // so a long name shows whole; never past the gallery's edge.
-    const box = el.getBoundingClientRect();
-    const at = card.getBoundingClientRect();
-    const toRight = box.right - at.left - 12;
-    const toLeft = at.right - box.left - 12;
-    if (toRight >= toLeft) {
-      menu.style.left = "6px";
-      menu.style.right = "auto";
-    }
-    const room = Math.max(toRight, toLeft);
-    if (room > 0) menu.style.maxWidth = `${Math.floor(room)}px`;
-    chip.setAttribute("aria-expanded", "true");
-    openMenu = { card, menu, chip };
-    document.addEventListener("click", onOutside, true);
-    document.addEventListener("keydown", onEscape, true);
-    (menu.querySelector("[aria-current]") || menu.firstElementChild)?.focus({
-      preventScroll: true,
-    });
+    const menu = popup.toggle(card, chip, "cu-g-vmenu", versionMenuHtml(items, escapeHtml));
+    if (menu) reachOut(menu, card, el);
   }
 
   /* Picking a version: the card for that version takes the old one's place. */
   function pickVersion(card, hit, id) {
-    closeMenu();
+    popup.close();
     if (id === hit.model.key) return;
     chosen.set(hit.stack.key, id);
     const [next] = cardsFor([hit.stack]);
     card.replaceWith(next);
-    next.querySelector(".cu-g-vers")?.focus({ preventScroll: true });
-  }
-
-  /* ---- events ---- */
-
-  /* After a deliberate change of what is listed: draw it now, then reorder the
-     bands if the set that fits this workflow turned out different. */
-  function settle() {
-    retarget()
-      .then(({ redraw }) => {
-        if (redraw) render();
-      })
-      .catch((err) => console.warn("[Warp Studio] Gallery target:", err));
+    next.querySelector(".cu-g-vers").focus({ preventScroll: true });
   }
 
   /* A click on a card's Add: put that model in the workflow. */
   function pickCard(hit, ev) {
-    if (hit.model.missing) return; // not on this drive: nothing to use
-    if (type === "models") {
-      const loader = currentLoader(app, hit.model.kind);
-      if (!loader) return;
-      // Marked already (some version of this model is loaded): nothing to do.
-      if (hit.stack.members.some((member) => sameModelName(loadedModel(loader), member.id))) return;
-      // The widget's own callback can throw after the value is set, so the
-      // marks are repainted either way. Every card repaints: the model that was
-      // loaded before loses its mark now, not on the next watch tick.
-      try {
-        if (!setLoaderModel(loader, hit.model.key)) return;
-        noteLoaderUsed(loader);
-      } finally {
-        paintTargets();
-      }
-    } else {
-      const node = galleryTarget(app, destinations());
-      if (node !== target) follow(false); // the selection moved without telling us
-      if (!node) return;
-      if (type === "embeddings") {
-        // Any version of the stack already in the prompt counts, as for models.
-        if (hit.stack.members.some((member) => embeddingIn(node, stemOf(member.id)))) return;
-        if (!addEmbeddingToNode(node, hit.model.stem)) return;
-      } else if (!cycleInNode(node, hit.model.stem)) return;
-      noteUsed(node);
-      target = node;
-      paintOne(hit, nodeResolver());
-    }
+    const added = type === "models" ? loadModel(hit) : addToPrompt(hit);
     // Adding moved focus into the node's box, and Add was drawn again. A press from
     // the keyboard (no pointer, so detail 0) gets it back, so the reader keeps their place.
-    if (ev.detail === 0) hit.el.querySelector("[data-g-add-btn]")?.focus({ preventScroll: true });
+    if (added && ev.detail === 0) {
+      hit.el.querySelector("[data-g-add-btn]")?.focus({ preventScroll: true });
+    }
   }
 
-  bandsEl.addEventListener("click", (ev) => {
-    const at = ev.target instanceof Element ? ev.target : null;
-    if (!at) return;
-    const card = at.closest("[data-g-key]");
-    const hit = card ? cards.get(card.dataset.gKey) : null;
-    const chip = at.closest("[data-g-vers]");
-    const item = at.closest("[data-g-ver]");
-    const add = at.closest("[data-g-add-btn]");
-    const action = at.closest("[data-g-action]");
-    const fold = at.closest("[data-g-fold]");
-    if (fold) return toggleBand(fold.closest("[data-g-band]"));
-    if (!card || !hit) return;
-    if (item) return pickVersion(card, hit, item.dataset.gVer);
-    if (chip) return openVersions(card, hit, chip);
-    if (action) {
-      // The action buttons are siblings of the face, so these clicks never reach its pick.
-      if (action.disabled) return;
-      onAction(action, hit).catch((err) => console.warn("[Warp Studio] Gallery action:", err));
-      return;
+  /* Whether the model went into its loader. */
+  function loadModel({ model, stack }) {
+    const loader = currentLoader(app, model.kind);
+    if (!loader) return false;
+    // Marked already (some version of this model is loaded): nothing to do.
+    if (stack.members.some((member) => sameModelName(loadedModel(loader), member.id))) return false;
+    // The widget's own callback can throw after the value is set, so the
+    // marks are repainted either way. Every card repaints: the model that was
+    // loaded before loses its mark now, not on the next watch tick.
+    try {
+      if (!setLoaderModel(loader, model.key)) return false;
+      noteLoaderUsed(loader);
+      return true;
+    } finally {
+      paintTargets();
     }
-    if (add && !add.disabled) pickCard(hit, ev);
-  });
+  }
+
+  /* Whether the prompt changed: a LoRA goes on, parked, on; an embedding is added once. */
+  function addToPrompt(hit) {
+    const { model, stack } = hit;
+    const node = galleryTarget(app, destinations());
+    if (node !== target) follow(false); // the selection moved without telling us
+    if (!node) return false;
+    if (type === "loras") {
+      if (!cycleInNode(node, model.stem)) return false;
+    } else {
+      // Any version of the stack already in the prompt counts, as for models.
+      if (stack.members.some((member) => embeddingIn(node, stemOf(member.id)))) return false;
+      if (!addEmbeddingToNode(node, model.stem)) return false;
+    }
+    noteUsed(node);
+    target = node;
+    paintOne(hit, nodeResolver());
+    return true;
+  }
 
   /* Folding in place: only this band's cards come or go, so nothing else moves. */
   function toggleBand(band) {
-    const base = band?.dataset.gBand;
-    if (base == null || !bandStacks.has(base)) return;
+    const base = band.dataset.gBand;
     const stored = toggleFolded(readFolded(type), base);
     writeStored(foldedKey(type), JSON.stringify(stored));
-    const now = stored.includes(base);
-    band.toggleAttribute("data-folded", now);
+    const folded = stored.includes(base);
+    band.toggleAttribute("data-folded", folded);
     const head = band.querySelector("[data-g-fold]");
-    head?.setAttribute("aria-expanded", String(!now));
-    head?.setAttribute("data-collapsed", String(now));
-    const grid = band.querySelector(".cu-g-grid");
-    if (now) grid.replaceChildren();
-    else grid.append(...cardsFor(bandStacks.get(base)));
+    head.setAttribute("aria-expanded", String(!folded));
+    head.setAttribute("data-collapsed", String(folded));
+    band
+      .querySelector(".cu-g-grid")
+      .replaceChildren(...(folded ? [] : cardsFor(bandStacks.get(base))));
   }
 
+  bandsEl.addEventListener("click", (ev) => {
+    const button = ev.target.closest("button");
+    if (!button || button.disabled) return;
+    const { gFold, gVer, gVers, gAction, gAddBtn } = button.dataset;
+    if (gFold !== undefined) return toggleBand(button.closest("[data-g-band]"));
+    const card = button.closest("[data-g-key]");
+    const hit = cards.get(card.dataset.gKey);
+    if (!hit) return; // its model is gone; the next render takes the card away
+    if (gVer !== undefined) pickVersion(card, hit, gVer);
+    else if (gVers !== undefined) openVersions(card, hit, button);
+    else if (gAddBtn !== undefined) pickCard(hit, ev);
+    else if (gAction) {
+      onAction(button, hit.model).catch((err) =>
+        console.warn("[Warp Studio] Gallery action:", err)
+      );
+    }
+  });
+
+  // Load errors do not bubble, hence the capture.
+  bandsEl.addEventListener(
+    "error",
+    ({ target: img }) =>
+      replacePicture(img, cards.get(img.closest("[data-g-key]").dataset.gKey)?.model),
+    true
+  );
+
   typesEl.addEventListener("click", (ev) => {
-    const button = ev.target instanceof Element ? ev.target.closest("[data-g-type]") : null;
-    const next = button?.dataset.gType;
-    if (!next || next === type || !TYPES.includes(next)) return;
+    const next = ev.target.closest("[data-g-type]")?.dataset.gType;
+    if (!next || next === type) return;
     type = next;
     writeStored(TYPE_KEY, type);
     facets();
@@ -1112,75 +1103,29 @@ export function renderGalleryView(el, options) {
     settle();
   });
 
-  /* The picker: its button opens the list of nodes, an item makes that node the
-     target. The list closes the way a card's version list does. */
-  function openDestinations(wrap, chip) {
-    const same = openMenu?.card === wrap;
-    closeMenu();
-    if (same || !dests.length) return;
-    const current = dests.findIndex((d) => d.node === target);
-    const menu = document.createElement("div");
-    menu.className = "cu-g-vmenu cu-g-dmenu";
-    menu.setAttribute("role", "group");
-    menu.innerHTML = destinationMenuHtml(dests, current, options.escapeHtml);
-    wrap.append(menu);
-    chip.setAttribute("aria-expanded", "true");
-    openMenu = { card: wrap, menu, chip };
-    document.addEventListener("click", onOutside, true);
-    document.addEventListener("keydown", onEscape, true);
-    (menu.querySelector("[aria-current]") || menu.firstElementChild)?.focus({
-      preventScroll: true,
-    });
-  }
-
   noteEl.addEventListener("click", (ev) => {
-    const at = ev.target instanceof Element ? ev.target : null;
-    if (at?.closest("[data-g-only]")) {
+    const button = ev.target.closest("button");
+    if (!button) return;
+    const { gOnly, gDest, gDestOpen } = button.dataset;
+    if (gOnly !== undefined) {
       onlyBase = !onlyBase;
       writeStored(ONLY_KEY, onlyBase ? "1" : "0");
       render();
       noteEl.querySelector("[data-g-only]")?.focus({ preventScroll: true });
-      return;
-    }
-    const item = at?.closest("[data-g-dest]");
-    if (item) {
-      const picked = dests[Number(item.dataset.gDest)];
-      closeMenu();
-      if (!picked) return;
+    } else if (gDestOpen !== undefined) {
+      // The picker: its list makes one of its nodes the target.
+      const at = dests.findIndex((d) => d.node === target);
+      const html = destinationMenuHtml(dests, at, escapeHtml);
+      popup.toggle(button.closest(".cu-g-dest-wrap"), button, "cu-g-vmenu cu-g-dmenu", html);
+    } else if (gDest !== undefined) {
+      const picked = dests[Number(gDest)];
+      popup.close();
+      if (!picked) return; // taken out of the workflow while the list was open
       chooseTarget(app, picked.node);
       follow();
       noteEl.querySelector("[data-g-dest-open]")?.focus({ preventScroll: true });
-      return;
     }
-    const chip = at?.closest("[data-g-dest-open]");
-    if (chip) openDestinations(chip.closest(".cu-g-dest-wrap"), chip);
   });
-
-  // A thumbnail that fails to load becomes the quiet stem box, in the same space.
-  // Load errors do not bubble, hence the capture.
-  bandsEl.addEventListener(
-    "error",
-    (ev) => {
-      const img = ev.target;
-      if (!(img instanceof HTMLImageElement)) return;
-      if (img.classList.contains("cu-g-avatar")) {
-        // A dead avatar falls back to what a creator without one gets: the initial.
-        const hitCard = cards.get(img.closest("[data-g-key]")?.dataset.gKey);
-        const initial = document.createElement("span");
-        initial.className = "cu-g-avatar";
-        initial.textContent = Array.from(hitCard?.model.creator || "")[0]?.toUpperCase() ?? "";
-        img.replaceWith(initial);
-        return;
-      }
-      if (!img.closest(".cu-g-thumb")) return;
-      const hit = cards.get(img.closest("[data-g-key]")?.dataset.gKey);
-      const blank = document.createElement("span");
-      blank.className = "cu-g-noimg";
-      blank.textContent = hit?.model.stem || "";
-      img.replaceWith(blank);
-    },
-    true
-  );
 
   /* ---- keeping up with the workflow ---- */
 
@@ -1188,7 +1133,7 @@ export function renderGalleryView(el, options) {
   // and only for the node the marks are about.
   let markTimer = 0;
   const onPromptChanged = (ev) => {
-    if (type === "models" || !target || ev?.detail?.node !== target) return;
+    if (type === "models" || !target || ev.detail?.node !== target) return;
     clearTimeout(markTimer);
     markTimer = setTimeout(paintTargets, MARK_DELAY);
   };
@@ -1220,12 +1165,9 @@ export function renderGalleryView(el, options) {
   function stop() {
     clearInterval(watch);
     clearTimeout(markTimer);
-    for (const timer of doneTimers) clearTimeout(timer);
-    doneTimers.clear();
-    for (const timer of askTimers.values()) clearTimeout(timer);
-    askTimers.clear();
+    for (const timer of [...justDone.values(), ...askTimers.values()]) clearTimeout(timer);
     window.removeEventListener(PROMPT_CHANGED, onPromptChanged);
-    closeMenu();
+    popup.close();
   }
 
   onSelection = () => {
@@ -1242,10 +1184,8 @@ export function renderGalleryView(el, options) {
       render();
       settle();
     },
-    setQuery(next) {
-      query = String(next ?? "");
-      render();
-    },
+    // The search itself is read through options.query().
+    setQuery: () => render(),
     count: () => (lib ? shown : null),
     downloadableCount: () => (absent ? allowed(absent).length : 0),
     type: () => type,
