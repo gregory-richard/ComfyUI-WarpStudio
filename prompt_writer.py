@@ -9,6 +9,7 @@ therefore never receive the user's key. Keys are never logged, returned or
 written, and are scrubbed from any error text.
 """
 
+import asyncio
 import base64
 import datetime
 import http.client
@@ -26,6 +27,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -140,13 +142,9 @@ def key_for(url: str, env: Mapping[str, str], key_file: Path | None) -> str | No
     """
     host = _host(url)
     key = _saved_key(_key_name(url), key_file) or _saved_key(host, key_file)
-    if key:
-        return key
-    if host in NANOGPT_HOSTS:
+    if not key and host in NANOGPT_HOSTS:
         key = env.get(NANOGPT_ENV)
-        if key:
-            return key
-    return None
+    return key or None
 
 
 def check_url(url: str) -> None:
@@ -348,17 +346,13 @@ def _send(url, *, api_key, body=None, timeout, opener):
         except Exception:
             raw = b""
         raise PromptWriterError(_scrub(_error_message(exc.code, raw), api_key)) from None
-    except urllib.error.URLError as exc:
-        reason = getattr(exc, "reason", exc)
-        if isinstance(reason, TimeoutError):
-            raise _broke_off(host, reason, api_key, timeout) from None
-        raise PromptWriterError(_scrub(f"Could not reach {host}: {reason}", api_key)) from None
     except http.client.HTTPException as exc:
         raise _broke_off(host, exc, api_key, timeout) from None
     except OSError as exc:
-        if isinstance(exc, TimeoutError):
-            raise _broke_off(host, exc, api_key, timeout) from None
-        raise PromptWriterError(_scrub(f"Could not reach {host}: {exc}", api_key)) from None
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        if isinstance(reason, TimeoutError):
+            raise _broke_off(host, reason, api_key, timeout) from None
+        raise PromptWriterError(_scrub(f"Could not reach {host}: {reason}", api_key)) from None
 
 
 def _price(value) -> float | None:
@@ -560,16 +554,13 @@ def build_messages(
 
 def parse_reply(payload: dict) -> str:
     """The visible answer; reasoning fields and <think> blocks are dropped."""
-    content = None
     try:
         content = payload["choices"][0]["message"].get("content")
     except (KeyError, IndexError, TypeError, AttributeError):
         content = None
     if isinstance(content, list):
         content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
-    if not isinstance(content, str):
-        content = ""
-    text = _split_think(content)[1]
+    text = _split_think(content)[1] if isinstance(content, str) else ""
     if not text:
         raise PromptWriterError("The model returned no text")
     return text
@@ -1208,6 +1199,110 @@ def _log_result(path, request_id: str, start: float, **fields) -> None:
     append_log(path, {"event": "result", "id": request_id, **fields})
 
 
+@dataclass
+class _WriteRequest:
+    """A write request, checked."""
+
+    base_url: str
+    model_id: str
+    idea: str
+    previous: str | None
+    temperature: float
+    effort: str | None
+    # The user's own system prompt as it was read for this write. The browser keeps
+    # it with the version, so what a version was written with can be read later.
+    system: str
+    loras: dict | None
+    turns: list
+    references: list
+
+
+def _temperature(raw) -> float:
+    try:
+        temperature = float(raw)
+    except (TypeError, ValueError):
+        temperature = DEFAULT_TEMPERATURE
+    return min(2.0, max(0.0, temperature))
+
+
+def _reasoning_effort(raw) -> str | None:
+    effort = raw.strip().lower() if isinstance(raw, str) else ""
+    return effort if effort in REASONING_LEVELS else None
+
+
+def _read_write_request(body: dict, settings: dict) -> _WriteRequest:
+    if not isinstance(body, dict):
+        raise PromptWriterError("Invalid request")
+    model_id = str(body.get("model") or "").strip()
+    if not model_id:
+        raise PromptWriterError("Choose a model first")
+    idea = str(body.get("idea") or "").strip()
+    previous = str(body.get("previous_result") or "")
+    if not idea and not previous.strip():
+        raise PromptWriterError("Type an idea first")
+    return _WriteRequest(
+        base_url=str(body.get("base_url") or DEFAULT_BASE_URL).strip(),
+        model_id=model_id,
+        idea=idea,
+        previous=previous if previous.strip() else None,
+        temperature=_temperature(body.get("temperature", DEFAULT_TEMPERATURE)),
+        effort=_reasoning_effort(body.get("reasoning_effort")),
+        system=read_system_prompt(_settings_folder(settings), str(body.get("system_prompt") or "")),
+        loras=clean_loras(body.get("loras")),
+        turns=_turns(body.get("turns")),
+        references=_reference_names(body.get("references")),
+    )
+
+
+def _listed_model(base_url: str, model_id: str, api_key: str | None, opener) -> dict | None:
+    """The provider's own entry for a model, for its prices; None when it lists none."""
+    try:
+        models = list_models(base_url, api_key=api_key, opener=opener)
+    except PromptWriterError:
+        return None
+    return next((m for m in models if m["id"] == model_id), None)
+
+
+def _request_entry(request_id: str, body: dict, asked: _WriteRequest) -> dict:
+    """The log line of a write. Names only: never the key, never the images themselves."""
+    return {
+        "event": "request",
+        "id": request_id,
+        "chat": str(body.get("chat_id") or "") or None,
+        "host": _host(asked.base_url),
+        "model": asked.model_id,
+        "system_prompt": str(body.get("system_prompt") or ""),
+        "temperature": asked.temperature,
+        "reasoning_effort": asked.effort,
+        "idea": asked.idea,
+        "previous_result": asked.previous,
+        "images": asked.references,
+        "turns": asked.turns,
+        "loras": {
+            "scope": str(body.get("lora_scope") or "off"),
+            "available": len(asked.loras["available"]) if asked.loras else 0,
+            "active": len(asked.loras["active"]) if asked.loras else 0,
+        },
+    }
+
+
+def _reply(out: dict, loras: dict | None) -> dict:
+    """What a finished write answers: the model's question, or its prompt and the LoRAs it suggests."""
+    question = split_question(out["text"])
+    if question is not None:
+        if not question:
+            raise PromptWriterError("The model returned no text")
+        kept = ("reasoning", "seconds", "usage", "cost")
+        return {"question": question, **{k: out[k] for k in kept}}
+    if loras is None:
+        return {**out, "suggestions": []}
+    refs = {lora["ref"] for lora in loras["available"]}
+    text, suggestions = split_suggestions(out["text"], refs, _suggestion_limit(loras))
+    if not text.strip():
+        raise PromptWriterError("The model returned no text")
+    return {**out, "text": text, "suggestions": suggestions}
+
+
 def handle_write(
     body: dict,
     *,
@@ -1225,108 +1320,39 @@ def handle_write(
     request_id = None
     start = 0.0
     try:
-        if not isinstance(body, dict):
-            raise PromptWriterError("Invalid request")
-        base_url = str(body.get("base_url") or DEFAULT_BASE_URL).strip()
-        model_id = str(body.get("model") or "").strip()
-        if not model_id:
-            raise PromptWriterError("Choose a model first")
-        idea = str(body.get("idea") or "").strip()
-        previous = str(body.get("previous_result") or "")
-        previous = previous if previous.strip() else None
-        if not idea and not previous:
-            raise PromptWriterError("Type an idea first")
-        try:
-            temperature = float(body.get("temperature", DEFAULT_TEMPERATURE))
-        except (TypeError, ValueError):
-            temperature = DEFAULT_TEMPERATURE
-        temperature = min(2.0, max(0.0, temperature))
-        raw_effort = body.get("reasoning_effort")
-        effort = raw_effort.strip().lower() if isinstance(raw_effort, str) else ""
-        effort = effort if effort in REASONING_LEVELS else None
-        system = read_system_prompt(
-            _settings_folder(settings), str(body.get("system_prompt") or "")
-        )
-        # The user's own system prompt as it was read for this write. The browser keeps
-        # it with the version, so what a version was written with can be read later.
-        own_system = system
-        loras = clean_loras(body.get("loras"))
-        turns = _turns(body.get("turns"))
-        # The LoRA rules carry the question rule; without them it stands alone.
-        extra = (lora_instructions(loras) if loras else "") or QUESTION_RULE
-        system = f"{system.rstrip()}\n\n{extra}"
-        names = _reference_names(body.get("references"))
-        images = [_image_data_url(name, image_path) for name in names]
-        key = _key_or_error(base_url, env, key_file, this_pc)
-        try:
-            models = list_models(base_url, api_key=key, opener=opener)
-            model = next((m for m in models if m["id"] == model_id), None)
-        except PromptWriterError:
-            model = None
+        asked = _read_write_request(body, settings)
+        images = [_image_data_url(name, image_path) for name in asked.references]
+        key = _key_or_error(asked.base_url, env, key_file, this_pc)
+        model = _listed_model(asked.base_url, asked.model_id, key, opener)
         request_id = uuid.uuid4().hex
         start = time.monotonic()
-        # Names only: never the key, never the images themselves.
-        append_log(
-            log_path,
-            {
-                "event": "request",
-                "id": request_id,
-                "chat": str(body.get("chat_id") or "") or None,
-                "host": _host(base_url),
-                "model": model_id,
-                "system_prompt": str(body.get("system_prompt") or ""),
-                "temperature": temperature,
-                "reasoning_effort": effort,
-                "idea": idea,
-                "previous_result": previous,
-                "images": names,
-                "turns": turns,
-                "loras": {
-                    "scope": str(body.get("lora_scope") or "off"),
-                    "available": len(loras["available"]) if loras else 0,
-                    "active": len(loras["active"]) if loras else 0,
-                },
-            },
-            rotate=True,
-        )
+        append_log(log_path, _request_entry(request_id, body, asked), rotate=True)
         # Listing the models can take a while; a write stopped by then costs nothing.
         if stopped is not None and stopped():
             raise PromptWriterError("Stopped")
+        # The LoRA rules carry the question rule; without them it stands alone.
+        extra = (lora_instructions(asked.loras) if asked.loras else "") or QUESTION_RULE
         out = write(
-            base_url,
-            model_id,
-            system,
-            temperature,
-            idea,
-            previous,
+            asked.base_url,
+            asked.model_id,
+            f"{asked.system.rstrip()}\n\n{extra}",
+            asked.temperature,
+            asked.idea,
+            asked.previous,
             images,
             api_key=key,
             model=model,
             opener=opener,
-            turns=turns,
+            turns=asked.turns,
             on_delta=on_delta,
             stopped=stopped,
-            reasoning_effort=effort,
+            reasoning_effort=asked.effort,
         )
-        question = split_question(out["text"])
-        if question is not None:
-            if not question:
-                raise PromptWriterError("The model returned no text")
-            kept = ("reasoning", "seconds", "usage", "cost")
-            asked = {"question": question, **{k: out[k] for k in kept}}
-            _log_result(log_path, request_id, start, outcome="question", **asked)
-            return {**asked, "system_prompt_text": own_system}
-        out["suggestions"] = []
-        if loras is not None:
-            refs = {lora["ref"] for lora in loras["available"]}
-            out["text"], out["suggestions"] = split_suggestions(
-                out["text"], refs, _suggestion_limit(loras)
-            )
-            if not out["text"].strip():
-                raise PromptWriterError("The model returned no text")
-        _log_result(log_path, request_id, start, outcome="text", **out)
+        reply = _reply(out, asked.loras)
+        outcome = "question" if "question" in reply else "text"
+        _log_result(log_path, request_id, start, outcome=outcome, **reply)
         # After the log line: the log keeps the file's name, not its text on every line.
-        return {**out, "system_prompt_text": own_system}
+        return {**reply, "system_prompt_text": asked.system}
     except PromptWriterError as exc:
         message = _scrub(str(exc), key)
         outcome = "stopped" if message == "Stopped" else "error"
@@ -1521,6 +1547,208 @@ def key_status(base_url: str, *, env, key_file) -> dict:
     return {"set": bool(source), "source": source, "host": sorted(names)[0]}
 
 
+async def _sent(request):
+    """The JSON a request holds."""
+    try:
+        return await request.json()
+    except Exception:
+        raise PromptWriterError("Invalid request body") from None
+
+
+async def _sent_fields(request) -> dict:
+    body = await _sent(request)
+    if not isinstance(body, dict):
+        raise PromptWriterError("Invalid request body")
+    return body
+
+
+async def _pass_on(events: asyncio.Queue, request, response) -> None:
+    """Send each event as one line of JSON, up to the "done" one or until the browser is gone."""
+    while True:
+        try:
+            event = await asyncio.wait_for(events.get(), 1.0)
+        except asyncio.TimeoutError:
+            # Nothing to write while the model thinks in silence: is the browser still there?
+            if request.transport is None or request.transport.is_closing():
+                return
+            continue
+        await response.write((json.dumps(event) + "\n").encode("utf-8"))
+        if event["type"] == "done":
+            await response.write_eof()
+            return
+
+
+class _LlmRoutes:
+    """The handlers of the /warp-studio/llm routes (see ``register``)."""
+
+    def __init__(
+        self, web, user_dir, settings_loader, image_path, chats_path, this_pc_rejection
+    ) -> None:
+        self.web = web
+        self.settings_loader = settings_loader
+        self.image_path = image_path
+        self.chats_path = chats_path
+        self.this_pc_rejection = this_pc_rejection
+        self.key_file = Path(user_dir) / KEY_FILE_NAME
+        self.log_path = Path(user_dir) / LOG_FILE_NAME
+        self.folder_file = Path(user_dir) / FOLDER_FILE_NAME
+
+    def _elsewhere(self, request) -> str | None:
+        """Why ``request`` is not from this PC, or None."""
+        if self.this_pc_rejection is None:
+            return ELSEWHERE_ERROR
+        return self.this_pc_rejection(request)
+
+    def _here(self, request) -> bool:
+        return self._elsewhere(request) is None
+
+    async def _settings(self, request) -> dict:
+        this_pc = self._here(request)
+        settings = await asyncio.to_thread(self.settings_loader, request)
+        return await asyncio.to_thread(
+            prompt_settings, settings, this_pc=this_pc, folder_file=self.folder_file
+        )
+
+    def _chats_file(self, request) -> Path:
+        try:
+            path = self.chats_path(request)
+        except Exception as exc:
+            # ComfyUI with several users names an unknown one this way.
+            raise PromptWriterError(f"No chat file for this user ({exc})") from None
+        if not path:
+            raise PromptWriterError("No chat file for this user")
+        return Path(path)
+
+    async def chats(self, request):
+        try:
+            body = await _sent(request)
+            path = self._chats_file(request)
+            merged = await asyncio.to_thread(save_chats, path, body, time.time() * 1000)
+        except (PromptWriterError, OSError) as exc:
+            return self.web.json_response({"error": str(exc)})
+        return self.web.json_response({"store": merged})
+
+    async def models(self, request):
+        out = await asyncio.to_thread(
+            handle_models,
+            request.query.get("base_url", "") or DEFAULT_BASE_URL,
+            request.query.get("refresh") == "1",
+            env=os.environ,
+            key_file=self.key_file,
+            this_pc=self._here(request),
+        )
+        return self.web.json_response(out)
+
+    async def key_status(self, request):
+        base_url = request.query.get("base_url", "") or DEFAULT_BASE_URL
+        out = await asyncio.to_thread(key_status, base_url, env=os.environ, key_file=self.key_file)
+        return self.web.json_response(out)
+
+    async def save_key(self, request):
+        # Which hosts may get prompts and pictures, and with what key: this PC decides.
+        refused = self._elsewhere(request)
+        if refused:
+            return self.web.json_response({"error": refused}, status=403)
+        key = ""
+        try:
+            body = await _sent_fields(request)
+            key = str(body.get("key") or "")
+            base_url = str(body.get("base_url") or DEFAULT_BASE_URL)
+            out = await asyncio.to_thread(save_key, self.key_file, base_url, key)
+        except (PromptWriterError, OSError) as exc:
+            return self.web.json_response({"error": _scrub(str(exc), key)})
+        return self.web.json_response(out)
+
+    async def prompt_folder(self, request):
+        # Which folder system prompts are read from: this PC decides.
+        refused = self._elsewhere(request)
+        if refused:
+            return self.web.json_response({"error": refused}, status=403)
+        try:
+            folder = str((await _sent_fields(request)).get("folder") or "")
+            out = await asyncio.to_thread(save_prompt_folder, self.folder_file, folder)
+        except (PromptWriterError, OSError) as exc:
+            return self.web.json_response({"error": str(exc)})
+        return self.web.json_response(out)
+
+    async def system_prompt(self, request):
+        settings = await self._settings(request)
+        name = request.query.get("name", "")
+        return self.web.json_response(await asyncio.to_thread(handle_system_prompt, name, settings))
+
+    async def system_prompts(self, request):
+        settings = await self._settings(request)
+        return self.web.json_response(await asyncio.to_thread(handle_system_prompts, settings))
+
+    async def title(self, request):
+        try:
+            body = await _sent(request)
+        except PromptWriterError as exc:
+            return self.web.json_response({"error": str(exc)})
+        out = await asyncio.to_thread(
+            handle_title,
+            body,
+            env=os.environ,
+            key_file=self.key_file,
+            this_pc=self._here(request),
+        )
+        return self.web.json_response(out)
+
+    async def write(self, request):
+        """One JSON object per line: {"type": "delta", thinking, text, tokens} while the
+        model answers, then {"type": "done", ...} with what ``handle_write`` returns."""
+        try:
+            body = await _sent(request)
+        except PromptWriterError as exc:
+            return self.web.json_response({"error": str(exc)})
+        this_pc = self._here(request)
+        settings = await self._settings(request)
+        loop = asyncio.get_running_loop()
+        events = asyncio.Queue()
+        stop = threading.Event()
+
+        def send(event):
+            loop.call_soon_threadsafe(events.put_nowait, event)
+
+        def piece(thinking, text, tokens, retract=False):
+            event = {"type": "delta", "thinking": thinking, "text": text, "tokens": tokens}
+            # The text sent so far was thinking after all: the page moves it there first.
+            if retract:
+                event["retract"] = True
+            send(event)
+
+        def work():
+            # handle_write answers every failure itself, so the stream always ends with its done line.
+            out = handle_write(
+                body,
+                env=os.environ,
+                key_file=self.key_file,
+                settings=settings,
+                image_path=self.image_path,
+                this_pc=this_pc,
+                on_delta=piece,
+                stopped=stop.is_set,
+                log_path=self.log_path,
+            )
+            send({"type": "done", **out})
+
+        response = self.web.StreamResponse(
+            headers={"Content-Type": "application/x-ndjson", "Cache-Control": "no-cache"}
+        )
+        await response.prepare(request)
+        # Held until it ends, so the task cannot be collected while the write runs.
+        worker = asyncio.ensure_future(asyncio.to_thread(work))
+        _WORKERS.add(worker)
+        worker.add_done_callback(_WORKERS.discard)
+        try:
+            await _pass_on(events, request, response)
+        except ConnectionError:
+            pass  # the browser stopped the write
+        finally:
+            stop.set()
+        return response
+
+
 def register(
     routes,
     web,
@@ -1546,195 +1774,20 @@ def register(
     ``chats_path(request)`` is the chat file of the request's user; by default
     the one ComfyUI's /userdata route reads, so the page can still read it there.
     """
-    import asyncio
-
-    key_file = Path(user_dir) / KEY_FILE_NAME
-    log_path = Path(user_dir) / LOG_FILE_NAME
-    folder_file = Path(user_dir) / FOLDER_FILE_NAME
-    chats_file = chats_path or _comfy_chats_file
-
-    def elsewhere(request) -> str | None:
-        """Why ``request`` is not from this PC, or None."""
-        return this_pc_rejection(request) if this_pc_rejection is not None else ELSEWHERE_ERROR
-
-    def here(request) -> bool:
-        return elsewhere(request) is None
-
-    async def request_settings(request) -> dict:
-        this_pc = here(request)
-        settings = await asyncio.to_thread(settings_loader, request)
-        return await asyncio.to_thread(
-            prompt_settings, settings, this_pc=this_pc, folder_file=folder_file
-        )
-
-    @routes.post("/warp-studio/llm/chats")
-    @guard
-    async def _chats(request):
-        try:
-            body = await request.json()
-        except Exception:
-            return web.json_response({"error": "Invalid request body"})
-        try:
-            path = chats_file(request)
-        except Exception as exc:
-            # ComfyUI with several users names an unknown one this way.
-            return web.json_response({"error": f"No chat file for this user ({exc})"})
-        if not path:
-            return web.json_response({"error": "No chat file for this user"})
-        try:
-            merged = await asyncio.to_thread(save_chats, Path(path), body, time.time() * 1000)
-        except (PromptWriterError, OSError) as exc:
-            return web.json_response({"error": str(exc)})
-        return web.json_response({"store": merged})
-
-    @routes.get("/warp-studio/llm/models")
-    @guard
-    async def _models(request):
-        base_url = request.query.get("base_url", "") or DEFAULT_BASE_URL
-        refresh = request.query.get("refresh") == "1"
-        out = await asyncio.to_thread(
-            handle_models,
-            base_url,
-            refresh,
-            env=os.environ,
-            key_file=key_file,
-            this_pc=here(request),
-        )
-        return web.json_response(out)
-
-    @routes.get("/warp-studio/llm/key_status")
-    @guard
-    async def _key_status(request):
-        base_url = request.query.get("base_url", "") or DEFAULT_BASE_URL
-        out = await asyncio.to_thread(key_status, base_url, env=os.environ, key_file=key_file)
-        return web.json_response(out)
-
-    @routes.post("/warp-studio/llm/key")
-    @guard
-    async def _save_key(request):
-        # Which hosts may get prompts and pictures, and with what key: this PC decides.
-        refused = elsewhere(request)
-        if refused:
-            return web.json_response({"error": refused}, status=403)
-        try:
-            body = await request.json()
-            base_url = str(body.get("base_url") or DEFAULT_BASE_URL)
-            key = str(body.get("key") or "")
-        except Exception:
-            return web.json_response({"error": "Invalid request body"})
-        try:
-            out = await asyncio.to_thread(save_key, key_file, base_url, key)
-        except (PromptWriterError, OSError) as exc:
-            return web.json_response({"error": _scrub(str(exc), key)})
-        return web.json_response(out)
-
-    @routes.post("/warp-studio/llm/prompt_folder")
-    @guard
-    async def _prompt_folder(request):
-        # Which folder system prompts are read from: this PC decides.
-        refused = elsewhere(request)
-        if refused:
-            return web.json_response({"error": refused}, status=403)
-        try:
-            body = await request.json()
-            folder = str(body.get("folder") or "")
-        except Exception:
-            return web.json_response({"error": "Invalid request body"})
-        try:
-            out = await asyncio.to_thread(save_prompt_folder, folder_file, folder)
-        except (PromptWriterError, OSError) as exc:
-            return web.json_response({"error": str(exc)})
-        return web.json_response(out)
-
-    @routes.get("/warp-studio/llm/system_prompt")
-    @guard
-    async def _system_prompt(request):
-        settings = await request_settings(request)
-        name = request.query.get("name", "")
-        out = await asyncio.to_thread(handle_system_prompt, name, settings)
-        return web.json_response(out)
-
-    @routes.get("/warp-studio/llm/system_prompts")
-    @guard
-    async def _system_prompts(request):
-        settings = await request_settings(request)
-        return web.json_response(await asyncio.to_thread(handle_system_prompts, settings))
-
-    @routes.post("/warp-studio/llm/title")
-    @guard
-    async def _title(request):
-        try:
-            body = await request.json()
-        except Exception:
-            return web.json_response({"error": "Invalid request body"})
-        out = await asyncio.to_thread(
-            handle_title, body, env=os.environ, key_file=key_file, this_pc=here(request)
-        )
-        return web.json_response(out)
-
-    @routes.post("/warp-studio/llm/write")
-    @guard
-    async def _write(request):
-        try:
-            body = await request.json()
-        except Exception:
-            return web.json_response({"error": "Invalid request body"})
-        this_pc = here(request)
-        settings = await request_settings(request)
-        # One JSON object per line: {"type": "delta", thinking, text, tokens} while the
-        # model answers, then {"type": "done", ...} with what handle_write returns.
-        loop = asyncio.get_running_loop()
-        events = asyncio.Queue()
-        stop = threading.Event()
-
-        def send(event):
-            loop.call_soon_threadsafe(events.put_nowait, event)
-
-        def work():
-            def piece(thinking, text, tokens, retract=False):
-                event = {"type": "delta", "thinking": thinking, "text": text, "tokens": tokens}
-                # The text sent so far was thinking after all: the page moves it there first.
-                if retract:
-                    event["retract"] = True
-                send(event)
-
-            # handle_write answers every failure itself, so the stream always ends with its done line.
-            out = handle_write(
-                body,
-                env=os.environ,
-                key_file=key_file,
-                settings=settings,
-                image_path=image_path,
-                this_pc=this_pc,
-                on_delta=piece,
-                stopped=stop.is_set,
-                log_path=log_path,
-            )
-            send({"type": "done", **out})
-
-        response = web.StreamResponse(
-            headers={"Content-Type": "application/x-ndjson", "Cache-Control": "no-cache"}
-        )
-        await response.prepare(request)
-        # Held until it ends, so the task cannot be collected while the write runs.
-        worker = asyncio.ensure_future(asyncio.to_thread(work))
-        _WORKERS.add(worker)
-        worker.add_done_callback(_WORKERS.discard)
-        try:
-            while True:
-                try:
-                    event = await asyncio.wait_for(events.get(), 1.0)
-                except asyncio.TimeoutError:
-                    # Nothing to write while the model thinks in silence: is the browser still there?
-                    if request.transport is None or request.transport.is_closing():
-                        break
-                    continue
-                await response.write((json.dumps(event) + "\n").encode("utf-8"))
-                if event["type"] == "done":
-                    await response.write_eof()
-                    break
-        except ConnectionError:
-            pass  # the browser stopped the write
-        finally:
-            stop.set()
-        return response
+    llm = _LlmRoutes(
+        web,
+        user_dir,
+        settings_loader,
+        image_path,
+        chats_path or _comfy_chats_file,
+        this_pc_rejection,
+    )
+    routes.post("/warp-studio/llm/chats")(guard(llm.chats))
+    routes.get("/warp-studio/llm/models")(guard(llm.models))
+    routes.get("/warp-studio/llm/key_status")(guard(llm.key_status))
+    routes.post("/warp-studio/llm/key")(guard(llm.save_key))
+    routes.post("/warp-studio/llm/prompt_folder")(guard(llm.prompt_folder))
+    routes.get("/warp-studio/llm/system_prompt")(guard(llm.system_prompt))
+    routes.get("/warp-studio/llm/system_prompts")(guard(llm.system_prompts))
+    routes.post("/warp-studio/llm/title")(guard(llm.title))
+    routes.post("/warp-studio/llm/write")(guard(llm.write))

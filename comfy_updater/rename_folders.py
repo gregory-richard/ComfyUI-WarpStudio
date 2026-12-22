@@ -382,13 +382,29 @@ def _named_for_a_type(folder: str) -> bool:
     return type_by_tag(_name(folder)) is not None
 
 
-def _home_of(layout: _Layout, parent: str, code: str) -> str:
-    """The home of tag ``code`` under ``parent`` its files may go to, or "": never a folder named after
+def _new_tag_folder(folder: str, code: str, home_keys: Set[str], reach: _Reach) -> str:
+    """The folder named after tag ``code`` beside ``folder``, or "" when files may not go from ``folder``
+    to it: never for a tag that is no plain folder name (``bare_name``), never into a home (every folder
+    that moves is one), nor where ``_Reach.allows`` says no."""
+    if not bare_name(code):
+        return ""
+    target = os.path.join(os.path.dirname(os.path.normpath(folder)), code)
+    return target if _norm(target) not in home_keys and reach.allows(folder, target) else ""
+
+
+def _home_of(layout: _Layout, folder: str, code: str) -> str:
+    """The home of tag ``code`` beside ``folder`` its files may go to, or "": never a folder named after
     another type's tag (NoobAI LoRAs that are most of ``pony`` do not make it theirs to fill)."""
-    home = layout.homes.get((parent, code)) or ""
+    home = layout.homes.get((_norm(os.path.dirname(folder)), code)) or ""
     if home and _name(home) != code.lower() and _named_for_a_type(home):
         return ""
     return home
+
+
+def _home_target(layout: _Layout, folder: str, code: str) -> str:
+    """The home of tag ``code`` (``_home_of``), or the folder that home moves to; "" without one."""
+    home = _home_of(layout, folder, code)
+    return layout.moving.get(_norm(home), home) if home else ""
 
 
 def _tag_target(folder: str, code: str, layout: _Layout) -> str:
@@ -397,17 +413,10 @@ def _tag_target(folder: str, code: str, layout: _Layout) -> str:
     used, and for a ``folder`` named after ``code``: files in their own tag's folder stay there."""
     if not code or _name(folder) == code.lower():
         return ""
-    parent = _norm(os.path.dirname(folder))
-    home = _home_of(layout, parent, code)
-    if home:
-        target = layout.moving.get(_norm(home), home)
-        if _norm(target) == _norm(folder) or not layout.reach.allows(folder, target):
-            return ""
-        return target
-    if not bare_name(code):
-        return ""
-    target = os.path.join(os.path.dirname(os.path.normpath(folder)), code)
-    return target if _free_target(folder, target, layout.home_keys, layout.reach) else ""
+    target = _home_target(layout, folder, code)
+    if not target:
+        return _new_tag_folder(folder, code, layout.home_keys, layout.reach)
+    return target if _norm(target) != _norm(folder) and layout.reach.allows(folder, target) else ""
 
 
 def _following(rows: List[dict], layout: _Layout) -> Dict[str, str]:
@@ -420,17 +429,10 @@ def _following(rows: List[dict], layout: _Layout) -> Dict[str, str]:
         parent = _norm(os.path.dirname(folder))
         if key in layout.moving or key in layout.live_keys or parent not in layout.libraries:
             continue
-        code = renamed.get(parent, {}).get(_name(folder))
-        target = _tag_target(folder, code, layout) if code else ""
+        target = _tag_target(folder, renamed.get(parent, {}).get(_name(folder), ""), layout)
         if target:
             following[key] = target
     return following
-
-
-def _free_target(folder: str, target: str, home_keys: Set[str], reach: _Reach) -> bool:
-    """Whether files may go from ``folder`` to a new tag folder ``target``: never into a home (every
-    folder that moves is one), nor where ``_Reach.allows`` says no."""
-    return _norm(target) not in home_keys and reach.allows(folder, target)
 
 
 def _folder_moves(
@@ -438,12 +440,11 @@ def _folder_moves(
 ) -> Dict[str, str]:
     """{normalised home folder: the folder it moves to} for the homes in a tag library not named after their tag.
 
-    The new folder is the one named after the tag beside the home. Nothing
-    moves for a home already named after a type's tag (``pony`` that is mostly
-    NoobAI files: those split out of it), for a tag that is no plain folder
-    name (``bare_name``), for a tag no named row in the home carries (only the
-    renamer's unnamed files still end in it), onto another home, or where
-    ``_Reach.allows`` says no (a home that is a model root, a link to another drive).
+    The new folder is the one named after the tag beside the home, where files
+    may go there (``_new_tag_folder``). Nothing moves for a home already named
+    after a type's tag (``pony`` that is mostly NoobAI files: those split out of
+    it), nor for a tag no named row in the home carries (only the renamer's
+    unnamed files still end in it).
     """
     codes: Dict[str, List[str]] = {}
     paths: Dict[str, str] = {}
@@ -455,14 +456,13 @@ def _folder_moves(
     for key, found in codes.items():
         if len(found) != 1:
             continue  # the home of two tags evenly: neither names it
-        code = found[0]
-        if (key, code) not in live or _name(paths[key]) == code.lower() or not bare_name(code):
+        code, home = found[0], paths[key]
+        if (key, code) not in live or _name(home) == code.lower():
             continue
-        if _named_for_a_type(paths[key]):
+        if _named_for_a_type(home):
             continue  # already named after a type's tag: the other type's files split out of it instead
-        home = os.path.normpath(paths[key])
-        target = os.path.join(os.path.dirname(home), code)
-        if _free_target(home, target, home_keys, reach):
+        target = _new_tag_folder(home, code, home_keys, reach)
+        if target:
             moves[key] = target
     return moves
 
@@ -515,16 +515,22 @@ def _named_target(row: dict, folder: str, layout: _Layout, code: str = "") -> st
     code = code or _code(row)
     if not code or _name(folder) == code.lower():
         return ""
-    parent = _norm(os.path.dirname(folder))
-    home = _home_of(layout, parent, code)
-    if home:
-        target = layout.moving.get(_norm(home), home)
+    target = _home_target(layout, folder, code)
+    if target:
         return target if layout.reach.same_drive(folder, target) else ""
-    live = _norm(folder) in layout.live_keys
-    if parent in layout.libraries and live and bare_name(code):
-        target = os.path.join(os.path.dirname(os.path.normpath(folder)), code)
-        return target if _free_target(folder, target, layout.home_keys, layout.reach) else ""
+    if _norm(os.path.dirname(folder)) in layout.libraries and _norm(folder) in layout.live_keys:
+        return _new_tag_folder(folder, code, layout.home_keys, layout.reach)
     return ""
+
+
+def _own_fields(row: dict) -> dict:
+    """A copy of the fields a plan changes on an unnamed row, for ``_restore_unnamed``."""
+    return {key: copy.deepcopy(row[key]) for key in _UNNAMED_FIELDS if key in row}
+
+
+def _keeps_own_name(row: dict) -> bool:
+    """A kept row whose name may take a current tag (``OWN_NAME_REASONS``)."""
+    return row.get("status") == "kept" and row.get("reason") in OWN_NAME_REASONS
 
 
 def _restore_unnamed(row: dict) -> Optional[Tuple[str, List[str], str]]:
@@ -572,11 +578,11 @@ def restore_moved_rows(rows: Iterable[dict]) -> Dict[int, Tuple[str, List[str], 
 def _move_with_folder(row: dict, target: str, folder_flags: List[str], tag: str = "") -> None:
     """An unnamed row moves with its folder (to ``target``, "" for none) under its own name, its old code
     swapped for the current ``tag`` when one is given: a "change" of the folder and the tag only."""
-    row[BEFORE_MOVE] = {key: copy.deepcopy(row[key]) for key in _UNNAMED_FIELDS if key in row}
+    row[BEFORE_MOVE] = _own_fields(row)
     flags = list(row.get("flags") or [])
     flags += [flag for flag in folder_flags if flag not in flags]
     old = str(row.get("oldStem") or "")
-    new = _with_tag(old, tag) if tag else old
+    new = _with_tag(old, tag)
     changed = (["base"] if new != old else []) + (["folder"] if target else [])
     row.update(status="change", newStem=new, changed=changed, flags=flags, selected=not needs_review(flags))
     if target:
@@ -586,8 +592,8 @@ def _move_with_folder(row: dict, target: str, folder_flags: List[str], tag: str 
 
 
 def _with_tag(stem: str, tag: str) -> str:
-    """The stem with the tag in its closing "(...)" replaced, and nothing else."""
-    match = _BASE_SUFFIX.match(stem)
+    """The stem with the tag in its closing "(...)" replaced, and nothing else; as it is without a new ``tag``."""
+    match = _BASE_SUFFIX.match(stem) if tag else None
     return stem[: match.start(2)] + tag + stem[match.end(2):] if match else stem
 
 
@@ -642,7 +648,7 @@ def _unsure(row: dict, layout: _Layout) -> str:
     """The old code a file that keeps its own name (``OWN_NAME_REASONS``) ends in when two types shared it
     and neither its own info nor you say which, or "". Such a file is held wherever it is
     (``_hold_unsure``): where it sits, and what was applied beside it, say nothing about its type."""
-    if row.get("status") != "kept" or row.get("reason") not in OWN_NAME_REASONS:
+    if not _keeps_own_name(row):
         return ""
     if _your_tag(row, layout) is not None:
         return ""
@@ -656,7 +662,7 @@ def _new_tag(row: dict, folder: str, target: str, layout: _Layout) -> str:
     picked for it, wherever it is; else only when it moves (to ``target``) or sits in
     a folder named after a current tag, and the tag is certain (``_old_code_tag``).
     """
-    if row.get("status") != "kept" or row.get("reason") not in OWN_NAME_REASONS:
+    if not _keeps_own_name(row):
         return ""
     picked = _your_tag(row, layout)
     if picked:
@@ -673,7 +679,7 @@ def _stray_target(row: dict, folder: str, layout: _Layout) -> str:
     yours too. From a folder that holds no named file and is no home (what an Apply leaves of an old
     folder: a file held there, given its tag since), it goes to its tag's home or a folder named after
     the tag that the rows know of, never to a new one. "" where it stays."""
-    if row.get("status") != "kept" or row.get("reason") not in OWN_NAME_REASONS:
+    if not _keeps_own_name(row):
         return ""
     tag = _name_tag(row, layout) or _your_tag(row, layout) or ""
     parent = _norm(os.path.dirname(folder))
@@ -686,7 +692,7 @@ def _stray_target(row: dict, folder: str, layout: _Layout) -> str:
         return ""
     else:
         target = _tag_target(folder, tag, layout)
-        if target and not _home_of(layout, parent, tag) and _norm(target) not in layout.paths:
+        if target and not _home_of(layout, folder, tag) and _norm(target) not in layout.paths:
             return ""  # a new folder, for this file alone
     return "" if not target or _norm(target) == here else target
 
@@ -695,7 +701,7 @@ def _hold_unsure(row: dict, code: str, tags: Iterable[str]) -> None:
     """A row whose old ``code`` two types shared, with nothing to say which (``_unsure``): it stays where
     it is under its own name, unticked, flagged for the user, who may pick one of the ``tags`` the code
     became (``baseTags``) or keep it as it is (and restorable like a row that moved with its folder)."""
-    row[BEFORE_MOVE] = {key: copy.deepcopy(row[key]) for key in _UNNAMED_FIELDS if key in row}
+    row[BEFORE_MOVE] = _own_fields(row)
     flags = list(row.get("flags") or [])
     flags.append(f"base-unsure:{code}")
     row.update(flags=list(dict.fromkeys(flags)), selected=False, baseTags=sorted(tags))
@@ -704,7 +710,7 @@ def _hold_unsure(row: dict, code: str, tags: Iterable[str]) -> None:
 def _take_folder_tag(row: dict, target: str) -> None:
     """A named row whose info has no base goes along with its folder to ``target``, named after a current
     tag: it takes that tag, with a hint saying so (restorable like a move with the folder)."""
-    row[BEFORE_TAG] = {key: copy.deepcopy(row[key]) for key in _UNNAMED_FIELDS if key in row}
+    row[BEFORE_TAG] = _own_fields(row)
     tag = format_part(os.path.basename(os.path.normpath(target)))
     parts = dict(row.get("parts") or {}, base=tag)
     new = assemble(NameParts(**{name: str(parts.get(name) or "") for name in PART_NAMES}))
@@ -722,7 +728,6 @@ def _take_folder_tag(row: dict, target: str) -> None:
 def plan_moves(
     rows: List[dict],
     *,
-    skip_flags: Iterable[str] = ("base-conflict",),
     roots: Iterable = (),
     learned: Optional[Dict[str, str]] = None,
     earlier: Optional[Dict[int, Tuple[str, List[str], str]]] = None,
@@ -754,60 +759,73 @@ def plan_moves(
     a file that keeps its own name takes the current tag for the old code its
     name ends in where that is certain (``_new_tag``), and is then a "change".
     """
-    skip = set(skip_flags)
-    earlier = dict(earlier or {})
-    earlier.update(restore_moved_rows(rows))
+    earlier = {**(earlier or {}), **restore_moved_rows(rows)}
     layout = _layout(rows, roots, learned, old_codes)
     for row in rows:
         moved = bool(row.pop("newFolder", None))
-        folder = str(row.get("folder") or "")
-        here = _norm(folder)
-        doubtful = any(str(flag).split(":", 1)[0] in skip for flag in row.get("flags") or [])
-        if row.get("status") not in NAMED:
-            if doubtful or row.get("status") == "duplicate":
-                continue
-            if _your_tag(row, layout) == "":
-                continue  # you keep it as it is: where it is, under its name
-            unsure = _unsure(row, layout)
-            if unsure:
-                _hold_unsure(row, unsure, layout.old_codes[unsure.lower()].values())
-                continue
-            along = layout.moving.get(here) or layout.following.get(here) or ""
-            if along:
-                # Going anyway: to the folder of the tag it stands for, when that is another (a mixed folder splits).
-                own_tag = _own_tag(row, layout)
-                along = (_tag_target(folder, own_tag, layout) if own_tag else "") or along
-            else:
-                along = _stray_target(row, folder, layout)
-            tag = _new_tag(row, folder, along, layout)
-            if along or tag:
-                old_target, found, old_stem = earlier.get(id(row), ("", [], ""))
-                # Folder flags found for this very move still hold; for another target or name they do not apply.
-                same = id(row) in earlier and _norm(old_target) == _norm(along)
-                same = same and old_stem == (_with_tag(str(row.get("oldStem") or ""), tag) if tag else row.get("oldStem"))
-                _move_with_folder(row, along, found if same else [], tag)
-            continue
-        if not doubtful and not _code(row) and not row.get("baseModel"):
-            # Its info names no base (found elsewhere): a base with no tag yet is not the folder's.
-            along = layout.moving.get(here) or layout.following.get(here) or ""
-            if along and _is_tag(_name(along), layout):
-                _take_folder_tag(row, along)
-                continue
-        target = "" if doubtful else _row_target(row, folder, layout)
-        if target and _norm(target) != here:
-            row["newFolder"] = target
-            if row.get("status") == "unchanged":
-                row["status"] = "change"
-                row["selected"] = not needs_review(row.get("flags"))
-            changed = list(row.get("changed") or [])
-            if "folder" not in changed:
-                changed.append("folder")
-            row["changed"] = changed
-        elif moved:
-            row["changed"] = [part for part in row.get("changed") or [] if part != "folder"]
-            if row.get("newStem") == row.get("oldStem"):
-                row["status"] = "unchanged"
-                row["selected"] = False
+        doubtful = any(str(flag).split(":", 1)[0] == "base-conflict" for flag in row.get("flags") or [])
+        if row.get("status") in NAMED:
+            _plan_named(row, layout, doubtful, moved)
+        elif not doubtful and row.get("status") != "duplicate":
+            _plan_unnamed(row, layout, earlier.get(id(row)))
+
+
+def _along(folder: str, layout: _Layout) -> str:
+    """Where a folder's files go as a whole, or ""."""
+    return layout.moving.get(_norm(folder)) or layout.following.get(_norm(folder)) or ""
+
+
+def _plan_unnamed(row: dict, layout: _Layout, earlier: Optional[Tuple[str, List[str], str]]) -> None:
+    """The move and the new tag of a row the renamer does not name. ``earlier``: how a plan before this
+    one moved it (``_restore_unnamed``)."""
+    if _your_tag(row, layout) == "":
+        return  # you keep it as it is: where it is, under its name
+    unsure = _unsure(row, layout)
+    if unsure:
+        _hold_unsure(row, unsure, layout.old_codes[unsure.lower()].values())
+        return
+    folder = str(row.get("folder") or "")
+    target = _along(folder, layout)
+    if target:
+        # Going anyway: to the folder of the tag it stands for, when that is another (a mixed folder splits).
+        target = _tag_target(folder, _own_tag(row, layout), layout) or target
+    else:
+        target = _stray_target(row, folder, layout)
+    tag = _new_tag(row, folder, target, layout)
+    if not target and not tag:
+        return
+    folder_flags: List[str] = []
+    if earlier is not None:
+        old_target, found, old_stem = earlier
+        # Folder flags found for this very move still hold; for another target or name they do not apply.
+        if _norm(old_target) == _norm(target) and old_stem == _with_tag(str(row.get("oldStem") or ""), tag):
+            folder_flags = found
+    _move_with_folder(row, target, folder_flags, tag)
+
+
+def _plan_named(row: dict, layout: _Layout, doubtful: bool, moved: bool) -> None:
+    """The move of a named row. ``doubtful``: Civitai may have its base wrong, so it stays; ``moved``: an
+    earlier plan moved it."""
+    folder = str(row.get("folder") or "")
+    if not doubtful and not _code(row) and not row.get("baseModel"):
+        # Its info names no base (found elsewhere): a base with no tag yet is not the folder's.
+        along = _along(folder, layout)
+        if along and _is_tag(_name(along), layout):
+            _take_folder_tag(row, along)
+            return
+    target = "" if doubtful else _row_target(row, folder, layout)
+    changed = [part for part in row.get("changed") or [] if part != "folder"]
+    if target and _norm(target) != _norm(folder):
+        row["newFolder"] = target
+        if row.get("status") == "unchanged":
+            row["status"] = "change"
+            row["selected"] = not needs_review(row.get("flags"))
+        row["changed"] = changed + ["folder"]
+    elif moved:
+        row["changed"] = changed
+        if row.get("newStem") == row.get("oldStem"):
+            row["status"] = "unchanged"
+            row["selected"] = False
 
 
 def target_folder(row: dict) -> str:

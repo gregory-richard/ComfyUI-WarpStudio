@@ -157,14 +157,22 @@ class ComfyTextGenerator:
             texts.append(str(text[0]))
         return texts
 
-    def _queue(self, graph: dict) -> str:
-        body = json.dumps({"prompt": graph, "client_id": CLIENT_ID}).encode("utf-8")
-        request = urllib.request.Request(
-            self.base_url + "/prompt", data=body, headers={"Content-Type": "application/json"}, method="POST",
+    def _request(self, path: str, payload: dict) -> urllib.request.Request:
+        return urllib.request.Request(
+            self.base_url + path,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
         )
+
+    def _read(self, target) -> bytes:
+        """The answer to a request, or to a GET of an address."""
+        with self.opener(target, timeout=_REQUEST_TIMEOUT) as response:
+            return response.read()
+
+    def _queue(self, graph: dict) -> str:
         try:
-            with self.opener(request, timeout=_REQUEST_TIMEOUT) as response:
-                payload = json.loads(response.read())
+            payload = json.loads(self._read(self._request("/prompt", {"prompt": graph, "client_id": CLIENT_ID})))
         except urllib.error.HTTPError as exc:
             raise NamingModelError(_rejection_message(exc)) from exc
         except (urllib.error.URLError, OSError, ValueError) as exc:
@@ -193,8 +201,7 @@ class ComfyTextGenerator:
                 self._withdraw(prompt_id)
                 raise NamingModelError("stopped")
             try:
-                with self.opener(url, timeout=_REQUEST_TIMEOUT) as response:
-                    history = json.loads(response.read())
+                history = json.loads(self._read(url))
             except (urllib.error.URLError, OSError, ValueError) as exc:
                 # One slow answer is no failed job: ComfyUI may be loading a model.
                 failed_polls += 1
@@ -210,7 +217,7 @@ class ComfyTextGenerator:
                 if status.get("status_str") == "error":
                     raise NamingModelError(_execution_message(status))
                 return entry
-            state = self._read_queue_state(prompt_id)
+            state = self._queue_state(prompt_id)
             if state:
                 seen_queued = True
                 missing_polls = 0
@@ -229,15 +236,10 @@ class ComfyTextGenerator:
                 raise NamingModelError(f"ComfyUI did not finish the naming job within {self.timeout_seconds:g} s.")
             time.sleep(self.poll_seconds)
 
-    def _queue_state(self, prompt_id: str) -> str:
-        """"pending", "running" or "" (not queued, or the queue could not be read)."""
-        return self._read_queue_state(prompt_id) or ""
-
-    def _read_queue_state(self, prompt_id: str) -> Optional[str]:
+    def _queue_state(self, prompt_id: str) -> Optional[str]:
         """"pending", "running", "" (not queued) or None (the queue could not be read)."""
         try:
-            with self.opener(self.base_url + "/queue", timeout=_REQUEST_TIMEOUT) as response:
-                queue = json.loads(response.read())
+            queue = json.loads(self._read(self.base_url + "/queue"))
         except (urllib.error.URLError, OSError, ValueError):
             return None
         if not isinstance(queue, dict):
@@ -258,15 +260,8 @@ class ComfyTextGenerator:
             self._post("/interrupt", {"prompt_id": prompt_id})
 
     def _post(self, path: str, payload: dict) -> None:
-        request = urllib.request.Request(
-            self.base_url + path,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
         try:
-            with self.opener(request, timeout=_REQUEST_TIMEOUT) as response:
-                response.read()
+            self._read(self._request(path, payload))
         except (urllib.error.URLError, OSError, ValueError):
             pass  # Stopping goes on; the job then just runs to its end in ComfyUI.
 

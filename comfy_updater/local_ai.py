@@ -145,7 +145,28 @@ class _Server:
         timeout: float,
         check: Callable[[], None],
     ) -> dict:
-        """One request on its own thread, so that ``check`` can stop it by raising."""
+        status, raw = self._exchange(method, path, body, timeout, check)
+        try:
+            answer = json.loads(raw)
+        except ValueError:
+            answer = None
+        if status != 200:
+            raise _Refused(status, f"{self.label} refused (HTTP {status}){_detail(answer)}")
+        if not isinstance(answer, dict):
+            raise LocalAIError(
+                f"{self.label} sent an answer that isn't JSON. Is the address right?"
+            )
+        return answer
+
+    def _exchange(
+        self,
+        method: str,
+        path: str,
+        body: Optional[dict],
+        timeout: float,
+        check: Callable[[], None],
+    ) -> tuple[int, bytes]:
+        """One request on its own thread, so that ``check`` can stop it by raising. (status, answer)."""
         connection = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
         headers = {"Accept": "application/json"}
         if body is not None:
@@ -159,7 +180,7 @@ class _Server:
                 data = json.dumps(body).encode("utf-8") if body is not None else None
                 connection.request(method, self.base + path, body=data, headers=headers)
                 response = connection.getresponse()
-                result["status"], result["raw"] = response.status, response.read()
+                result["answer"] = response.status, response.read()
             except (OSError, http.client.HTTPException) as exc:
                 result["error"] = exc
 
@@ -177,25 +198,13 @@ class _Server:
                 except OSError:
                     pass
             connection.close()
+        if isinstance(result.get("error"), TimeoutError):
+            raise LocalAIError(f"{self.label} did not answer within {timeout:g} s.")
         if "error" in result:
-            if isinstance(result["error"], TimeoutError):
-                raise LocalAIError(f"{self.label} did not answer within {timeout:g} s.")
             raise LocalAIError(
                 f"{self.label} can't be reached at {self.host}:{self.port}. Is it running?"
             )
-        try:
-            answer = json.loads(result["raw"])
-        except ValueError:
-            answer = None
-        if result["status"] != 200:
-            raise _Refused(
-                result["status"], f"{self.label} refused (HTTP {result['status']}){_detail(answer)}"
-            )
-        if not isinstance(answer, dict):
-            raise LocalAIError(
-                f"{self.label} sent an answer that isn't JSON. Is the address right?"
-            )
-        return answer
+        return result["answer"]
 
 
 class _Refused(LocalAIError):

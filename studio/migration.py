@@ -54,6 +54,12 @@ def _project_name(pyproject: Path) -> str | None:
     return name.group(1).strip().lower() if name else None
 
 
+def _failed(report: MigrationReport, action: str, path: Path, exc: Exception) -> None:
+    """A step that failed: in the report, so the next start tries it again, and in the log."""
+    report.errors.append(f"{path}: {exc}")
+    logger.warning("Could not %s %s: %s", action, path, exc)
+
+
 def _newest_mtime(folder: Path) -> float:
     newest = 0.0
     for path in folder.rglob("*"):
@@ -134,11 +140,32 @@ def _copy_one(source: Path, target: Path, report: MigrationReport) -> None:
     try:
         _copy_file(source, target)
     except Exception as exc:
-        report.errors.append(f"{source}: {exc}")
-        logger.warning("Could not copy %s: %s", source, exc)
+        _failed(report, "copy", source, exc)
         return
     report.copied.append(str(target))
     logger.info("Copied %s -> %s", source, target)
+
+
+def _aside_name(target: Path) -> Path:
+    """A free ``.before-migration-<time>`` name beside a folder."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    aside = target.with_name(f"{target.name}.before-migration-{stamp}")
+    counter = 1
+    while aside.exists():
+        counter += 1
+        aside = target.with_name(f"{target.name}.before-migration-{stamp}-{counter}")
+    return aside
+
+
+def _copy_tree(source: Path, target: Path) -> None:
+    target.mkdir(parents=True)
+    for path in sorted(source.rglob("*")):
+        relative = path.relative_to(source)
+        if path.is_dir():
+            (target / relative).mkdir(parents=True, exist_ok=True)
+        elif path.is_file():
+            (target / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target / relative)
 
 
 def _copy_updater_data(source: Path, target: Path, report: MigrationReport) -> None:
@@ -149,12 +176,7 @@ def _copy_updater_data(source: Path, target: Path, report: MigrationReport) -> N
             return
         # An earlier copy failed and Warp Studio then wrote fresh defaults here.
         # Keep them aside (never delete) and carry the old data over.
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        aside = target.with_name(f"{target.name}.before-migration-{stamp}")
-        counter = 1
-        while aside.exists():
-            counter += 1
-            aside = target.with_name(f"{target.name}.before-migration-{stamp}-{counter}")
+        aside = _aside_name(target)
         try:
             os.replace(target, aside)
         except Exception as exc:
@@ -165,10 +187,9 @@ def _copy_updater_data(source: Path, target: Path, report: MigrationReport) -> N
     try:
         pending.parent.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
-        pending.write_text(stamp + chr(10) + str(source) + chr(10), encoding="utf-8")
+        pending.write_text(f"{stamp}\n{source}\n", encoding="utf-8")
     except Exception as exc:
-        report.errors.append(f"{pending}: {exc}")
-        logger.warning("Could not write %s: %s", pending, exc)
+        _failed(report, "write", pending, exc)
         return
     # Copy into a staging folder first: a failure part-way leaves no half-filled
     # target behind, so the next start can try again from scratch.
@@ -176,25 +197,25 @@ def _copy_updater_data(source: Path, target: Path, report: MigrationReport) -> N
     try:
         if staging.exists():
             shutil.rmtree(staging)
-        staging.mkdir(parents=True)
-        for path in sorted(source.rglob("*")):
-            relative = path.relative_to(source)
-            if path.is_dir():
-                (staging / relative).mkdir(parents=True, exist_ok=True)
-            elif path.is_file():
-                (staging / relative).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, staging / relative)
+        _copy_tree(source, staging)
         if target.exists():
             shutil.rmtree(target)  # only ever an existing folder without files
         os.replace(staging, target)
         pending.unlink()
     except Exception as exc:
-        report.errors.append(f"{source}: {exc}")
-        logger.warning("Could not copy %s: %s", source, exc)
+        _failed(report, "copy", source, exc)
         shutil.rmtree(staging, ignore_errors=True)
         return
     report.copied.append(str(target))
     logger.info("Copied %s -> %s", source, target)
+
+
+def _new_setting_id(key: str) -> str:
+    """Warp Studio's id for a WarpPipe or Civitai Updater setting; "" for any other."""
+    for old, new in SETTING_PREFIXES:
+        if key.startswith(old):
+            return new + key[len(old) :]
+    return ""
 
 
 def _migrate_settings(settings_file: Path, report: MigrationReport) -> None:
@@ -205,19 +226,13 @@ def _migrate_settings(settings_file: Path, report: MigrationReport) -> None:
         if not isinstance(settings, dict):
             raise ValueError("not a JSON object")
     except Exception as exc:
-        report.errors.append(f"{settings_file}: {exc}")
-        logger.warning("Could not read %s: %s", settings_file, exc)
+        _failed(report, "read", settings_file, exc)
         return
-    additions = {}
-    for key, value in settings.items():
-        if not isinstance(key, str):
-            continue
-        for old, new in SETTING_PREFIXES:
-            if key.startswith(old):
-                new_key = new + key[len(old) :]
-                if new_key not in settings:
-                    additions[new_key] = value
-                break
+    additions = {
+        new_key: value
+        for key, value in settings.items()
+        if (new_key := _new_setting_id(key)) and new_key not in settings
+    }
     if not additions:
         return
     temp = settings_file.with_name(settings_file.name + ".migrating")
@@ -226,8 +241,7 @@ def _migrate_settings(settings_file: Path, report: MigrationReport) -> None:
         temp.write_text(json.dumps(merged, indent=4), encoding="utf-8")
         os.replace(temp, settings_file)
     except Exception as exc:
-        report.errors.append(f"{settings_file}: {exc}")
-        logger.warning("Could not write %s: %s", settings_file, exc)
+        _failed(report, "write", settings_file, exc)
         try:
             temp.unlink()
         except OSError:
@@ -340,8 +354,7 @@ def _write_marker(marker: Path, report: MigrationReport) -> None:
     try:
         _write_atomic(marker, {"migrated_at": time.time(), "report": asdict(report)})
     except Exception as exc:
-        report.errors.append(f"{marker}: {exc}")
-        logger.warning("Could not write %s: %s", marker, exc)
+        _failed(report, "write", marker, exc)
         return
     try:
         marker.with_name(PROGRESS.name).unlink()

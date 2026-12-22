@@ -171,29 +171,26 @@ def run_naming(
         control.wait_if_paused()
         if control.is_cancelled():
             break
-        asked = False
         try:
             names = _name_task(
                 task, client, generator, decisions, codes, cache, clip_name, control
             )
-            asked = not control.is_cancelled()
         except NamingModelError as exc:
             if not control.is_cancelled():
                 error = str(exc)[:_ERROR_LIMIT]
             break
         except CivitaiRequestError:
-            names = {}
+            names = None
         except Exception as exc:  # noqa: BLE001 - one model failing must not end the phase
             print(f"Civitai updater: could not name model {task.model_id} ({exc}).")
-            names = {}
-        if asked:
+            names = None
+        if names is not None and not control.is_cancelled():
             # Named before, under older rules, but no more: the old name would stay for good.
             store.drop(version_id for version_id in task.version_ids if version_id not in names)
         if names:
             store.put(task.model_id, names)
             for release in names.values():
-                if release.new_base:
-                    codes.learn(release.new_base, release.parts.base)
+                codes.learn(release.new_base, release.parts.base)
             named += len(names)
         done += len(task.version_ids)
     if not control.is_cancelled():
