@@ -684,7 +684,8 @@ def apply_steps(
             if control.is_cancelled() and not parked_now:
                 break
         for step in run.of(indices):
-            owner = park_owner.get(_norm(step.get("to") or ""))
+            # A removal's "to" is the file it keeps, not a name it takes.
+            owner = park_owner.get(_norm(step["to"])) if step.get("kind") == "rename" else None
             if owner is not None and owner != entry:
                 if _park(run.of(indices_of[owner]), run_id):
                     parked_now.add(owner)
