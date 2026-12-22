@@ -78,6 +78,22 @@ export function activate(sends, node) {
   }
 }
 
+/**
+ * Settle which Send is active: at most one, and never a fresh copy (its node in
+ * `fresh`) beside its original.
+ */
+export function settleActive(sends, fresh = new Set()) {
+  const actives = sends.filter((s) => s.active);
+  const originals = actives.filter((s) => !fresh.has(s.node));
+  // Still more than one (an edited or old workflow): keep the first by index.
+  const [keep] = (originals.length ? originals : actives).sort((a, b) => a.index - b.index);
+  for (const s of actives) {
+    if (s === keep) continue;
+    s.node.properties.active = false;
+    s.active = false;
+  }
+}
+
 /** Send names in index order, for the Select's combo. */
 export function sortedNames(sends) {
   return [...sends].sort((a, b) => a.index - b.index).map((s) => s.name);

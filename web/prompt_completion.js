@@ -80,7 +80,7 @@ export function inlineCompletion({
   baseOf, // () => the connected base model, as a promise
   lookup, // name -> its entry
   wordsTarget, // () => { textarea, lit, at }, or null
-  say,
+  say, // text -> the strip shows it for a moment; without one, the strip is itself again
   commit,
 }) {
   // The suggestion on screen, or null:
@@ -92,15 +92,24 @@ export function inlineCompletion({
   let session = null;
   let run = 0; // so a slow lookup cannot overwrite a newer one
   let slashAt = null; // where a slash that was just pressed lands
+  let missed = false; // whether the strip says that nothing matches
 
   const suggest = (fields) => {
     session = { choices: [], index: 0, moved: false, ...fields };
+  };
+
+  /** Nothing in grey after a slash looks like a key that does not work, so it is said. */
+  const tellMiss = (query) => {
+    if (query) say(`No match for "${query}"`);
+    else if (missed) say();
+    missed = !!query;
   };
 
   const drop = () => {
     const to = session?.to;
     session = null;
     to?.lit?.setGhost(null);
+    tellMiss(null);
   };
 
   /** Where the grey text goes, and what it says, for one choice. */
@@ -135,6 +144,7 @@ export function inlineCompletion({
     session.index = 0;
     session.moved = false;
     draw();
+    tellMiss(session.choices.length ? null : session.query.trim());
   };
 
   /** Offer a LoRA's trigger words, all of them first, then one at a time. */

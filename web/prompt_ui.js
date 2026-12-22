@@ -329,10 +329,12 @@ function attachStrip({ node, prompt, strip }) {
 
 /** Say something in the strip. A message worth reading outlives the keyup that
  *  follows the key that caused it - without this the strip would go back to
- *  describing the caret before the answer could be read. */
+ *  describing the caret before the answer could be read. Without a text, what
+ *  was said is over. */
 function say(ui, text) {
-  ui.noticeUntil = Date.now() + NOTICE_MS;
-  ui.strip.idle(text);
+  ui.noticeUntil = text ? Date.now() + NOTICE_MS : 0;
+  if (text) ui.strip.idle(text);
+  else updateStrip(ui);
 }
 
 /** Pick out some LoRAs' tags and words in every box, or none for []. */

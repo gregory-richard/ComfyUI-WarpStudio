@@ -1547,7 +1547,6 @@ function changesToggle(chat, version) {
   if (!stats.added && !stats.removed) {
     return el("span", { class: "wpw-meta-note", text: `Same as ${base.name}` });
   }
-  const words = stats.added + stats.removed === 1 ? "word" : "words";
   return metaToggle(
     stats.rewrite ? "Rewritten" : "Changes",
     {
@@ -1555,7 +1554,7 @@ function changesToggle(chat, version) {
       onToggle: flip(view.changes, version.id),
       title: stats.rewrite
         ? `Mostly rewritten from ${base.name}: show the two side by side`
-        : `Show what changed from ${base.name}, in ${words}`,
+        : `Show what changed from ${base.name}`,
     },
     el("span", { class: "wpw-diff-added", text: `+${stats.added}` }),
     el("span", { class: "wpw-diff-removed", text: `−${stats.removed}` })

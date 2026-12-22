@@ -13,6 +13,7 @@ import {
   resultKey,
   resultRoles,
   SAVE_IMAGE_ID,
+  settleActive,
   settleBefore,
   sortedNames,
   stateColors,
@@ -93,29 +94,6 @@ function paint(node, ok) {
 // the copy is the active Send.
 const newSends = new Set();
 
-/** Settle which Send is active: at most one, and never a fresh copy beside its original. */
-function settleActive(sends) {
-  const isNew = (s) => newSends.has(s.node);
-  newSends.clear();
-  if (sends.some((s) => s.active && !isNew(s))) {
-    for (const s of sends) {
-      if (s.active && isNew(s)) {
-        s.node.properties.active = false;
-        s.active = false;
-      }
-    }
-  }
-  // Still more than one (an edited or old workflow): keep the first by index.
-  const actives = sends.filter((s) => s.active);
-  if (actives.length < 2) return;
-  const keep = [...actives].sort((a, b) => a.index - b.index)[0];
-  for (const s of actives) {
-    if (s === keep) continue;
-    s.node.properties.active = false;
-    s.active = false;
-  }
-}
-
 // --- The before mark -------------------------------------------------------------
 
 // One badge object, shown on whichever node carries the mark. The node badge
@@ -164,7 +142,8 @@ function syncAll() {
   const root = rootGraph();
   if (!root) return;
   const sends = collectSends(root);
-  settleActive(sends);
+  settleActive(sends, newSends);
+  newSends.clear();
   const line = activeLine(sends);
   for (const s of sends) {
     paint(s.node, s.active);
