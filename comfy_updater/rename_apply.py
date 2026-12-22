@@ -14,6 +14,7 @@ the old folders again and removes the new ones it empties, if the run made them.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import errno
 import os
 import stat
@@ -156,13 +157,69 @@ def _identity_problem(row: dict, own: str) -> Optional[str]:
     return None
 
 
-def _new_stem_problem(row: dict, new: str) -> Optional[str]:
+def _new_stem_problem(row: dict) -> Optional[str]:
     """Why a row's ``newStem`` must not be applied, or None: not a bare file-name stem, or flagged."""
+    new = str(row.get("newStem") or "")
     if "/" in new or "\\" in new or _has_forbidden(new) or new.strip() in ("", ".", "..") or stem_problems(new):
         return UNSAFE_NEW_NAME
     if any(str(flag).split(":", 1)[0] in BLOCKING_FLAG_KINDS for flag in row.get("flags") or []):
         return BLOCKED_NEW_NAME
     return None
+
+
+def _own_file(row: dict) -> str:
+    """The file a row refers to: its weights, or its .civitai.info when info-only."""
+    return str(row.get("modelPath") or row.get("key") or "")
+
+
+def _moves_folder(row: dict) -> bool:
+    """A file filed under another base's folder moves to its base's (row["newFolder"])."""
+    return bool(row.get("newFolder")) and _norm(row["newFolder"]) != _norm(row.get("folder") or "")
+
+
+def _is_rename(row: dict) -> bool:
+    """A ``change`` row that gives its files another name or another folder."""
+    old, new = str(row.get("oldStem") or ""), str(row.get("newStem") or "")
+    return row.get("status") == "change" and bool(old and new) and (old != new or _moves_folder(row))
+
+
+def _rename_steps(row: dict, files: list[Path]) -> list[dict]:
+    """The renames of one row's files, its own first. ValueError when a new name is not a safe file name."""
+    key = row.get("key")
+    folder = Path(row["newFolder"] if _moves_folder(row) else row["folder"])
+    steps = []
+    for path in _ordered(files, _norm(key)):
+        suffix = path.name[len(str(row["oldStem"])):]
+        target = target_path(folder, str(row["newStem"]), suffix)
+        if str(target) != str(path):
+            steps.append({"kind": "rename", "from": str(path), "to": str(target), "entry": key, "suffix": suffix})
+    return steps
+
+
+def _same_stem(row: dict, other: dict) -> bool:
+    """Both rows' files are in one folder under one stem."""
+    return _norm(row.get("folder")) == _norm(other.get("folder")) and path_key(
+        str(row.get("oldStem") or "")
+    ) == path_key(str(other.get("oldStem") or ""))
+
+
+def _copy_removal_steps(row: dict, files: list[Path], survivor: Optional[dict], renamed: set) -> list[dict]:
+    """The removals of an extra copy; none when its file is one the survivor's rename takes along (same stem).
+
+    A trash step's "to" is the survivor's file, checked before removal. Without
+    one the removal is planned anyway, so apply reports it as refused instead of
+    dropping it.
+    """
+    key = row.get("key")
+    shares_stem = survivor is not None and _same_stem(survivor, row)
+    files = removable_copy_files(files, str(row.get("oldStem") or ""), key, "", shares_stem=shares_stem)
+    keep = _own_file(survivor) if survivor is not None and survivor is not row else ""
+    if keep:
+        protected = renamed | {_norm(keep)}
+        files = [path for path in files if _norm(path) not in protected]
+    else:
+        files = files[:1]
+    return [{"kind": "trash", "from": str(path), "to": keep, "entry": key} for path in files]
 
 
 def plan(
@@ -180,26 +237,20 @@ def plan(
     cache: dict[str, dict[str, list[Path]]] = {}
     skipped: list[dict] = []
 
-    def siblings(row: dict) -> list[Path]:
-        folder = str(row.get("folder") or "")
-        if folder not in cache:
-            cache[folder] = assign_siblings(Path(folder))
-        return list(cache[folder].get(path_key(str(row.get("oldStem") or "")), []))
-
-    def own_file(row: dict) -> str:
-        return str(row.get("modelPath") or row.get("key") or "")
+    def skip(row: dict, reason: str) -> None:
+        skipped.append({"entry": row.get("key"), "path": _own_file(row), "reason": reason})
 
     def checked_siblings(row: dict) -> Optional[list[Path]]:
         """The row's files, or None (and a skip) when its own file is not the one the dry run saw."""
-        own = own_file(row)
-        files = siblings(row)
-        problem = None
-        if not any(_norm(path) == _norm(own) for path in files):
-            problem = OWN_FILE_GONE
-        else:
-            problem = _identity_problem(row, own)
+        folder = str(row.get("folder") or "")
+        if folder not in cache:
+            cache[folder] = assign_siblings(Path(folder))
+        files = cache[folder].get(path_key(str(row.get("oldStem") or "")), [])
+        own = _own_file(row)
+        there = any(_norm(path) == _norm(own) for path in files)
+        problem = _identity_problem(row, own) if there else OWN_FILE_GONE
         if problem is not None:
-            skipped.append({"entry": row.get("key"), "path": own, "reason": problem})
+            skip(row, problem)
             return None
         return files
 
@@ -207,37 +258,21 @@ def plan(
     change_keys = set()
     for row in rows:
         key = row.get("key")
-        old, new = str(row.get("oldStem") or ""), str(row.get("newStem") or "")
-        # A file filed under another base's folder moves to its base's (row["newFolder"]).
-        moves = bool(row.get("newFolder")) and _norm(row["newFolder"]) != _norm(row.get("folder") or "")
-        if key in delete_keys:
-            continue  # deleted: not renamed as well
-        if row.get("status") != "change" or key not in selected_keys or not old or not new or (old == new and not moves):
-            continue
+        if key in delete_keys or key not in selected_keys or not _is_rename(row):
+            continue  # a deleted file is not renamed as well
         change_keys.add(key)
         # The panel refuses these rows; any other caller must not move a file out of its folder.
-        problem = _new_stem_problem(row, new)
+        problem = _new_stem_problem(row)
         if problem is not None:
-            skipped.append({"entry": key, "path": own_file(row), "reason": problem})
+            skip(row, problem)
             continue
         files = checked_siblings(row)
         if files is None:
             continue
-        folder = Path(row["newFolder"] if moves else row["folder"])
-        entry_renames = []
         try:
-            for path in _ordered(files, _norm(key)):
-                suffix = path.name[len(old):]
-                target = target_path(folder, new, suffix)
-                if str(target) == str(path):
-                    continue
-                entry_renames.append(
-                    {"kind": "rename", "from": str(path), "to": str(target), "entry": key, "suffix": suffix}
-                )
+            renames.extend(_rename_steps(row, files))
         except ValueError:
-            skipped.append({"entry": key, "path": own_file(row), "reason": UNSAFE_NEW_NAME})
-            continue
-        renames.extend(entry_renames)
+            skip(row, UNSAFE_NEW_NAME)
     for key in sorted(k for k in selected_keys if k not in change_keys and k not in delete_keys):
         skipped.append({"entry": key, "path": key, "reason": NOT_A_RENAME})
 
@@ -246,44 +281,21 @@ def plan(
     trashes: list[dict] = []
     for row in rows:
         key = row.get("key")
-        survivor = rows_by_key.get(row.get("survivorKey"))
-        if key in delete_keys:
-            files = checked_siblings(row)
-            if files is None:
-                continue
-            for path in removable_copy_files(files, str(row.get("oldStem") or ""), key, "", shares_stem=False):
-                trashes.append({"kind": "trash", "from": str(path), "to": "", "entry": key, "delete": True})
-            continue
-        if row.get("status") != "duplicate" or key not in remove_duplicate_keys:
+        deleted = key in delete_keys
+        if not deleted and (row.get("status") != "duplicate" or key not in remove_duplicate_keys):
             continue
         files = checked_siblings(row)
         if files is None:
             continue
-        # Exactly the survivor's own file; apply refuses the removal when it is gone.
-        keep = _survivor_file(survivor) if survivor is not None and survivor is not row else ""
-        shares_stem = survivor is not None and _norm(survivor.get("folder")) == _norm(row.get("folder")) and path_key(
-            str(survivor.get("oldStem") or "")
-        ) == path_key(str(row.get("oldStem") or ""))
-        files = removable_copy_files(files, str(row.get("oldStem") or ""), key, "", shares_stem=shares_stem)
-        if not keep:
-            # Planned anyway so apply reports the refused removal instead of dropping it.
-            trashes.append({"kind": "trash", "from": str(files[0]), "to": "", "entry": key})
+        if deleted:
+            for path in removable_copy_files(files, str(row.get("oldStem") or ""), key, "", shares_stem=False):
+                trashes.append({"kind": "trash", "from": str(path), "to": "", "entry": key, "delete": True})
             continue
-        protected = renamed | {_norm(keep)}
-        removable = [path for path in files if _norm(path) not in protected]
-        if not removable:
-            # Its file is one the survivor's rename takes along (same stem).
-            skipped.append({"entry": key, "path": own_file(row), "reason": SHARES_SURVIVOR_NAME})
-            continue
-        for path in removable:
-            # A trash step's "to" is the survivor's file, checked before removal.
-            trashes.append({"kind": "trash", "from": str(path), "to": str(keep), "entry": key})
+        removals = _copy_removal_steps(row, files, rows_by_key.get(row.get("survivorKey")), renamed)
+        if not removals:
+            skip(row, SHARES_SURVIVOR_NAME)
+        trashes.extend(removals)
     return trashes + renames, skipped
-
-
-def _survivor_file(row: dict) -> str:
-    """The file the survivor row refers to: its weights, or its .civitai.info when info-only."""
-    return str(row.get("modelPath") or row.get("key") or "")
 
 
 # --- moving files -----------------------------------------------------------
@@ -475,14 +487,14 @@ def _old_name_taken(step: dict, run_id: str) -> bool:
 
 
 def _undo_entry(
-    steps: list[dict], run_id: str, moved: Optional[list] = None, blocked: Optional[list] = None
-) -> tuple[bool, list[dict]]:
-    """Undo an entry's rename steps in reverse. (anything restored, problems).
+    steps: list[dict], run_id: str, blocked: Optional[list[dict]] = None
+) -> tuple[list[dict], list[dict]]:
+    """Undo an entry's rename steps in reverse. (the steps whose file was put back, problems).
 
-    ``moved`` collects the steps whose file was put back. With ``blocked``, a
-    renamed file whose old name is taken is collected there instead of left as is.
+    With ``blocked``, a renamed file whose old name is taken is collected there
+    instead of left as is.
     """
-    restored = False
+    moved: list[dict] = []
     problems: list[dict] = []
     for step in reversed(steps):
         if step.get("kind") == "trash":
@@ -494,12 +506,10 @@ def _undo_entry(
             continue
         try:
             if _undo_move(step, run_id):
-                restored = True
-                if moved is not None:
-                    moved.append(step)
+                moved.append(step)
         except OSError as exc:
             problems.append({"entry": step.get("entry"), "path": step.get("to"), "reason": f"could not undo: {_reason(exc)}"})
-    return restored, problems
+    return moved, problems
 
 
 def _in_recycle_bin(step: dict) -> bool:
@@ -617,6 +627,20 @@ def _missing(folders: Iterable[Path]) -> list[Path]:
 # --- applying ---------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class _Run:
+    """What the entries of one run, or of its recovery, share."""
+
+    run_id: str
+    steps: list[dict]
+    journal: RenameJournal
+    record: Callable[..., None]  # ``_recorder``'s
+    trash: Callable[[str], Any]
+
+    def of(self, indices: Iterable[int]) -> list[dict]:
+        return [self.steps[index] for index in indices]
+
+
 def apply_steps(
     steps: list[dict],
     journal: RenameJournal,
@@ -637,39 +661,7 @@ def apply_steps(
     keep = list(roots)
     if journal.pending() is not None:
         raise RuntimeError("An earlier rename run did not finish; finish or undo it first.")
-    done: list = []
-    skipped: list[dict] = []
-    leaving = _leaving(steps)
-    groups_in = _group(steps)
-    # Removals whose survivor is gone (or is itself being removed) never start.
-    refused = set()
-    for entry, indices in groups_in:
-        entry_steps = [steps[index] for index in indices]
-        problem = _survivor_problem(entry_steps, leaving)
-        if problem is not None:
-            refused.add(entry)
-            skipped.append(problem)
-    # Names a removed duplicate frees in this run; a survivor may plan to take one.
-    freed = {
-        _norm(step["from"]) for step in steps if step.get("kind") == "trash" and step.get("entry") not in refused
-    }
-    # Entries blocked from the start stay out of the journal: recovery must never
-    # take a file that sits at a skipped entry's target for one of ours.
-    trash_steps: list[dict] = []
-    rename_entries: list[tuple[Any, list[dict]]] = []
-    for entry, indices in groups_in:
-        if entry in refused:
-            continue
-        entry_steps = [dict(steps[index]) for index in indices]
-        if entry_steps[0].get("kind") == "trash":
-            trash_steps.extend(entry_steps)
-        else:
-            rename_entries.append((entry, entry_steps))
-    # A rename may take the name another rename of this run gives up: it runs after that one.
-    ordered, parked, problems = _rename_order(rename_entries, freed)
-    skipped.extend(problems)
-    # Removals run first so the names they free are free when a survivor is renamed.
-    steps = trash_steps + [step for _entry, entry_steps in ordered for step in entry_steps]
+    steps, parked, skipped = _runnable_steps(steps)
     made = _missing(_moved_folders(steps, "to"))
     # Journaled: undo removes only a folder the run made, never one the user had.
     made_keys = {_norm(folder) for folder in made}
@@ -677,14 +669,13 @@ def apply_steps(
         if step.get("kind") == "rename" and _norm(Path(step["to"]).parent) in made_keys:
             step["madeFolder"] = True
     run_id = journal.begin(steps, dry_run_job_id)
-    record = _recorder(log, run_id, dry_run_job_id)
+    run = _Run(run_id, steps, journal, _recorder(log, run_id, dry_run_job_id), trash)
     groups = _group(steps)
     indices_of = dict(groups)
     # A swap's parked entry moves to temporary names just before the first entry that takes one of its names.
-    park_owner = {
-        _norm(steps[index]["from"]): entry for entry, indices in groups if entry in parked for index in indices
-    }
+    park_owner = {_norm(step["from"]): entry for entry in parked for step in run.of(indices_of[entry])}
     parked_now: set = set()
+    done: list = []
     still_open: list[int] = []
     for position, (entry, indices) in enumerate(groups):
         if control is not None:
@@ -692,18 +683,18 @@ def apply_steps(
             # A parked entry is always finished first: its files are under temporary names.
             if control.is_cancelled() and not parked_now:
                 break
-        for index in indices:
-            owner = park_owner.get(_norm(steps[index].get("to") or ""))
-            if owner is not None and owner != entry and owner not in parked_now:
-                if _park(steps, indices_of[owner], run_id):
+        for step in run.of(indices):
+            owner = park_owner.get(_norm(step.get("to") or ""))
+            if owner is not None and owner != entry:
+                if _park(run.of(indices_of[owner]), run_id):
                     parked_now.add(owner)
                 park_owner = {source: other for source, other in park_owner.items() if other != owner}
-        problem = _apply_entry(steps, indices, journal, run_id, trash, control, record, parked=entry in parked_now)
+        problem = _apply_entry(run, indices, control, parked=entry in parked_now)
         parked_now.discard(entry)
         if problem is None:
             done.append(entry)
             # Journaled as moved: should the run stop here, undo makes the folder again.
-            remove_emptied_folders(_moved_folders([steps[index] for index in indices], "from"), keep)
+            remove_emptied_folders(_moved_folders(run.of(indices), "from"), keep)
         else:
             still_open.extend(problem.pop("openSteps", []))
             skipped.append(problem)
@@ -716,6 +707,34 @@ def apply_steps(
     else:
         journal.clear()
     return {"done": done, "skipped": skipped}
+
+
+def _runnable_steps(steps: list[dict]) -> tuple[list[dict], set, list[dict]]:
+    """Copies of the steps in the order they run, the entries parked to break a swap,
+    and the problems of the entries that cannot run.
+
+    Entries blocked from the start stay out of the journal: recovery must never
+    take a file that sits at a skipped entry's target for one of ours.
+    """
+    leaving = _leaving(steps)
+    removals: list[dict] = []
+    renames: list[tuple[Any, list[dict]]] = []
+    skipped: list[dict] = []
+    for entry, indices in _group(steps):
+        entry_steps = [dict(steps[index]) for index in indices]
+        # A removal whose survivor is gone (or is itself being removed) never starts.
+        problem = _survivor_problem(entry_steps, leaving)
+        if problem is not None:
+            skipped.append(problem)
+        elif entry_steps[0].get("kind") == "trash":
+            removals.extend(entry_steps)
+        else:
+            renames.append((entry, entry_steps))
+    # Names a removed duplicate frees in this run; a survivor may plan to take one.
+    freed = {_norm(step["from"]) for step in removals}
+    ordered, parked, problems = _rename_order(renames, freed)
+    # Removals run first so the names they free are free when a survivor is renamed.
+    return removals + [step for _entry, entry_steps in ordered for step in entry_steps], parked, skipped + problems
 
 
 def _recorder(log: Optional[RenameLog], run_id: str, dry_run_job_id: str) -> Callable[..., None]:
@@ -739,6 +758,10 @@ def _recorder(log: Optional[RenameLog], run_id: str, dry_run_job_id: str) -> Cal
 
 def _sources(entry_steps: list[dict]) -> set:
     return {_norm(step["from"]) for step in entry_steps if step.get("kind") == "rename"}
+
+
+def _targets(entry_steps: list[dict]) -> set:
+    return {_norm(step["to"]) for step in entry_steps if step.get("kind") == "rename"}
 
 
 def _held_by(entry_steps: list[dict], free: set) -> set:
@@ -782,37 +805,14 @@ def _rename_order(entries: list[tuple[Any, list[dict]]], freed: set) -> tuple[li
     can take its names, and finishes after them. ``freed`` holds the names the
     run's removals free.
     """
-    banned: set = set()
-    while True:
-        free = set(freed)
-        waiting = dict(entries)
-        runnable: set = set()
-        parked: set = set()
-        while waiting:
-            ready = [entry for entry, entry_steps in waiting.items() if _blocked(entry_steps, free) is None]
-            if not ready:
-                swap = _swap_entry(waiting, free, banned | parked)
-                if swap is None:
-                    break
-                parked.add(swap)
-                free |= _sources(waiting[swap])
-                continue
-            for entry in ready:
-                free |= _sources(waiting.pop(entry))
-                runnable.add(entry)
-        stuck = parked & set(waiting)
-        if not stuck:
-            break
-        banned |= stuck  # a parked entry that still cannot run frees nothing
-    problems = [problem for problem in (_blocked(entry_steps, free) for entry_steps in waiting.values()) if problem]
     steps_of = dict(entries)
+    runnable, parked, free = _runnable_entries(steps_of, freed)
+    problems = [
+        problem for entry, entry_steps in entries
+        if entry not in runnable and (problem := _blocked(entry_steps, free)) is not None
+    ]
     # Who gives up each name now, among the entries that run (a parked entry gives its up when parked).
-    giver = {source: entry for entry in runnable if entry not in parked for source in _sources(steps_of[entry])}
-    takers: dict = {}
-    for entry in runnable:
-        for step in steps_of[entry]:
-            if step.get("kind") == "rename":
-                takers.setdefault(_norm(step["to"]), set()).add(entry)
+    giver = {source: entry for entry in runnable - parked for source in _sources(steps_of[entry])}
     order: list = []
     seen: set = set()
 
@@ -826,22 +826,45 @@ def _rename_order(entries: list[tuple[Any, list[dict]]], freed: set) -> tuple[li
                 visit(before)
         order.append(entry)
         # A parked entry whose name this one takes finishes right after it.
-        taken = {_norm(step["to"]) for step in steps_of[entry] if step.get("kind") == "rename"}
-        for other in sorted(parked & runnable, key=str):
+        taken = _targets(steps_of[entry])
+        for other in sorted(parked, key=str):
             if other not in seen and _sources(steps_of[other]) & taken:
                 visit(other)
 
     for entry, _entry_steps in entries:
         if entry in runnable:
             visit(entry)
-    return [(entry, steps_of[entry]) for entry in order], parked & runnable, problems
+    return [(entry, steps_of[entry]) for entry in order], parked, problems
 
 
-def _park(steps: list[dict], indices: list[int], run_id: str) -> bool:
+def _runnable_entries(steps_of: dict[Any, list[dict]], freed: set) -> tuple[set, set, set]:
+    """The entries that can run, those of them parked to break a swap, and the names free once all have run."""
+    banned: set = set()
+    while True:
+        free = set(freed)
+        waiting = dict(steps_of)
+        parked: set = set()
+        while waiting:
+            ready = [entry for entry, entry_steps in waiting.items() if _blocked(entry_steps, free) is None]
+            for entry in ready:
+                free |= _sources(waiting.pop(entry))
+            if ready:
+                continue
+            swap = _swap_entry(waiting, free, banned | parked)
+            if swap is None:
+                break
+            parked.add(swap)
+            free |= _sources(waiting[swap])
+        stuck = parked & set(waiting)
+        if not stuck:
+            return set(steps_of) - set(waiting), parked, free
+        banned |= stuck  # a parked entry that still cannot run frees nothing
+
+
+def _park(entry_steps: list[dict], run_id: str) -> bool:
     """Move an entry's files to temporary names, freeing its names for a swap. False (nothing moved) on failure."""
     moved: list[tuple[Path, Path]] = []
-    for index in indices:
-        step = steps[index]
+    for step in entry_steps:
         if step.get("kind") != "rename":
             continue
         src = Path(step["from"])
@@ -950,92 +973,103 @@ def _copy_problem(entry_steps: list[dict], should_stop: Optional[Callable[[], bo
     return None
 
 
-def _apply_entry(steps, indices, journal, run_id, trash, control=None, record=None, parked=False) -> Optional[dict]:
-    entry = steps[indices[0]].get("entry")
-    record = record or _recorder(None, run_id, "")
+def _trash_file(trash: Callable[[str], Any], path: str) -> Optional[str]:
+    """Send one file to the Recycle Bin. Why it did not go, or None."""
+    try:
+        trash(path)
+    except OSError as exc:
+        return f"could not move to the Recycle Bin ({exc})"
+    # send2trash can return while a file ComfyUI has loaded stays: its sidecars stay too.
+    return STILL_THERE if os.path.lexists(path) else None
 
-    def give_up(path: Any, reason: str, went_through: Iterable[int] = (), half_moved: bool = False) -> dict:
-        # The entry's steps are settled (not to be run by "finish"), unless one of its
-        # files is not back under its old name (``half_moved``, or stranded under a
-        # temporary one): then all its renames stay open, so recovery keeps them together.
-        # ``went_through``: removals that did reach the Recycle Bin and files under their
-        # new names, for undo.
-        stranded = _stranded([steps[index] for index in indices], run_id)
-        still_open = indices if stranded or half_moved else []
-        journal.mark_done_many([index for index in indices if index not in still_open], applied_to=went_through)
-        problem = {"entry": entry, "path": str(path), "reason": reason}
-        if stranded:
-            problem["reason"] += "; left under the temporary name " + ", ".join(str(p) for p in stranded)
-        if still_open:
-            problem["openSteps"] = still_open
-        return problem
 
-    if steps[indices[0]].get("kind") == "trash":
-        problem = _survivor_problem([steps[index] for index in indices], _leaving(steps[index] for index in indices))
-        if problem is None:
-            should_stop = control.is_cancelled if control is not None else None
-            problem = _copy_problem([steps[index] for index in indices], should_stop)
-        if problem is not None:
-            return give_up(problem["path"], problem["reason"])
-        trashed: list[dict] = []
-        binned: list[int] = []
-        for index in indices:
-            path = steps[index]["from"]
-            if os.path.lexists(path):
-                try:
-                    trash(str(path))
-                except OSError as exc:
-                    problem = give_up(path, f"could not move to the Recycle Bin ({exc})", tuple(binned))
-                    record(trashed)  # those are in the Recycle Bin all the same
-                    return problem
-                if os.path.lexists(path):
-                    # send2trash can return while a file ComfyUI has loaded stays: its sidecars stay too.
-                    problem = give_up(path, STILL_THERE, tuple(binned))
-                    record(trashed)
-                    return problem
-                trashed.append(steps[index])
-                binned.append(index)
-        journal.mark_done_many(indices, applied_to=binned)
-        record(trashed)
-        return None
+def _apply_entry(run: _Run, indices: list[int], control: Any, parked: bool) -> Optional[dict]:
+    """Run one entry. None once it went through, else its problem (``_give_up``)."""
+    if run.steps[indices[0]].get("kind") == "trash":
+        return _apply_removals(run, indices, control)
+    return _apply_renames(run, indices, parked)
 
+
+def _apply_removals(run: _Run, indices: list[int], control: Any) -> Optional[dict]:
+    entry_steps = run.of(indices)
+    problem = _survivor_problem(entry_steps, _leaving(entry_steps))
+    if problem is None:
+        problem = _copy_problem(entry_steps, control.is_cancelled if control is not None else None)
+    if problem is not None:
+        return _give_up(run, indices, problem["path"], problem["reason"])
+    binned: list[int] = []
+    for index in indices:
+        path = run.steps[index]["from"]
+        if not os.path.lexists(path):
+            continue
+        reason = _trash_file(run.trash, path)
+        if reason is not None:
+            problem = _give_up(run, indices, path, reason, binned)
+            run.record(run.of(binned))  # those are in the Recycle Bin all the same
+            return problem
+        binned.append(index)
+    run.journal.mark_done_many(indices, applied_to=binned)
+    run.record(run.of(binned))
+    return None
+
+
+def _apply_renames(run: _Run, indices: list[int], parked: bool) -> Optional[dict]:
     # Checked again with nothing counted as freed: an earlier entry may have taken
     # a target, or a duplicate's removal may have failed.
-    problem = _blocked([steps[index] for index in indices], run_id=run_id if parked else "")
+    problem = _blocked(run.of(indices), run_id=run.run_id if parked else "")
     if problem is not None:
+        reason = problem["reason"]
         if parked:
             # Back from the temporary names, where its old names are still free.
-            _restored, problems = _undo_entry([steps[index] for index in indices], run_id)
-            problem["reason"] = _with_problems(problem["reason"], problems)
-        return give_up(problem["path"], problem["reason"])
+            _moved, problems = _undo_entry(run.of(indices), run.run_id)
+            reason = _with_problems(reason, problems)
+        return _give_up(run, indices, problem["path"], reason)
 
     finished: list[int] = []  # indices of the steps under their new names
     for index in indices:
-        step = steps[index]
+        step = run.steps[index]
         try:
             if parked:
-                _finish_move(step, run_id)  # from its temporary name
+                _finish_move(step, run.run_id)  # from its temporary name
             else:
-                _move(Path(step["from"]), Path(step["to"]), step.get("suffix"), run_id)
+                _move(Path(step["from"]), Path(step["to"]), step.get("suffix"), run.run_id)
         except OSError as exc:
             if parked:
                 # Its old names may be taken by now: what is left stays under the
                 # temporary names, open for recovery.
-                return give_up(step["to"], _reason(exc), finished)
-            back: list[dict] = []
-            _restored, problems = _undo_entry([steps[i] for i in finished], run_id, back)
-            ids = {id(moved) for moved in back}
-            stuck = [i for i in finished if id(steps[i]) not in ids]
-            return give_up(step["from"], _with_problems(_reason(exc), problems), stuck, half_moved=bool(stuck))
+                return _give_up(run, indices, step["to"], _reason(exc), finished)
+            moved, problems = _undo_entry(run.of(finished), run.run_id)
+            back = {id(step) for step in moved}
+            stuck = [i for i in finished if id(run.steps[i]) not in back]
+            reason = _with_problems(_reason(exc), problems)
+            return _give_up(run, indices, step["from"], reason, stuck, half_moved=bool(stuck))
         finished.append(index)
-    journal.mark_done_many(indices, applied=True)
-    record([steps[index] for index in finished])
+    run.journal.mark_done_many(indices, applied=True)
+    run.record(run.of(indices))
     return None
 
 
-def _tmp_key(step: dict, run_id: str) -> Optional[str]:
-    tmp = _find_tmp(step, run_id)
-    return _norm(tmp) if tmp is not None else None
+def _give_up(
+    run: _Run, indices: list[int], path: Any, reason: str, went_through: Iterable[int] = (), half_moved: bool = False
+) -> dict:
+    """Journal an entry that did not go through, and return its problem.
+
+    Its steps are settled (not to be run by "finish"), unless one of its files is
+    not back under its old name (``half_moved``, or stranded under a temporary
+    one): then all its renames stay open (``openSteps``), so recovery keeps them
+    together. ``went_through``: removals that did reach the Recycle Bin and files
+    under their new names, for undo.
+    """
+    problem = {"entry": run.steps[indices[0]].get("entry"), "path": str(path), "reason": reason}
+    stranded = _stranded(run.of(indices), run.run_id)
+    if stranded:
+        problem["reason"] += "; left under the temporary name " + ", ".join(str(p) for p in stranded)
+    if stranded or half_moved:
+        run.journal.mark_done_many([], applied_to=went_through)
+        problem["openSteps"] = indices
+    else:
+        run.journal.mark_done_many(indices, applied_to=went_through)
+    return problem
 
 
 # --- recovery ---------------------------------------------------------------
@@ -1061,52 +1095,37 @@ def recover(
     if action not in ("finish", "undo"):
         raise ValueError(f"unknown recovery action {action!r}")
     data = journal.pending()
-    done: list = []
-    skipped: list[dict] = []
     if data is None:
         journal.clear()
-        return {"done": done, "skipped": skipped}
+        return {"done": [], "skipped": []}
     run_id = data["runId"]
     steps = data["steps"]
-    _settle_places(steps, journal, run_id)
-    record = _recorder(log, run_id, str(data.get("dryRunJobId") or ""))
+    run = _Run(run_id, steps, journal, _recorder(log, run_id, str(data.get("dryRunJobId") or "")), trash)
+    _settle_places(run)
     # The folders a recovery may have to make: the old ones for undo, the new ones for finish.
     made = _missing(_moved_folders(steps, "from" if action == "undo" else "to"))
-    left: list[Path] = []  # the folders the files moved out of
-    retry: set = set()
     put_back: set = set()
     if action == "undo":
-        done, skipped, retry, put_back = _undo_run(steps, run_id, record, journal)
+        done, skipped, retry, put_back = _undo_run(run)
         # Of the folders the files went back out of, only those the run made; one the user had stays.
-        left = _moved_folders([steps[index] for index in sorted(put_back) if steps[index].get("madeFolder")], "to")
-    finished: list[dict] = []
-    if action == "finish":
-        done, failed = _finish_run(steps, journal, run_id, trash, record)
-        now = set(done)
-        for entry, indices in _group(steps):
-            entry_steps = [steps[index] for index in indices]
-            if entry in failed:
-                skipped.append(failed[entry])
-                # A removal already done stays out: it cannot be redone or undone.
-                retry.update(index for index in indices if steps[index].get("kind") == "rename" or not steps[index].get("done"))
-            elif entry in now:
-                finished.extend(entry_steps)
-            else:
-                finished.extend(step for step in entry_steps if step.get("applied"))  # moved before the interruption
+        left = _moved_folders([step for step in run.of(sorted(put_back)) if step.get("madeFolder")], "to")
+    else:
+        done, skipped, retry, finished = _finish_run(run)
+        left = _moved_folders(finished, "from")
     # Also a folder the run made and left empty, should it have stopped before the first move.
     run_made = _moved_folders([step for step in steps if step.get("madeFolder")], "to")
-    remove_emptied_folders(left + _moved_folders(finished, "from") + made + run_made, list(roots))
-    open_steps = [index for index, step in enumerate(steps) if step.get("kind") == "rename" and _tmp_key(step, run_id)]
-    if open_steps:
-        stranded = [str(_find_tmp(steps[index], run_id)) for index in open_steps]
+    remove_emptied_folders(left + made + run_made, list(roots))
+    stranded = {
+        index: str(tmp)
+        for index, step in enumerate(steps)
+        if step.get("kind") == "rename" and (tmp := _find_tmp(step, run_id)) is not None
+    }
+    if stranded:
+        paths = list(stranded.values())
         skipped.append(
-            {
-                "entry": None,
-                "path": stranded[0],
-                "reason": "still under a temporary name: " + ", ".join(stranded),
-            }
+            {"entry": None, "path": paths[0], "reason": "still under a temporary name: " + ", ".join(paths)}
         )
-    retry.update(open_steps)
+        retry.update(stranded)
     if retry:
         journal.keep_only(sorted(retry), put_back)
     else:
@@ -1114,7 +1133,7 @@ def recover(
     return {"done": done, "skipped": skipped}
 
 
-def _settle_places(steps: list[dict], journal: RenameJournal, run_id: str) -> None:
+def _settle_places(run: _Run) -> None:
     """Mark where each rename's file really is, before a recovery moves anything.
 
     The run may have stopped between a move and its mark. When only one of a
@@ -1122,6 +1141,7 @@ def _settle_places(steps: list[dict], journal: RenameJournal, run_id: str) -> No
     old name holding the other's file. Then the marks answer, the newest first:
     only the entry the run stopped in can have moved without one.
     """
+    steps = run.steps
     moved: dict[int, bool] = {}  # step -> its file is under its new name
     surety: dict[int, tuple] = {}
     back: list[int] = []
@@ -1129,7 +1149,7 @@ def _settle_places(steps: list[dict], journal: RenameJournal, run_id: str) -> No
         applied = bool(step.get("applied"))
         if step.get("kind") != "rename" or _same_name(Path(step["from"]), Path(step["to"])):
             continue
-        if _find_tmp(step, run_id) is not None:
+        if _find_tmp(step, run.run_id) is not None:
             if applied:
                 back.append(index)  # an undo that stopped halfway: not finished any more
             continue
@@ -1146,61 +1166,76 @@ def _settle_places(steps: list[dict], journal: RenameJournal, run_id: str) -> No
         holder.add(names[moved[index]])
     arrived = [index for index, new in moved.items() if new and not steps[index].get("applied")]
     back += [index for index, new in moved.items() if not new and steps[index].get("applied")]
-    journal.mark_done_many([], applied_to=arrived, back=back)
-    for index in arrived:
-        steps[index]["applied"] = True
-    for index in back:
-        steps[index].pop("applied")
-        steps[index]["done"] = False
+    run.journal.mark_done_many([], applied_to=arrived, back=back)
+    for step in run.of(arrived):
+        step["applied"] = True
+    for step in run.of(back):
+        step.pop("applied")
+        step["done"] = False
 
 
-def _finish_run(steps: list[dict], journal: RenameJournal, run_id: str, trash, record) -> tuple[list, dict]:
-    """Finish every entry left open, in the run's order. (finished entries, entry -> problem)."""
+def _finish_run(run: _Run) -> tuple[list, list[dict], set, list[dict]]:
+    """Finish every entry left open, in the run's order.
+
+    (finished entries, problems, steps to keep, the steps of every entry that is through).
+    """
+    steps, run_id = run.steps, run.run_id
     leaving = _leaving(steps)
-    groups = [(entry, indices) for entry, indices in _group(steps) if not all(steps[index].get("done") for index in indices)]
+    groups = _group(steps)
+    pending = [(entry, indices) for entry, indices in groups if not all(step.get("done") for step in run.of(indices))]
+    problems: dict = {}  # entry -> its problem, or None once it is through
     done: list = []
-    failed: dict = {}
 
-    def finish(entry: Any, indices: list[int]) -> None:
-        entry_steps = [steps[index] for index in indices]
-        problem = _finish_entry(entry_steps, journal, indices, run_id, trash, record, leaving)
-        if problem is None:
-            failed.pop(entry, None)
-            done.append(entry)
-        else:
-            failed[entry] = problem
+    def finish(entries: list[tuple[Any, list[int]]]) -> None:
+        for entry, indices in entries:
+            problems[entry] = _finish_entry(run, indices, leaving)
+            if problems[entry] is None:
+                done.append(entry)
 
-    for entry, indices in groups:
-        finish(entry, indices)
-    waiting = _swap_left(steps, [(entry, indices) for entry, indices in groups if entry in failed], run_id)
+    finish(pending)
+    waiting = _swap_left(run, [(entry, indices) for entry, indices in pending if problems[entry] is not None])
     # All of them under temporary names first: then every name they take is free.
-    if waiting and _park(steps, [index for _entry, indices in waiting for index in _in_place(steps, indices, run_id)], run_id):
-        for entry, indices in waiting:
-            finish(entry, indices)
-    return done, failed
+    if waiting and _park([step for _entry, indices in waiting for step in _in_place(run.of(indices), run_id)], run_id):
+        finish(waiting)
+    skipped: list[dict] = []
+    retry: set = set()
+    through: list[dict] = []
+    for entry, indices in groups:
+        problem = problems.get(entry)
+        if problem is not None:
+            skipped.append(problem)
+            # A removal already done stays out: it cannot be redone or undone.
+            retry.update(index for index in indices if steps[index].get("kind") == "rename" or not steps[index].get("done"))
+        elif entry in problems:
+            through.extend(run.of(indices))
+        else:
+            through.extend(step for step in run.of(indices) if step.get("applied"))  # moved before the interruption
+    return done, skipped, retry, through
 
 
-def _in_place(steps: list[dict], indices: list[int], run_id: str) -> list[int]:
+def _in_place(entry_steps: list[dict], run_id: str) -> list[dict]:
     """The steps whose file is still under its old name."""
-    return [index for index in indices if not steps[index].get("applied") and _find_tmp(steps[index], run_id) is None]
+    return [step for step in entry_steps if not step.get("applied") and _find_tmp(step, run_id) is None]
 
 
-def _swap_left(steps: list[dict], entries: list[tuple[Any, list[int]]], run_id: str) -> list[tuple[Any, list[int]]]:
+def _swap_left(run: _Run, entries: list[tuple[Any, list[int]]]) -> list[tuple[Any, list[int]]]:
     """Of the entries that could not finish, those held back only by each other: a swap not begun, or begun in part."""
-    waiting = [(entry, indices) for entry, indices in entries if all(steps[i].get("kind") == "rename" for i in indices)]
+    waiting = [
+        (entry, indices) for entry, indices in entries if all(step.get("kind") == "rename" for step in run.of(indices))
+    ]
     while True:
         giver = {
-            _norm(steps[index]["from"]): entry
+            _norm(step["from"]): entry
             for entry, indices in waiting
-            for index in _in_place(steps, indices, run_id)
-            if os.path.lexists(steps[index]["from"])
+            for step in _in_place(run.of(indices), run.run_id)
+            if os.path.lexists(step["from"])
         }
         left = []
         needed: set = set()
         for entry, indices in waiting:
-            open_steps = [steps[index] for index in indices if not steps[index].get("applied")]
+            open_steps = [step for step in run.of(indices) if not step.get("applied")]
             held = {_norm(step["to"]) for step in open_steps if _taken(Path(step["from"]), Path(step["to"]))}
-            there = all(_norm(step["from"]) in giver or _find_tmp(step, run_id) is not None for step in open_steps)
+            there = all(_norm(step["from"]) in giver or _find_tmp(step, run.run_id) is not None for step in open_steps)
             if there and held <= set(giver):
                 left.append((entry, indices))
                 needed |= {giver[name] for name in held} | ({entry} if held else set())
@@ -1210,7 +1245,7 @@ def _swap_left(steps: list[dict], entries: list[tuple[Any, list[int]]], run_id: 
         waiting = left
 
 
-def _undo_run(steps: list[dict], run_id: str, record, journal: RenameJournal) -> tuple[list, list[dict], set, set]:
+def _undo_run(run: _Run) -> tuple[list, list[dict], set, set]:
     """Undo every entry, the last one first. (done entries, problems, steps to keep, steps put back).
 
     An entry that took a name another gave up goes back first, freeing it. Passes
@@ -1218,38 +1253,25 @@ def _undo_run(steps: list[dict], run_id: str, record, journal: RenameJournal) ->
     entry's renamed file: one entry waits under temporary names, as in apply.
     An entry whose renamed file cannot go back stays journaled, with a problem.
     """
-    index_of = {id(step): index for index, step in enumerate(steps)}
+    steps, run_id = run.steps, run.run_id
     # Names that change hands: only there can the disk not tell, should the undo stop too, whose file is where.
-    shared = _sources(steps) & {_norm(step["to"]) for step in steps if step.get("kind") == "rename"}
+    shared = _sources(steps) & _targets(steps)
     groups = list(reversed(_group(steps)))
     outcome: dict = {}  # entry -> (problems, blocked steps) of its last pass
     restored: set = set()
     put_back: set = set()
     parked: dict = {}  # entry -> its steps waiting under temporary names ([] when parking failed)
-
-    def open_(entry: Any) -> bool:
-        problems, blocked = outcome[entry]
-        return bool(blocked) or any(problem["reason"] != IN_RECYCLE_BIN for problem in problems)
-
     left = groups
     while left:
         progress = False
         for entry, indices in left:
-            moved: list[dict] = []
-            blocked: list[dict] = []
-            anything, problems = _undo_entry([steps[index] for index in indices], run_id, moved, blocked)
-            if anything:
+            back, problems, blocked = _undo_pass(run, indices, shared)
+            outcome[entry] = (problems, blocked)
+            if back:
                 progress = True
                 restored.add(entry)
-            # Only renames the log holds (done steps) are logged as reversed.
-            record([{"from": step["to"], "to": step["from"]} for step in moved if step.get("done")], "undo")
-            for step in moved:
-                step.pop("applied", None)  # under its old name again
-                put_back.add(index_of[id(step)])
-            if any(_norm(step[side]) in shared for step in moved for side in ("from", "to")):
-                journal.mark_done_many([], back=[index_of[id(step)] for step in moved])
-            outcome[entry] = (problems, blocked)
-        left = [(entry, indices) for entry, indices in left if open_(entry)]
+                put_back.update(back)
+        left = [(entry, indices) for entry, indices in left if _undo_open(*outcome[entry])]
         if progress:
             continue
         ring = _ring_entry(left, outcome, parked)
@@ -1258,26 +1280,47 @@ def _undo_run(steps: list[dict], run_id: str, record, journal: RenameJournal) ->
         blocked = outcome[ring][1]
         # Its files move to the temporary names apply parks under; their undo then finds them there.
         stand_ins = [{"kind": "rename", "from": s["to"], "to": s["to"], "suffix": s.get("suffix")} for s in blocked]
-        parked[ring] = blocked if _park(stand_ins, list(range(len(stand_ins))), run_id) else []
-    for entry_steps in parked.values():
-        for step in entry_steps:
-            tmp = _find_tmp(step, run_id)
-            if tmp is not None:
-                try:
-                    _rename_new(tmp, Path(step["to"]))  # the ring did not close: back under the new name
-                except OSError:
-                    pass  # left under the temporary name; reported and kept below
-    done = [entry for entry, _indices in groups if entry in restored and not open_(entry)]
+        parked[ring] = blocked if _park(stand_ins, run_id) else []
+    for step in (step for entry_steps in parked.values() for step in entry_steps):
+        tmp = _find_tmp(step, run_id)
+        if tmp is not None:
+            try:
+                _rename_new(tmp, Path(step["to"]))  # the ring did not close: back under the new name
+            except OSError:
+                pass  # left under the temporary name; reported and kept below
+    done: list = []
     skipped: list[dict] = []
     retry: set = set()
     for entry, indices in groups:
         problems, blocked = outcome[entry]
         skipped.extend(problems)
         skipped.extend({"entry": entry, "path": step["to"], "reason": OLD_NAME_TAKEN} for step in blocked)
-        if open_(entry):
+        if _undo_open(problems, blocked):
             # Half undone: its renames stay journaled so undo can run again.
             retry.update(index for index in indices if steps[index].get("kind") == "rename")
+        elif entry in restored:
+            done.append(entry)
     return done, skipped, retry, put_back
+
+
+def _undo_pass(run: _Run, indices: list[int], shared: set) -> tuple[list[int], list[dict], list[dict]]:
+    """One try at undoing an entry, logged and marked. (steps put back, problems, blocked steps)."""
+    blocked: list[dict] = []
+    moved, problems = _undo_entry(run.of(indices), run.run_id, blocked)
+    # Only renames the log holds (done steps) are logged as reversed.
+    run.record([{"from": step["to"], "to": step["from"]} for step in moved if step.get("done")], "undo")
+    for step in moved:
+        step.pop("applied", None)  # under its old name again
+    ids = {id(step) for step in moved}
+    back = [index for index in indices if id(run.steps[index]) in ids]
+    if (_sources(moved) | _targets(moved)) & shared:
+        run.journal.mark_done_many([], back=back)
+    return back, problems, blocked
+
+
+def _undo_open(problems: list[dict], blocked: list[dict]) -> bool:
+    """An undone entry with a renamed file still to put back; a file in the Recycle Bin is not one."""
+    return bool(blocked) or any(problem["reason"] != IN_RECYCLE_BIN for problem in problems)
 
 
 def _ring_entry(left: list, outcome: dict, tried: dict) -> Any:
@@ -1288,14 +1331,16 @@ def _ring_entry(left: list, outcome: dict, tried: dict) -> Any:
             held.setdefault(_norm(step["to"]), set()).add(entry)
     for entry, _indices in left:
         problems, blocked = outcome[entry]
-        if entry in tried or not blocked or any(problem["reason"] != IN_RECYCLE_BIN for problem in problems):
+        if entry in tried or not blocked or _undo_open(problems, []):
             continue
         if all(held.get(_norm(step["from"]), set()) - {entry} for step in blocked):
             return entry
     return None
 
 
-def _finish_entry(entry_steps, journal, indices, run_id, trash, record, leaving) -> Optional[dict]:
+def _finish_entry(run: _Run, indices: list[int], leaving: set) -> Optional[dict]:
+    """Finish one entry's steps left open. None once it is through, else its problem."""
+    entry_steps = run.of(indices)
     entry = entry_steps[0].get("entry")
     open_removals = [
         step for step in entry_steps
@@ -1305,60 +1350,56 @@ def _finish_entry(entry_steps, journal, indices, run_id, trash, record, leaving)
     problem = problem or _copy_problem(entry_steps)
     if problem is not None:
         return problem
-    trashed: list[dict] = []
-    renamed: list[dict] = []
-    for step in entry_steps:
+    trashed: list[int] = []
+    renamed: list[int] = []
+    for index in indices:
+        step = run.steps[index]
         if step.get("done"):
             continue
-        src = Path(step["from"])
         if step.get("kind") == "trash":
-            if os.path.lexists(src):
-                problem = _survivor_problem([step], leaving)
-                if problem is not None:
-                    record(trashed)
-                    return problem
-                try:
-                    trash(str(src))
-                except OSError as exc:
-                    record(trashed)
-                    return {"entry": entry, "path": str(src), "reason": f"could not move to the Recycle Bin ({exc})"}
-                if os.path.lexists(src):
-                    record(trashed)  # still there: the rest of the entry stays as well
-                    return {"entry": entry, "path": str(src), "reason": STILL_THERE}
-                trashed.append(step)
+            path = step["from"]
+            if not os.path.lexists(path):
+                continue
+            problem = _survivor_problem([step], leaving)
+            if problem is None:
+                reason = _trash_file(run.trash, path)
+                problem = {"entry": entry, "path": path, "reason": reason} if reason is not None else None
+            if problem is not None:
+                run.record(run.of(trashed))  # the rest of the entry stays as well
+                return problem
+            trashed.append(index)
             continue
-        dst = Path(step["to"])
         try:
-            _finish_move(step, run_id)
+            _finish_move(step, run.run_id)
         except OSError as exc:
-            back: list[dict] = []
-            _restored, problems = _undo_entry(entry_steps, run_id, back)
-            # What could not go back is under its new name: a later try must not take
-            # the file that holds its old name for it.
-            returned = {id(moved) for moved in back}
-            stuck = {id(moved) for moved in renamed} - returned
-            for moved in entry_steps:
-                if id(moved) in stuck:
-                    moved["applied"] = True
-                elif id(moved) in returned:
-                    moved.pop("applied", None)
-                    moved["done"] = False
-            journal.mark_done_many(
-                [],
-                applied_to=[index for index, moved in zip(indices, entry_steps) if id(moved) in stuck],
-                back=[index for index, moved in zip(indices, entry_steps) if id(moved) in returned],
-            )
-            record(trashed)
-            return {"entry": entry, "path": str(dst), "reason": _with_problems(_reason(exc), problems)}
-        renamed.append(step)
+            problems = _put_back(run, indices, renamed)
+            run.record(run.of(trashed))
+            return {"entry": entry, "path": step["to"], "reason": _with_problems(_reason(exc), problems)}
+        renamed.append(index)
     # Every rename of the entry is under its new name now; a removal only when this run binned it.
-    binned = {id(step) for step in trashed}
-    went_through = [
-        index for index, step in zip(indices, entry_steps) if step.get("kind") == "rename" or id(step) in binned
-    ]
-    journal.mark_done_many(indices, applied_to=went_through)
-    record(trashed + renamed)
+    went_through = [index for index in indices if run.steps[index].get("kind") == "rename" or index in trashed]
+    run.journal.mark_done_many(indices, applied_to=went_through)
+    run.record(run.of(trashed + renamed))
     return None
+
+
+def _put_back(run: _Run, indices: list[int], renamed: list[int]) -> list[dict]:
+    """Undo an entry that could not be finished, and mark where its files are. The problems of the undo.
+
+    What could not go back (of ``renamed``) is under its new name: a later try
+    must not take the file that holds its old name for it.
+    """
+    moved, problems = _undo_entry(run.of(indices), run.run_id)
+    ids = {id(step) for step in moved}
+    back = [index for index in indices if id(run.steps[index]) in ids]
+    stuck = [index for index in renamed if index not in back]
+    for step in run.of(stuck):
+        step["applied"] = True
+    for step in run.of(back):
+        step.pop("applied", None)
+        step["done"] = False
+    run.journal.mark_done_many([], applied_to=stuck, back=back)
+    return problems
 
 
 def _finish_move(step: dict, run_id: str) -> None:
@@ -1403,26 +1444,21 @@ def rewrite_paths(value: Any, mapping: dict[str, str]) -> bool:
 
 
 def _rewrite_paths(value: Any, lookup: dict[str, str], under_path_key: bool) -> bool:
-    changed = False
+    """``under_path_key``: ``value`` belongs to a ``...Path`` key, so the strings of a list are paths."""
     if isinstance(value, dict):
-        for key, item in value.items():
-            is_path_key = isinstance(key, str) and key.endswith("Path")
-            if is_path_key and isinstance(item, str):
-                new = lookup.get(_norm(item))
-                if new is not None and new != item:
-                    value[key] = new
-                    changed = True
-            elif isinstance(item, (dict, list)):
-                changed = _rewrite_paths(item, lookup, is_path_key) or changed
-    elif isinstance(value, list):
-        for position, item in enumerate(value):
-            if under_path_key and isinstance(item, str):
-                new = lookup.get(_norm(item))
-                if new is not None and new != item:
-                    value[position] = new
-                    changed = True
-            elif isinstance(item, (dict, list)):
-                changed = _rewrite_paths(item, lookup, False) or changed
+        items = [(key, item, isinstance(key, str) and key.endswith("Path")) for key, item in value.items()]
+    else:
+        items = [(position, item, under_path_key) for position, item in enumerate(value)]
+    changed = False
+    for key, item, is_path in items:
+        if isinstance(item, str):
+            new = lookup.get(_norm(item)) if is_path else None
+            if new is not None and new != item:
+                value[key] = new
+                changed = True
+        elif isinstance(item, (dict, list)):
+            # Only a list directly under the key holds paths, not one inside another list.
+            changed = _rewrite_paths(item, lookup, is_path and isinstance(value, dict)) or changed
     return changed
 
 
