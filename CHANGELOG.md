@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.4.0] - 2026-12-22
 
 A full review of the code: many fixes, less waiting in the places that waited for nothing, and a panel that can be read at the sidebar's default width.
 
@@ -75,6 +75,7 @@ A full review of the code: many fixes, less waiting in the places that waited fo
   - The Gallery recognises a LoRA whose tag holds a folder or `.safetensors`, and each of several tags on one line. A click there changes only that LoRA
   - The search after a `/` also opens when you type on quickly while ComfyUI is busy
 - **Prompt Writer**
+  - The **✨ AI Prompt Writer** button shows in Nodes 2.0. It was cut off there, so the Prompt Writer could not be opened
   - An image is no longer lost when you remove another one while it uploads
   - A failed request is no longer deleted by the next one you send, and a request you stop stays in the chat when you have already typed something else
   - What you type before the chats are loaded is kept

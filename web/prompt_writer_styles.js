@@ -4,6 +4,8 @@
 // the node's last row of slots, where nothing is drawn: it takes no room of its own.
 // Canvas pixels from the box's top edge to the button's bottom edge.
 const WRITE_BUTTON_GAP = 12;
+// The same in Nodes 2.0, where the slots end closer to the box.
+const WRITE_BUTTON_GAP_VUE = 4;
 // Below this width (canvas pixels) the full name would run into the slot labels.
 const WRITE_BUTTON_SHORT = 280;
 
@@ -22,6 +24,7 @@ export const STYLE = `
   position: absolute; left: 0; right: 0; bottom: calc(100% + ${WRITE_BUTTON_GAP}px); z-index: 4; height: 20px;
   display: flex; justify-content: center; pointer-events: none; container-type: inline-size;
 }
+.wpw-open-bar.is-around { bottom: calc(100% + ${WRITE_BUTTON_GAP_VUE}px); }
 .wpw-open {
   position: relative; height: 20px; padding: 0 10px; cursor: pointer; white-space: nowrap; pointer-events: auto;
   font: 500 12px/20px var(--font-inter, Inter, Arial, sans-serif);
