@@ -33,7 +33,7 @@ const stringOr = (v, fallback) => (typeof v === "string" ? v : fallback);
 const numberOrNull = (v) => (Number.isFinite(v) ? v : null);
 const stampOf = (v) => (Number.isFinite(v) || isId(v) ? v : 0);
 const idOrNull = (v) => (isId(v) ? v : null);
-const LORA_SCOPES = ["off", "list", "all"];
+export const LORA_SCOPES = ["off", "list", "all"];
 
 function normalizeImages(raw) {
   if (!Array.isArray(raw)) return [];
@@ -382,11 +382,6 @@ export function addHandVersion(chat, { id, now, baseId, text, editedIn = null })
   return addVersion(chat, { id, now, kind: KIND_HAND, baseId, text, editedIn });
 }
 
-/** A prompt taken from a node that is not close to any version: a start of its own. */
-export function addNodeVersion(chat, { id, now, text, source = null }) {
-  return addVersion(chat, { id, now, kind: KIND_NODE, text, source });
-}
-
 /** Send to ComfyUI wrote this version into a node. */
 export function markSent(version, now) {
   version.sentAt = now;
@@ -442,6 +437,10 @@ export function systemPromptOf(chat, version) {
   return key ? (chat.systemPrompts?.[key] ?? null) : null;
 }
 
+export function versionOf(chat, id) {
+  return chat.versions.find((v) => v.id === id) ?? null;
+}
+
 /** Has anything been made from this version? */
 export function hasFollowUps(chat, id) {
   return chat.versions.some((v) => v.baseId === id);
@@ -453,7 +452,7 @@ export function hasFollowUps(chat, id) {
  * itself. It has not been sent anywhere yet. Null when that version is gone.
  */
 export function replaceVersion(chat, id, { now, text, ...fields }) {
-  const version = chat.versions.find((v) => v.id === id);
+  const version = versionOf(chat, id);
   if (!version) return null;
   Object.assign(version, { text, ...writtenFields(fields), sentAt: null });
   chat.systemPrompts = usedSystemPrompts(chat.systemPrompts, chat.versions);
@@ -656,7 +655,7 @@ function gist(version) {
 export function startOptions(chat, targetLabel, base = null) {
   const value = startValue(chat, base);
   const newest = chat.versions.at(-1);
-  const version = chat.versions.find((v) => v.id === value) ?? newest;
+  const version = versionOf(chat, value) ?? newest;
   return [
     ...(version
       ? [
@@ -681,7 +680,7 @@ export function startValue(chat, base) {
 /** How a version says where it came from. */
 export function originLabel(chat, version) {
   if (version.kind === KIND_NODE) return `from ${version.source || "the node"}`;
-  const base = chat.versions.find((v) => v.id === version.baseId);
+  const base = versionOf(chat, version.baseId);
   if (version.kind === KIND_HAND) {
     if (!base) return "edited by hand";
     return `hand edit of v${base.n}${version.editedIn === "node" ? ", in the node" : ""}`;
@@ -900,17 +899,27 @@ export function sentOf(store) {
   return { prints: printsOf(store), deleted: new Set(Object.keys(store.deleted ?? {})) };
 }
 
+/** Two lists of tombstones, [id, time] each, as one Map with the later time of each id. */
+function mergeDeleted(a, b) {
+  const merged = new Map(a);
+  for (const [id, at] of b) merged.set(id, Math.max(merged.get(id) ?? at, at));
+  return merged;
+}
+
+/** Did this store delete the chat after its last change? */
+function isDeletedIn(store, chat) {
+  return (store.deleted?.[chat.id] ?? -1) >= revOf(chat);
+}
+
 /**
  * Two stores as one: the newer copy of each chat (a tie keeps `base`'s), less
  * those deleted after their last change. Tombstones older than TOMBSTONE_MS go.
  */
 export function mergeStores(base, incoming, now) {
-  const deleted = new Map();
-  for (const side of [base, incoming]) {
-    for (const [id, at] of Object.entries(side.deleted ?? {})) {
-      deleted.set(id, Math.max(deleted.get(id) ?? at, at));
-    }
-  }
+  const deleted = mergeDeleted(
+    Object.entries(base.deleted ?? {}),
+    Object.entries(incoming.deleted ?? {})
+  );
   const newest = new Map();
   for (const chat of [...base.chats, ...incoming.chats]) {
     const held = newest.get(chat.id);
@@ -918,11 +927,9 @@ export function mergeStores(base, incoming, now) {
   }
   const chats = [];
   for (const [id, chat] of newest) {
-    if (deleted.has(id)) {
-      if (deleted.get(id) >= revOf(chat)) continue;
-      // Changed after it was deleted elsewhere: the change wins.
-      deleted.delete(id);
-    }
+    if ((deleted.get(id) ?? -1) >= revOf(chat)) continue;
+    // Changed after it was deleted elsewhere: the change wins.
+    deleted.delete(id);
     chats.push(chat);
   }
   for (const [id, at] of deleted) if (at < now - TOMBSTONE_MS) deleted.delete(id);
@@ -944,37 +951,34 @@ export function adoptStore(store, remote, sent) {
   const kept = [];
   for (const chat of store.chats) {
     const copy = theirs.get(chat.id);
-    const sentPrint = sent.prints.get(chat.id);
-    const untouched = sentPrint !== undefined && chatPrint(chat) === sentPrint;
-    if (copy && untouched && revOf(copy) > revOf(chat)) {
+    const print = sent.prints.get(chat.id);
+    const untouched = chatPrint(chat) === print;
+    if (untouched && !copy && isDeletedIn(remote, chat)) {
+      changed.add(chat.id);
+      continue;
+    }
+    kept.push(chat);
+    if (untouched && copy && revOf(copy) > revOf(chat)) {
       for (const key of Object.keys(chat)) delete chat[key];
       Object.assign(chat, copy);
       changed.add(chat.id);
       known.set(chat.id, chatPrint(chat));
-    } else if (!copy && untouched && (remote.deleted[chat.id] ?? -1) >= revOf(chat)) {
-      changed.add(chat.id);
-      continue;
-    } else if (sentPrint !== undefined) {
+    } else if (print !== undefined) {
       // Unchanged, the file holds what was sent; changed meanwhile, the next save stamps it.
-      known.set(chat.id, sentPrint);
+      known.set(chat.id, print);
     }
-    kept.push(chat);
   }
   const here = new Set(kept.map((chat) => chat.id));
   for (const copy of remote.chats) {
-    if (here.has(copy.id)) continue;
-    if ((store.deleted?.[copy.id] ?? -1) >= revOf(copy)) continue;
+    if (here.has(copy.id) || isDeletedIn(store, copy)) continue;
     kept.push(copy);
     changed.add(copy.id);
     known.set(copy.id, chatPrint(copy));
   }
   store.chats = kept;
   // The file's tombstones, and those made here since the save was sent.
-  const deleted = new Map(Object.entries(remote.deleted));
-  for (const [id, at] of Object.entries(store.deleted ?? {})) {
-    if (!sent.deleted.has(id)) deleted.set(id, Math.max(deleted.get(id) ?? at, at));
-  }
-  store.deleted = Object.fromEntries(deleted);
+  const since = Object.entries(store.deleted ?? {}).filter(([id]) => !sent.deleted.has(id));
+  store.deleted = Object.fromEntries(mergeDeleted(Object.entries(remote.deleted), since));
   return { known, changed };
 }
 

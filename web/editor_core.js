@@ -294,29 +294,37 @@ const ENDS_WITH_WEIGHT = new RegExp(`:${NUMBER}$`);
 const ENDS_WITH_TIME = /(?:^|\s)\d{1,2}:\d{2}$/;
 const WEIGHTED = new RegExp(`\\((.*):(${NUMBER})\\)`);
 
+/**
+ * Where the nearest `bracket` is that has no partner in between, looking from
+ * `at` by `step`; -1 when there is none. `partner` is the bracket it pairs with.
+ */
+function loneBracket(value, at, step, bracket, partner) {
+  let nested = 0;
+  for (let i = at; i >= 0 && i < value.length; i += step) {
+    if (value[i] === partner) nested++;
+    else if (value[i] === bracket) {
+      if (nested === 0) return i;
+      nested--;
+    }
+  }
+  return -1;
+}
+
 /** What is inside the innermost brackets around `at`, or null if nothing is. */
 function bracketsAround(value, at) {
-  let open = at;
-  if (value[at] !== "(") {
-    let closed = 0;
-    for (open = at - 1; open >= 0; open--) {
-      if (value[open] === ")") closed++;
-      else if (value[open] === "(") {
-        if (closed === 0) break;
-        closed--;
-      }
-    }
-    if (open < 0) return null;
-  }
-  let depth = 0;
-  for (let close = value[at] === "(" ? at + 1 : at; close < value.length; close++) {
-    if (value[close] === "(") depth++;
-    else if (value[close] === ")") {
-      if (depth === 0) return { start: open + 1, end: close };
-      depth--;
-    }
-  }
-  return null;
+  const onOpen = value[at] === "(";
+  const open = onOpen ? at : loneBracket(value, at - 1, -1, "(", ")");
+  const close = loneBracket(value, onOpen ? at + 1 : at, 1, ")", "(");
+  return open === -1 || close === -1 ? null : { start: open + 1, end: close };
+}
+
+/** The word at `at`, or null between words. */
+function wordAround(value, at) {
+  let start = at;
+  let end = at;
+  while (start > 0 && !WORD_EDGES.includes(value[start - 1])) start--;
+  while (end < value.length && !WORD_EDGES.includes(value[end])) end++;
+  return start === end ? null : { start, end };
 }
 
 /**
@@ -329,20 +337,13 @@ function bracketsAround(value, at) {
  * there is nothing to act on.
  */
 export function nudgeEmphasis(value, selectionStart, selectionEnd, delta) {
-  let from = selectionStart;
-  let to = selectionEnd;
-  if (from === to) {
-    const inside = bracketsAround(value, from);
-    if (inside) {
-      from = inside.start;
-      to = inside.end;
-    } else {
-      while (from > 0 && !WORD_EDGES.includes(value[from - 1])) from--;
-      while (to < value.length && !WORD_EDGES.includes(value[to])) to++;
-      if (from === to) return null;
-    }
-  }
+  const target =
+    selectionStart === selectionEnd
+      ? (bracketsAround(value, selectionStart) ?? wordAround(value, selectionStart))
+      : { start: selectionStart, end: selectionEnd };
+  if (!target) return null;
 
+  let { start: from, end: to } = target;
   let text = value.slice(from, to);
   if (text.endsWith(" ")) {
     text = text.slice(0, -1);

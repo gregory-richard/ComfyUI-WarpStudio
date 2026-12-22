@@ -141,12 +141,17 @@ export function activeLoraTags(text) {
   return tagsWhere(text, false);
 }
 
+const widgetValue = (node, name) => node?.widgets?.find((w) => w.name === name)?.value;
+
+/** What a target's LoRA lists hold: its list, and list 2 while that is on. */
+function listTexts(node) {
+  const names = widgetValue(node, "loras_2_on") === true ? ["loras", "loras_2"] : ["loras"];
+  return names.map((name) => widgetValue(node, name));
+}
+
 /** The tags a target has switched on: its prompt, its list, and list 2 while that is on. */
 export function targetLoraTags(node) {
-  const valueOf = (name) => node?.widgets?.find((widget) => widget.name === name)?.value;
-  const names = ["text", "loras"];
-  if (valueOf("loras_2_on") === true) names.push("loras_2");
-  return names.flatMap((name) => activeLoraTags(valueOf(name)));
+  return [widgetValue(node, "text"), ...listTexts(node)].flatMap(activeLoraTags);
 }
 
 /** Every <lora:NAME:WEIGHT> that is behind a // on its line, as {name, weight}. */
@@ -156,10 +161,7 @@ export function switchedOffLoraTags(text) {
 
 /** The tags switched off in a target's LoRA lists. */
 export function targetOffLoraTags(node) {
-  const valueOf = (name) => node?.widgets?.find((widget) => widget.name === name)?.value;
-  const names = ["loras"];
-  if (valueOf("loras_2_on") === true) names.push("loras_2");
-  return names.flatMap((name) => switchedOffLoraTags(valueOf(name)));
+  return listTexts(node).flatMap(switchedOffLoraTags);
 }
 
 /** Every name a tag might use for a file; the first file of a name keeps it. */

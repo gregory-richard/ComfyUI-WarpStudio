@@ -50,3 +50,10 @@ export function setWidgetValues(node, values) {
     if (Object.hasOwn(values, widget.name)) widget.value = values[widget.name];
   }
 }
+
+/** Name widgets on screen. Their own names are what the API and saved workflows speak. */
+export function labelWidgets(node, labels) {
+  for (const widget of node.widgets || []) {
+    if (labels[widget.name]) widget.label = labels[widget.name];
+  }
+}
