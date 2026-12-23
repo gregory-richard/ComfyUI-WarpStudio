@@ -205,6 +205,12 @@ def coerce_sampler(name: str) -> str:
     return "euler"
 
 
+# The types that fit any socket, as in ComfyUI's own check. The second is what a
+# node that passes its input through declares, such as the If/Else Switch; the
+# frontend has already checked that link.
+ANY_LINK_TYPES = ("*", "COMFY_MATCHTYPE_V3")
+
+
 def _validate_linked_input_types(
     input_types: dict[str, Any] | None,
     declared_inputs: dict[str, tuple],
@@ -219,7 +225,11 @@ def _validate_linked_input_types(
             continue
 
         expected_type = declared_inputs[input_name][0]
-        if received_type == expected_type or received_type == "*" or expected_type == "*":
+        if (
+            received_type == expected_type
+            or received_type in ANY_LINK_TYPES
+            or expected_type == "*"
+        ):
             continue
 
         if isinstance(received_type, str) and isinstance(expected_type, str):

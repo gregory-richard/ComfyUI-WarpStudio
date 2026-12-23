@@ -120,6 +120,16 @@ def test_custom_validation_only_bypasses_link_type_checks(warp_pipe):
     assert "expected 'IMAGE'" in warp_pipe.Warp.VALIDATE_INPUTS({"image": "MODEL"})
 
 
+def test_a_warp_takes_the_output_of_a_node_that_passes_any_type_through(warp_pipe):
+    # ComfyUI's own If/Else Switch declares this type for its output: what comes
+    # out depends on what goes in, so the frontend checks the link, not the server.
+    assert warp_pipe.Warp.VALIDATE_INPUTS({"mask": "COMFY_MATCHTYPE_V3"}) is True
+    assert warp_pipe.Warp.VALIDATE_INPUTS({"image": "COMFY_MATCHTYPE_V3", "vae": "VAE"}) is True
+    assert "expected 'MASK'" in warp_pipe.Warp.VALIDATE_INPUTS(
+        {"image": "COMFY_MATCHTYPE_V3", "mask": "IMAGE"}
+    )
+
+
 def test_warp_round_trip_preserves_falsey_values_and_inheritance(warp_pipe):
     first_signal = warp_pipe.Warp().warp(
         prompt_positive="",

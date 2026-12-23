@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- **A Warp takes the output of ComfyUI's If/Else Switch.** The run was refused with "Linked input … has type 'COMFY_MATCHTYPE_V3'", although ComfyUI allows the link. The same goes for any other node that passes its input through
+
 ## [1.4.0] - 2026-12-22
 
 A full review of the code: many fixes, less waiting in the places that waited for nothing, and a panel that can be read at the sidebar's default width.
